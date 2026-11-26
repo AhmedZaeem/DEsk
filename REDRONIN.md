@@ -105,11 +105,34 @@ every GPU and setup.
 
 ### The ISO: a whole system
 
-The release has an ISO, `redronin-*.iso`, built on Arch Linux's own install medium:
+The release has an ISO, `redronin-*.iso`, built from archiso's smallest profile (`baseline`),
+not Arch's install medium with its rescue tools:
 - It boots into a live DEsk Red Ronin, logged in as `ronin` with no password.
 - **Install Red Ronin** in the drawer runs the **Calamares** installer. It asks for your
   language, keyboard and disk, and the user to make. Then it copies the live system to the
   disk, installs GRUB for UEFI, and removes the live-only pieces.
+
+**What gets installed is the system and nothing else.** Calamares copies the live system as it
+is, so the ISO carries only what the installed machine runs, plus a few live-medium packages
+that the installer takes out again:
+- **The system:** `base`, `linux` and its firmware (`linux-firmware`, `sof-firmware`, Intel's
+  and AMD's microcode), `mkinitcpio`, GRUB and `efibootmgr`, `sudo`, the ext4 and FAT tools,
+  NetworkManager, BlueZ, PipeWire with WirePlumber, Mesa with Vulkan for Intel and AMD.
+- **The desk:** `desk-redronin` and what it depends on, `kitty` (the one terminal), `fuzzel`,
+  MATE's polkit agent, GNOME Keyring, the Noto fonts with CJK.
+- **The dojo's gate:** SDDM with Qt 6's QML, SVG and Wayland modules, and the X server its
+  greeter runs on.
+- **Removed by the installer:** Calamares and what only it needs, `mkinitcpio-archiso`,
+  `syslinux`, `edk2-shell`, `rsync`, and the btrfs and XFS tools unless the disk got one of
+  those file systems. With them go the live user, Calamares' settings and archiso's
+  settings. The installer then sets up pacman's keyring, and the installed mirror list has
+  its HTTPS mirrors enabled.
+
+There is no browser, file manager, text editor besides the desk's own notepad, network or
+Bluetooth tray applet, or rescue tools. Install what you want with pacman. In the QEMU test,
+the installed system had **463 packages, 32 of them explicitly installed**, and those 463 are
+exactly the list above with its dependencies (the old ISO installed about 707). The ISO is
+1.5 GiB, down from 1.9 GiB.
 
 ![The installer](docs/redronin/installer.jpg)
 
@@ -118,16 +141,22 @@ Ventoy, Balena Etcher, Rufus) and boot from it. It's made by `packaging/redronin
 from `packaging/redronin/arch/PKGBUILD` and the AUR's `calamares`.
 
 **Tested in a QEMU virtual machine (UEFI, a blank 30 GB disk):**
-1. It boots to the live desk.
+1. It boots to the live desk through the ISO's GRUB menu. Under BIOS it boots through syslinux.
 2. The installer opens from the drawer.
-3. It erases the disk and installs; this needed one fix, now in the ISO.
-4. The installed system boots through GRUB to the dojo's gate.
-5. Logging in reaches the desk.
+3. It erases the disk and installs.
+4. The installed system boots through GRUB to the dojo's gate, with no automatic login.
+5. Logging in reaches the desk. `pacman -Qq` shows none of the removed packages.
 
 The desk itself runs daily on real hardware (see above). **The ISO's own route has not yet been
 tried on real hardware:**
 - booting the live image from a USB stick, and installing with Calamares onto a physical disk;
-- BIOS (non-UEFI) installs, and installs next to another system.
+- BIOS (non-UEFI) installs, and installs next to another system. The live ISO does boot under
+  BIOS in QEMU, but installing from it there was not tried.
+
+The installed system has no `/boot/intel-ucode.img` or `/boot/amd-ucode.img`, because archiso
+keeps `/boot` off the live system. The microcode still loads early from the initramfs, through
+mkinitcpio's `microcode` hook. `pacman -Qk` reports those two files as missing, and reinstalling
+`intel-ucode` and `amd-ucode` restores them.
 
 The ISO also ships the open graphics drivers, not NVIDIA's proprietary one. On an NVIDIA machine
 the live session runs on nouveau, which is untested; install the `nvidia` driver afterwards for

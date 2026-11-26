@@ -159,6 +159,160 @@ desk-ctl do pointer $((px + pw / 2)) $((py + ph / 2)) >/dev/null; settle
 q | grep -q "\"title\":\"$t\"[^}]*\"focused\":true" && pass "the keys follow the pointer (to $t)" \
 	|| fail "focus did not follow the pointer to $t"
 
+# ---- rr/tiling: glides turned on their way, the mouse with Super, rules,
+# each stack's layout, the centred master, gaps, pseudotiling, the
+# scratchpad and groups ----
+jw() { q | grep -o "{\"title\":\"$1\"[^}]*}"; }
+fld() { echo "$1" | sed -n "s/.*\"$2\":\([-0-9a-z.]*\).*/\1/p"; }
+front() { q | grep -o '"title":"[a-z]*"[^}]*"focused":true' | sed 's/"title":"\([a-z]*\)".*/\1/'; }
+title_of() { echo "$1" | sed 's/{"title":"\([a-z]*\)".*/\1/'; }
+minx() { q | grep -o '"x":[-0-9]*,"y":[-0-9]*,"w":[0-9]*,"h":[0-9]*,"tiled":true' | cut -d, -f1 | cut -d: -f2 | sort -n | head -1; }
+x_before=$(minx)
+cat >> "$XDG_CONFIG_HOME/desk/shell.conf" <<'EOF'
+rule = title:^ruled$ , float, size 640x400, center
+rule = title:^sent$ , workspace 4 silent
+rule = app_id:([ , float
+tiling_gap_inner = 4
+tiling_gap_outer = 20
+smart_gaps = yes
+EOF
+desk-ctl do reload >/dev/null; settle 3
+q | grep -q '"rules":2,' && pass "rules read: 2 (the bad one refused)" || fail "rules: $(q | grep -o '"rules":[0-9]*')"
+grep -q 'is not a regex' /out/desk.log && pass "a rule with a bad regex is reported" || fail "bad regex not reported"
+q | grep -q '"gap":4.0' && q | grep -q '"gap_out":20.0' && pass "inner and outer gaps apart" \
+	|| fail "gaps: $(q | grep -o '"gap[_a-z]*":[0-9.]*' | tr '\n' ' ')"
+x_after=$(minx)
+[ "$x_after" -gt "$x_before" ] && pass "the outer gap moved the sheets in ($x_before -> $x_after)" \
+	|| fail "outer gap: $x_before -> $x_after"
+
+# a glide given somewhere new on its way is turned there, and lands
+g0=$(q | grep -o '"glide_turns":[0-9]*' | cut -d: -f2)
+desk-ctl do layout dwindle >/dev/null; sleep 0.08; desk-ctl do layout columns >/dev/null; settle 2
+g1=$(q | grep -o '"glide_turns":[0-9]*' | cut -d: -f2)
+spread=$(q | grep -o '"w":[0-9]*,"h":[0-9]*,"tiled":true' | cut -d, -f1 | cut -d: -f2 | sort -n \
+	| awk 'NR==1{lo=$1} {hi=$1} END{print hi-lo}')
+[ "$g1" -gt "$g0" ] && [ "$spread" -le 24 ] && pass "glides turned on their way ($g0 -> $g1), landing as columns" \
+	|| fail "glide turn: $g0 -> $g1, widths spread $spread"
+
+# each stack its own layout; the centred master
+desk-ctl do workspace 3 >/dev/null; settle 2
+q | grep -q '"layout":"master"' && pass "stack 3 has its own layout (master) while 1 is columns" \
+	|| fail "stack 3 layout: $(q | grep -o '"layout":"[a-z]*"')"
+desk-ctl do layout monocle >/dev/null
+desk-ctl do workspace 1 >/dev/null; settle 2
+q | grep -q '"layout":"columns"' && pass "stack 1 kept columns" || fail "stack 1: $(q | grep -o '"layout":"[a-z]*"')"
+desk-ctl do layout centered >/dev/null; settle 2
+q | grep -o '"x":[-0-9]*,"y":[-0-9]*,"w":[0-9]*,"h":[0-9]*,"tiled":true' | awk -F'[:,]' '{print $2, $6}' \
+	| sort -n | awk '{w[NR]=$2} END{exit !(NR==3 && w[2]>w[1] && w[2]>w[3])}' \
+	&& pass "centered: the master in the middle, widest" \
+	|| fail "centered: $(q | grep -o '"x":[-0-9]*,"y":[-0-9]*,"w":[0-9]*' | tr '\n' ' ')"
+shot 12-centered
+desk-ctl do layout master >/dev/null; settle 2
+
+# rules: sent to stack 4 silently; floated, sized and centred
+foot -T sent >/dev/null 2>&1 &
+wait_windows 4; settle 3
+jw sent | grep -q '"workspace":4,' && jw sent | grep -q '"hidden":true' && q | grep -q '^{"workspace":1,' \
+	&& pass "rule: sent to stack 4, the desk staying on 1" || fail "rule workspace: $(jw sent)"
+desk-ctl do workspace 4 >/dev/null; settle 3
+s=$(jw sent)
+[ "$(fld "$s" x)" -le 1 ] && [ "$(fld "$s" w)" -ge 1590 ] && pass "smart_gaps: a sheet alone has no gap round it" \
+	|| fail "smart gaps: $s"
+foot -T ruled >/dev/null 2>&1 &
+wait_windows 5; settle 3
+r=$(jw ruled); rx=$(fld "$r" x); rw=$(fld "$r" w); rh=$(fld "$r" h)
+[ "$(fld "$r" floating)" = true ] && [ $((rw - 640)) -le 16 ] && [ $((640 - rw)) -le 24 ] \
+	&& [ $((rh - 400)) -le 24 ] && [ $((400 - rh)) -le 30 ] && [ $((rx + rw / 2 - 800)) -le 24 ] \
+	&& [ $((800 - rx - rw / 2)) -le 24 ] && pass "rule: floated, ${rw}x${rh}, centred at $((rx + rw / 2))" \
+	|| fail "rule float/size/center: $r"
+shot 13-rule
+desk-ctl do close >/dev/null; settle 2
+
+# pseudotiling: its own size in the middle of its tile, and back
+desk-ctl do pointer 800 600 >/dev/null; settle 1
+desk-ctl do pseudo >/dev/null; settle 2
+s=$(jw sent); sw=$(fld "$s" w); sx=$(fld "$s" x)
+[ "$(fld "$s" pseudo)" = true ] && [ "$sw" -lt 1500 ] && [ $((sx + sw / 2 - 800)) -le 4 ] \
+	&& [ $((800 - sx - sw / 2)) -le 4 ] && pass "pseudo: ${sw} wide, in the middle of its tile" || fail "pseudo: $s"
+desk-ctl do pseudo >/dev/null; settle 2
+[ "$(fld "$(jw sent)" w)" -ge 1590 ] && pass "pseudo off: fills its tile again" || fail "pseudo off: $(jw sent)"
+
+# the scratchpad: let down from the top edge, and drawn up again
+desk-ctl do movetoworkspace special >/dev/null; settle 2
+s=$(jw sent)
+[ "$(fld "$s" workspace)" = 11 ] && [ "$(fld "$s" hidden)" = true ] && pass "into the scratchpad, out of sight" \
+	|| fail "movetoworkspace special: $s"
+desk-ctl do togglespecialworkspace >/dev/null; y0=$(fld "$(jw sent)" y); settle 2
+s=$(jw sent); y1=$(fld "$s" y)
+q | grep -q '"special":true' && [ "$(fld "$s" hidden)" = false ] && [ "$y0" -lt 0 ] && [ "$y1" -ge 0 ] \
+	&& [ "$(fld "$s" w)" -lt 1600 ] && pass "scratchpad let down from above the top edge (y $y0 -> $y1)" \
+	|| fail "scratchpad shown: y0 $y0, $s"
+[ "$(front)" = sent ] && pass "the scratchpad has the keys" || fail "keys with $(front)"
+shot 14-scratchpad
+desk-ctl do togglespecial >/dev/null; settle 2
+q | grep -q '"special":false' && [ "$(fld "$(jw sent)" hidden)" = true ] && pass "the same key draws it up" \
+	|| fail "scratchpad hide: $(jw sent)"
+desk-ctl do togglespecial >/dev/null; settle 2
+desk-ctl do movetoworkspace 4 >/dev/null; settle 2
+s=$(jw sent)
+[ "$(fld "$s" workspace)" = 4 ] && [ "$(fld "$s" tiled)" = true ] && pass "out of the scratchpad onto stack 4, tiled" \
+	|| fail "back from the scratchpad: $s"
+
+# Super and the mouse: a tiled sheet lifted and let go over another swaps with it
+desk-ctl do workspace 1 >/dev/null; settle 3
+a=$(q | grep -o '{"title":"[a-z]*"[^}]*"tiled":true[^}]*}' | head -1); an=$(title_of "$a")
+ax=$(( $(fld "$a" x) + $(fld "$a" w) / 2 )); ay=$(( $(fld "$a" y) + $(fld "$a" h) / 2 ))
+desk-ctl do pointer $ax $ay >/dev/null; settle 1
+desk-ctl do button super+left down >/dev/null
+desk-ctl do pointer $((ax + 30)) $((ay + 30)) >/dev/null; settle 1
+[ "$(fld "$(jw "$an")" tiled)" = false ] && pass "Super+drag lifts $an out of the tiling" || fail "not lifted: $(jw "$an")"
+b=$(q | grep -o '{"title":"[a-z]*"[^}]*"tiled":true[^}]*}' | head -1); bn=$(title_of "$b"); bseq=$(fld "$b" seq)
+desk-ctl do pointer $(( $(fld "$b" x) + $(fld "$b" w) / 2 )) $(( $(fld "$b" y) + $(fld "$b" h) / 2 )) >/dev/null
+desk-ctl do button super+left up >/dev/null; settle 2
+s=$(jw "$an")
+[ "$(fld "$s" tiled)" = true ] && [ "$(fld "$s" seq)" = "$bseq" ] && [ "$(count '"floating":true')" -eq 0 ] \
+	&& pass "let go over $bn: they change places" || fail "swap: $s (wanted seq $bseq)"
+shot 15-swapped
+# Super and the right button: a tiled sheet moves its split, a loose one is sized
+r0=$(q | grep -o '"ratio":[0-9.]*' | cut -d: -f2)
+mline=$(q | grep -o '"x":[0-9]*,"y":[0-9]*,"w":[0-9]*,"h":[0-9]*,"tiled":true' | sort -t: -k2 -n | head -1)
+mx=$(echo "$mline" | sed 's/"x":\([0-9]*\).*/\1/'); mw=$(echo "$mline" | sed 's/.*"w":\([0-9]*\).*/\1/')
+desk-ctl do pointer $((mx + mw / 2)) 500 >/dev/null
+desk-ctl do button super+right down >/dev/null
+desk-ctl do pointer $((mx + mw / 2 + 60)) 500 >/dev/null; desk-ctl do pointer $((mx + mw / 2 + 120)) 500 >/dev/null
+desk-ctl do button super+right up >/dev/null; settle 2
+r1=$(q | grep -o '"ratio":[0-9.]*' | cut -d: -f2)
+awk "BEGIN{exit !($r1 > $r0 + 0.03)}" && pass "Super+right-drag moved the split ($r0 -> $r1)" || fail "split drag: $r0 -> $r1"
+desk-ctl do float >/dev/null; settle 2
+f=$(front); s=$(jw "$f"); fx=$(fld "$s" x); fy=$(fld "$s" y); fw=$(fld "$s" w); fh=$(fld "$s" h)
+desk-ctl do pointer $((fx + fw * 3 / 4)) $((fy + fh * 3 / 4)) >/dev/null
+desk-ctl do button super+right down >/dev/null
+desk-ctl do pointer $((fx + fw * 3 / 4 + 90)) $((fy + fh * 3 / 4 + 60)) >/dev/null
+desk-ctl do button super+right up >/dev/null; settle 2
+nw=$(fld "$(jw "$f")" w)
+[ "$nw" -ge $((fw + 50)) ] && pass "Super+right-drag sized a loose sheet ($fw -> $nw wide)" || fail "loose size: $fw -> $nw"
+desk-ctl do float >/dev/null; settle 2
+
+# groups: sheets sharing one tile, a tab each
+f=$(front)
+desk-ctl do togglegroup >/dev/null; settle 1
+g=$(fld "$(jw "$f")" group)
+[ "${g:-0}" -gt 0 ] && pass "togglegroup: $f is a group ($g)" || fail "togglegroup: $(jw "$f")"
+foot -T joiner >/dev/null 2>&1 &
+wait_windows 5; settle 3
+j=$(jw joiner)
+[ "$(fld "$j" group)" = "$g" ] && [ "$(fld "$j" seen)" = true ] && [ "$(fld "$(jw "$f")" seen)" = false ] \
+	&& [ "$(count '"tiled":true')" -eq 3 ] && pass "a new sheet joins the group, sharing its tile" \
+	|| fail "group join: $j / $(jw "$f") tiled $(count '"tiled":true')"
+shot 16-group
+desk-ctl do changegroupactive b >/dev/null; settle 1
+[ "$(fld "$(jw "$f")" seen)" = true ] && [ "$(fld "$(jw joiner)" seen)" = false ] && [ "$(front)" = "$f" ] \
+	&& pass "changegroupactive b: $f seen again, with the keys" || fail "changegroupactive: $(jw "$f")"
+desk-ctl do togglegroup >/dev/null; settle 2
+[ "$(count '"tiled":true')" -eq 4 ] && [ "$(count '"group":0,')" -eq "$(count '"app_id"')" ] \
+	&& pass "togglegroup again: undone, each tiled on its own" || fail "ungroup: tiled $(count '"tiled":true')"
+# ---- end rr/tiling ----
+
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"

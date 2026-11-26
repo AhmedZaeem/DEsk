@@ -263,6 +263,100 @@ static void test_hypr_actions(void)
 	CHECK(c.super_tap.act == TILE_ACT_NONE, "the file's super_tap kept");
 }
 
+/* ---- rr/tiling: centred master, gaps, pseudotiling, rules, the mouse ---- */
+static void test_rr_tiling(void)
+{
+	struct tile_box out[8];
+	/* centred: the master in the middle, the next right, the one after left */
+	tile_arrange_gaps(TILE_LAYOUT_CENTERED, (struct tile_box){ 0, 0, 1000, 600 }, 4, 0.5, 0, 0,
+		false, out);
+	CHECK(out[0].x == 250 && out[0].w == 500, "centered master %d %d", out[0].x, out[0].w);
+	CHECK(out[1].x == 750 && out[2].x == 0 && out[3].x == 750, "centered sides %d %d %d",
+		out[1].x, out[2].x, out[3].x);
+	CHECK(out[1].h == 300 && out[3].y == 300 && out[2].h == 600, "centered columns");
+	tile_arrange_gaps(TILE_LAYOUT_CENTERED, (struct tile_box){ 0, 0, 1000, 600 }, 2, 0.6, 0, 0,
+		false, out);
+	CHECK(out[0].x == 0 && out[0].w == 600, "centered with two is master and stack");
+	/* inner and outer gaps apart */
+	tile_arrange_gaps(TILE_LAYOUT_COLUMNS, (struct tile_box){ 0, 0, 1000, 600 }, 2, 0.5, 10, 30,
+		false, out);
+	CHECK(out[0].x == 30 && out[0].y == 30 && out[1].x == out[0].x + out[0].w + 10
+		&& out[1].x + out[1].w == 970, "gaps in 10 out 30: %d %d %d", out[0].x, out[1].x, out[1].w);
+	tile_arrange_gaps(TILE_LAYOUT_MASTER, (struct tile_box){ 0, 0, 1000, 600 }, 1, 0.5, 10, 0,
+		false, out);
+	CHECK(out[0].x == 0 && out[0].w == 1000, "no outer gap: the whole area");
+	struct tile_box pb = tile_pseudo_box((struct tile_box){ 100, 100, 800, 600 }, 400, 900);
+	CHECK(pb.x == 300 && pb.w == 400 && pb.y == 100 && pb.h == 600, "pseudo box %d %d %d %d",
+		pb.x, pb.y, pb.w, pb.h);
+	/* actions */
+	struct tile_action a;
+	char err[200];
+	CHECK(tile_action_parse("togglespecialworkspace magic", &a, err, sizeof err)
+		&& a.act == TILE_ACT_SPECIAL, "togglespecialworkspace");
+	CHECK(tile_action_parse("workspace special", &a, err, sizeof err) && a.act == TILE_ACT_SPECIAL,
+		"workspace special toggles");
+	CHECK(tile_action_parse("movetoworkspace special", &a, err, sizeof err)
+		&& a.act == TILE_ACT_TO_WORKSPACE && a.arg == TILE_WS_SPECIAL, "movetoworkspace special");
+	CHECK(tile_action_parse("changegroupactive b", &a, err, sizeof err)
+		&& a.act == TILE_ACT_GROUP_ACTIVE && a.arg == -1, "changegroupactive b");
+	CHECK(tile_action_parse("togglegroup", &a, err, sizeof err) && a.act == TILE_ACT_GROUP,
+		"togglegroup");
+	CHECK(tile_action_parse("pseudo", &a, err, sizeof err) && a.act == TILE_ACT_PSEUDO, "pseudo");
+	CHECK(tile_action_parse("layoutmsg orientationcenter", &a, err, sizeof err)
+		&& a.act == TILE_ACT_LAYOUT && a.arg == TILE_LAYOUT_CENTERED, "layoutmsg orientationcenter");
+	CHECK(tile_action_parse("layoutmsg mfact +0.1", &a, err, sizeof err)
+		&& a.act == TILE_ACT_RATIO && !a.abs && a.num > 0.09, "layoutmsg mfact");
+	CHECK(tile_action_parse("layout centered", &a, err, sizeof err)
+		&& a.arg == TILE_LAYOUT_CENTERED, "layout centered");
+	CHECK(tile_action_parse("button super+right down", &a, err, sizeof err)
+		&& a.act == TILE_ACT_BUTTON && a.arg == TILE_BTN_RIGHT && a.num == 1.0
+		&& (unsigned)a.num2 == TILE_MOD_LOGO, "button super+right down");
+	CHECK(!tile_action_parse("button sideways", &a, err, sizeof err), "button sideways refused");
+	/* rules */
+	struct tile_rule r;
+	CHECK(tile_rule_parse("app_id:^foot$ title:scratch pad , float, size 800x500, center", &r,
+		err, sizeof err) && !err[0], "rule parses: %s", err);
+	CHECK(!strcmp(r.app_id, "^foot$") && !strcmp(r.title, "scratch pad")
+		&& r.fx == (TILE_FX_FLOAT | TILE_FX_SIZE | TILE_FX_CENTER) && r.w == 800 && r.h == 500,
+		"rule fields [%s] [%s] %x", r.app_id, r.title, r.fx);
+	CHECK(tile_rule_matches(&r, "foot", "my scratch pad"), "rule matches");
+	CHECK(!tile_rule_matches(&r, "footclient", "scratch pad"), "rule anchored");
+	CHECK(tile_rule_parse("float, class:^(kitty-float)$", &r, err, sizeof err)
+		&& r.fx == TILE_FX_FLOAT, "Hyprland order");
+	CHECK(tile_rule_parse("title:x, workspace 3 silent", &r, err, sizeof err) && r.ws == 3
+		&& (r.fx & TILE_FX_SILENT), "workspace 3 silent");
+	CHECK(!tile_rule_parse("app_id:([, float", &r, err, sizeof err) && err[0], "bad regex refused");
+	CHECK(!tile_rule_parse("float", &r, err, sizeof err), "a rule with no match refused");
+	CHECK(!tile_rule_parse("app_id:x, teleport", &r, err, sizeof err), "unknown effect refused");
+	CHECK(tile_rule_parse("app_id:x, opacity 0.8, pin", &r, err, sizeof err) && err[0]
+		&& r.fx == TILE_FX_PIN, "opacity left out, said");
+	struct tile_conf c;
+	tile_conf_defaults(&c);
+	tile_conf_key(&c, "rule", "app_id:foot, float", err, sizeof err);
+	tile_conf_key(&c, "rule", "title:^two$, tile, workspace 2", err, sizeof err);
+	struct tile_rule m;
+	CHECK(tile_rules_for(c.rules, c.n_rules, "foot", "two", &m) && (m.fx & TILE_FX_TILE)
+		&& !(m.fx & TILE_FX_FLOAT) && m.ws == 2, "later rule wins: %x", m.fx);
+	CHECK(!tile_rules_for(c.rules, c.n_rules, "kitty", "one", &m), "no rule for kitty");
+	/* gaps and the mouse */
+	CHECK(tile_conf_key(&c, "tiling_gap", "10", err, sizeof err) && c.gap_pt == 10
+		&& c.gap_out_pt == 10, "tiling_gap both");
+	tile_conf_key(&c, "tiling_gap_outer", "20", err, sizeof err);
+	tile_conf_key(&c, "tiling_gap_inner", "4", err, sizeof err);
+	CHECK(c.gap_pt == 4 && c.gap_out_pt == 20, "inner and outer");
+	CHECK(tile_conf_key(&c, "smart_gaps", "yes", err, sizeof err) && c.smart_gaps, "smart_gaps");
+	tile_binds_redronin(&c);
+	CHECK(c.mouse_move_btn == TILE_BTN_LEFT && c.mouse_move_mods == TILE_MOD_LOGO
+		&& c.mouse_size_btn == TILE_BTN_RIGHT, "Super and the mouse by default");
+	tile_conf_defaults(&c);
+	CHECK(tile_conf_key(&c, "bindm", "SUPER ALT, mouse:272, resizewindow", err, sizeof err)
+		&& !err[0] && c.mouse_size_btn == TILE_BTN_LEFT
+		&& c.mouse_size_mods == (TILE_MOD_LOGO | TILE_MOD_ALT), "bindm: %s", err);
+	tile_binds_redronin(&c);
+	CHECK(c.mouse_move_btn == 0, "a bindm line leaves the mouse as it says");
+}
+/* ---- end rr/tiling ---- */
+
 int main(void)
 {
 	layouts();
@@ -271,6 +365,7 @@ int main(void)
 	binds();
 	test_hypr_actions();
 	test_turned();
+	test_rr_tiling();   /* rr/tiling */
 	if (g_failed) {
 		fprintf(stderr, "tile-test: %d failed\n", g_failed);
 		return 1;

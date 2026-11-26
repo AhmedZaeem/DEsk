@@ -6,6 +6,7 @@
 #include "tile.h"
 
 #include <ctype.h>
+#include <regex.h>
 #include <stdarg.h>
 #include <math.h>
 #include <stdio.h>
@@ -15,7 +16,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 static const char *const LAYOUT_NAMES[TILE_LAYOUT_COUNT] = { "master", "dwindle", "columns",
-	"monocle" };
+	"monocle", "centered" };
 
 const char *tile_layout_name(enum tile_layout l)
 {
@@ -29,6 +30,12 @@ bool tile_layout_parse(const char *s, enum tile_layout *out)
 			*out = (enum tile_layout)i;
 			return true;
 		}
+	}
+	/* rr/tiling: Hyprland's and the common spellings of the centred master */
+	if (s && (!strcasecmp(s, "center") || !strcasecmp(s, "centre") || !strcasecmp(s, "centred")
+			|| !strcasecmp(s, "centeredmaster") || !strcasecmp(s, "orientationcenter"))) {
+		*out = TILE_LAYOUT_CENTERED;
+		return true;
 	}
 	return false;
 }
@@ -95,18 +102,72 @@ static void even(struct tile_box b, bool across, int n, int gap, struct tile_box
 void tile_arrange(enum tile_layout layout, struct tile_box area, int n, double ratio, int gap,
 	struct tile_box *out)
 {
-	tile_arrange_turned(layout, area, n, ratio, gap, false, out);
+	tile_arrange_gaps(layout, area, n, ratio, gap, gap, false, out);
 }
 
 void tile_arrange_turned(enum tile_layout layout, struct tile_box area, int n, double ratio,
 	int gap, bool turned, struct tile_box *out)
 {
+	tile_arrange_gaps(layout, area, n, ratio, gap, gap, turned, out);
+}
+
+/* rr/tiling: the centred master -- the first in the middle, ratio of the
+ * width, the rest in a column either side of it, the next one to the right,
+ * the one after to the left, and so on (as Hyprland's master layout with
+ * orientation center). Two sheets are master and stack. */
+static bool centered(struct tile_box b, bool across, int n, double ratio, int gap,
+	struct tile_box *out)
+{
+	int len = across ? b.w : b.h;
+	int g = gap * 2 <= len - 3 ? gap : 0;
+	int room = len - 2 * g;
+	if (n < 3 || room < 3) {
+		return false;
+	}
+	int mw = (int)lround(room * ratio);
+	mw = mw < 1 ? 1 : mw > room - 2 ? room - 2 : mw;
+	int lw = (room - mw) / 2, rw = room - mw - lw;
+	int at = across ? b.x : b.y;
+	struct tile_box left, mid, right;
+	if (across) {
+		left = (struct tile_box){ at, b.y, lw, b.h };
+		mid = (struct tile_box){ at + lw + g, b.y, mw, b.h };
+		right = (struct tile_box){ at + lw + g + mw + g, b.y, rw, b.h };
+	} else {
+		left = (struct tile_box){ b.x, at, b.w, lw };
+		mid = (struct tile_box){ b.x, at + lw + g, b.w, mw };
+		right = (struct tile_box){ b.x, at + lw + g + mw + g, b.w, rw };
+	}
+	out[0] = mid;
+	int nl = (n - 1) / 2, nr = n - 1 - nl;
+	struct tile_box lb[64], rb[64];
+	if (nl > 64 || nr > 64) {
+		return false;
+	}
+	even(left, !across, nl, gap, lb);
+	even(right, !across, nr, gap, rb);
+	for (int k = 0; k < n - 1; k++) {
+		out[1 + k] = k % 2 == 0 ? rb[k / 2] : lb[k / 2];
+	}
+	return true;
+}
+
+struct tile_box tile_pseudo_box(struct tile_box tile, int w, int h)
+{
+	w = w < 1 ? tile.w : w > tile.w ? tile.w : w;
+	h = h < 1 ? tile.h : h > tile.h ? tile.h : h;
+	return (struct tile_box){ tile.x + (tile.w - w) / 2, tile.y + (tile.h - h) / 2, w, h };
+}
+
+void tile_arrange_gaps(enum tile_layout layout, struct tile_box area, int n, double ratio,
+	int gap_in, int gap_out, bool turned, struct tile_box *out)
+{
 	if (n <= 0) {
 		return;
 	}
-	gap = gap < 0 ? 0 : gap;
+	int gap = gap_in < 0 ? 0 : gap_in;
 	/* round the edge too, but never more than leaves the sheets nothing */
-	int eg = gap;
+	int eg = gap_out < 0 ? 0 : gap_out;
 	if (eg * 2 >= area.w) {
 		eg = (area.w - 1) / 2;
 	}
@@ -142,6 +203,12 @@ void tile_arrange_turned(enum tile_layout layout, struct tile_box area, int n, d
 			b = rest;
 		}
 		return;
+	case TILE_LAYOUT_CENTERED:
+		if (centered(b, (b.w >= b.h) != turned, n, ratio, gap, out)) {
+			return;
+		}
+		/* fall through: two sheets, or no room, are master and stack */
+		__attribute__((fallthrough));
 	case TILE_LAYOUT_MASTER:
 	default: {
 		struct tile_box master, stack;
@@ -303,6 +370,11 @@ static const char *const ACT_NAMES[TILE_ACT_COUNT] = {
 	[TILE_ACT_SCREEN] = "focusscreen",
 	[TILE_ACT_TO_SCREEN] = "movetoscreen",
 	[TILE_ACT_POINTER] = "pointer",
+	[TILE_ACT_BUTTON] = "button",
+	[TILE_ACT_PSEUDO] = "pseudo",
+	[TILE_ACT_SPECIAL] = "togglespecial",
+	[TILE_ACT_GROUP] = "togglegroup",
+	[TILE_ACT_GROUP_ACTIVE] = "changegroupactive",
 };
 
 const char *tile_act_name(enum tile_act a)
@@ -368,7 +440,109 @@ static bool ws_arg(const char *s, int *out)
 		*out = TILE_WS_BACK;
 		return true;
 	}
+	/* rr/tiling: the scratchpad, by Hyprland's name for it too (special:NAME;
+	 * there is the one) */
+	if (s && (!strcasecmp(s, "special") || !strncasecmp(s, "special:", 8)
+			|| !strcasecmp(s, "scratchpad"))) {
+		*out = TILE_WS_SPECIAL;
+		return true;
+	}
 	return false;
+}
+
+/* rr/tiling: Hyprland's layoutmsg, what it means here; false for one this
+ * does not know (then read as a layout) */
+static bool layoutmsg(const char *arg, struct tile_action *out)
+{
+	char word[40] = "";
+	const char *rest = arg;
+	size_t n = 0;
+	while (*rest && !isspace((unsigned char)*rest) && n + 1 < sizeof word) {
+		word[n++] = *rest++;
+	}
+	word[n] = '\0';
+	while (isspace((unsigned char)*rest)) {
+		rest++;
+	}
+	if (!strcasecmp(word, "mfact") || !strcasecmp(word, "splitratio")) {
+		out->act = TILE_ACT_RATIO;
+		return number(rest, &out->num, &out->abs);
+	}
+	static const struct { const char *msg; enum tile_act a; int arg; } MSG[] = {
+		{ "togglesplit", TILE_ACT_SPLIT, 0 }, { "swapwithmaster", TILE_ACT_PROMOTE, 0 },
+		{ "focusmaster", TILE_ACT_PROMOTE, 0 }, { "cyclenext", TILE_ACT_CYCLE, 1 },
+		{ "cycleprev", TILE_ACT_CYCLE, -1 }, { "orientationnext", TILE_ACT_LAYOUT, -1 },
+		{ "orientationcenter", TILE_ACT_LAYOUT, TILE_LAYOUT_CENTERED },
+		{ "orientationleft", TILE_ACT_LAYOUT, TILE_LAYOUT_MASTER },
+		{ "orientationtop", TILE_ACT_LAYOUT, TILE_LAYOUT_MASTER },
+		{ "pseudo", TILE_ACT_PSEUDO, 0 },
+	};
+	for (size_t i = 0; i < sizeof MSG / sizeof MSG[0]; i++) {
+		if (!strcasecmp(word, MSG[i].msg) && !*rest) {
+			out->act = MSG[i].a;
+			out->arg = MSG[i].arg;
+			return true;
+		}
+	}
+	return false;
+}
+
+/* rr/tiling: "left", "super+left", "SUPER+right": the button and what is held */
+static bool button_arg(const char *s, struct tile_action *out)
+{
+	char buf[64];
+	snprintf(buf, sizeof buf, "%s", s);
+	char *sp = buf;
+	while (*sp && !isspace((unsigned char)*sp)) {
+		sp++;
+	}
+	const char *state = "";
+	if (*sp) {
+		*sp++ = '\0';
+		while (isspace((unsigned char)*sp)) {
+			sp++;
+		}
+		state = sp;
+	}
+	uint32_t mods = 0;
+	int btn = 0;
+	char *save = NULL;
+	for (char *tok = strtok_r(buf, "+", &save); tok; tok = strtok_r(NULL, "+", &save)) {
+		if (!strcasecmp(tok, "super") || !strcasecmp(tok, "logo") || !strcasecmp(tok, "win")) {
+			mods |= TILE_MOD_LOGO;
+		} else if (!strcasecmp(tok, "shift")) {
+			mods |= TILE_MOD_SHIFT;
+		} else if (!strcasecmp(tok, "ctrl") || !strcasecmp(tok, "control")) {
+			mods |= TILE_MOD_CTRL;
+		} else if (!strcasecmp(tok, "alt")) {
+			mods |= TILE_MOD_ALT;
+		} else if (!btn && (!strcasecmp(tok, "left") || !strcasecmp(tok, "mouse:272"))) {
+			btn = TILE_BTN_LEFT;
+		} else if (!btn && (!strcasecmp(tok, "right") || !strcasecmp(tok, "mouse:273"))) {
+			btn = TILE_BTN_RIGHT;
+		} else if (!btn && (!strcasecmp(tok, "middle") || !strcasecmp(tok, "mouse:274"))) {
+			btn = TILE_BTN_MIDDLE;
+		} else {
+			return false;
+		}
+	}
+	if (!btn) {
+		return false;
+	}
+	double st;
+	if (!*state || !strcasecmp(state, "click")) {
+		st = 2.0;
+	} else if (!strcasecmp(state, "down") || !strcasecmp(state, "press")) {
+		st = 1.0;
+	} else if (!strcasecmp(state, "up") || !strcasecmp(state, "release")) {
+		st = 0.0;
+	} else {
+		return false;
+	}
+	out->arg = btn;
+	out->num = st;
+	out->num2 = (double)mods;
+	return true;
 }
 
 bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t errn)
@@ -423,6 +597,10 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 			{ "dock", TILE_ACT_DRAWER }, { "togglesplit", TILE_ACT_SPLIT },
 			{ "layoutmsg", TILE_ACT_LAYOUT }, { "splitratio", TILE_ACT_RATIO },
 			{ "cyclenext", TILE_ACT_CYCLE }, { "swapmaster", TILE_ACT_PROMOTE },
+			/* rr/tiling */
+			{ "togglespecialworkspace", TILE_ACT_SPECIAL }, { "scratchpad", TILE_ACT_SPECIAL },
+			{ "special", TILE_ACT_SPECIAL }, { "pseudotile", TILE_ACT_PSEUDO },
+			{ "group", TILE_ACT_GROUP }, { "groupnext", TILE_ACT_GROUP_ACTIVE },
 		};
 		for (size_t i = 0; i < sizeof ALIAS / sizeof ALIAS[0]; i++) {
 			if (!strcasecmp(verb, ALIAS[i].name)) {
@@ -436,7 +614,38 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 		return false;
 	}
 	out->act = (enum tile_act)act;
+	/* rr/tiling: layoutmsg's messages, and the scratchpad gone to as a stack */
+	if (!strcasecmp(verb, "layoutmsg") && arg[0] && layoutmsg(arg, out)) {
+		return true;
+	}
+	if (out->act == TILE_ACT_WORKSPACE && arg[0] && ws_arg(arg, &out->arg)
+		&& out->arg == TILE_WS_SPECIAL) {
+		out->act = TILE_ACT_SPECIAL;
+		out->arg = 0;
+		return true;
+	}
 	switch (out->act) {
+	case TILE_ACT_SPECIAL:
+		return true;   /* (Hyprland's name after it: there is the one scratchpad) */
+	case TILE_ACT_BUTTON:
+		if (!button_arg(arg, out)) {
+			say(err, errn, "button takes [super+]left|right|middle [down|up|click], not \"%s\"",
+				arg);
+			return false;
+		}
+		return true;
+	case TILE_ACT_GROUP_ACTIVE:
+		out->arg = 1;
+		if (!arg[0] || !strcasecmp(arg, "f") || !strcasecmp(arg, "forward")
+			|| !strcasecmp(arg, "next")) {
+			return true;
+		}
+		if (!strcasecmp(arg, "b") || !strcasecmp(arg, "back") || !strcasecmp(arg, "prev")) {
+			out->arg = -1;
+			return true;
+		}
+		say(err, errn, "changegroupactive is f or b, not \"%s\"", arg);
+		return false;
 	case TILE_ACT_EXEC:
 		if (strlen(rest) >= sizeof out->cmd) {
 			say(err, errn, "the command is longer than %zu characters", sizeof out->cmd - 1);
@@ -473,7 +682,8 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 			out->arg = (int)l;
 			return true;
 		}
-		say(err, errn, "layout is master, dwindle, columns, monocle or next, not \"%s\"", arg);
+		say(err, errn, "layout is master, dwindle, columns, monocle, centered or next, not \"%s\"",
+			arg);
 		return false;
 	}
 	case TILE_ACT_RATIO:
@@ -540,7 +750,8 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 	case TILE_ACT_TO_WORKSPACE:
 	case TILE_ACT_TO_WORKSPACE_SILENT:
 		if (!ws_arg(arg, &out->arg)) {
-			say(err, errn, "a workspace: 1 to 10, next, prev or previous, not \"%s\"", arg);
+			say(err, errn, "a workspace: 1 to 10, next, prev, previous or special, not \"%s\"",
+				arg);
 			return false;
 		}
 		return true;
@@ -615,6 +826,7 @@ void tile_conf_defaults(struct tile_conf *c)
 	c->layout = TILE_LAYOUT_MASTER;
 	c->ratio = 0.55;
 	c->gap_pt = 6.0;
+	c->gap_out_pt = 6.0;
 	c->ws_wrap = true;
 	c->ws_per_screen = true;
 	memset(c->ws_screen, 0, sizeof c->ws_screen);
@@ -728,13 +940,102 @@ bool tile_conf_key(struct tile_conf *c, const char *key, const char *val, char *
 		}
 		return true;
 	}
-	if (!strcmp(key, "tiling_gap")) {
+	if (!strcmp(key, "tiling_gap") || !strcmp(key, "tiling_gap_inner")
+		|| !strcmp(key, "tiling_gap_outer")) {
 		char *end;
 		double g = strtod(val, &end);
 		if (*end || !(g >= 0.0 && g <= 64.0)) {
-			say(err, errn, "tiling_gap is points from 0 to 64, not \"%s\"", val);
+			say(err, errn, "%s is points from 0 to 64, not \"%s\"", key, val);
 		} else {
-			c->gap_pt = g;
+			/* rr/tiling: tiling_gap both, the others the one each */
+			if (strcmp(key, "tiling_gap_outer")) {
+				c->gap_pt = g;
+			}
+			if (strcmp(key, "tiling_gap_inner")) {
+				c->gap_out_pt = g;
+			}
+		}
+		return true;
+	}
+	/* ---- rr/tiling ---- */
+	if (!strcmp(key, "smart_gaps")) {
+		if (!yes_no(val, &b)) {
+			say(err, errn, "smart_gaps is yes or no, not \"%s\"", val);
+		} else {
+			c->smart_gaps = b;
+		}
+		return true;
+	}
+	if (!strcmp(key, "rule") || !strcmp(key, "windowrule") || !strcmp(key, "windowrulev2")) {
+		struct tile_rule r;
+		char why[200];
+		if (!tile_rule_parse(val, &r, why, sizeof why)) {
+			say(err, errn, "rule: %s", why);
+		} else if (c->n_rules >= TILE_RULES_MAX) {
+			say(err, errn, "more than %d rules: the rest are left out", TILE_RULES_MAX);
+		} else {
+			c->rules[c->n_rules++] = r;
+			if (why[0]) {
+				say(err, errn, "rule: %s", why);
+			}
+		}
+		return true;
+	}
+	if (!strcmp(key, "bindm")) {
+		/* "SUPER, mouse:272, movewindow" or "SUPER+left move" */
+		char line[160];
+		snprintf(line, sizeof line, "%s", val);
+		for (char *p = line; *p; p++) {
+			if (*p == ',') {
+				*p = ' ';
+			}
+		}
+		char *save = NULL, *keys = NULL, *what = NULL;
+		uint32_t mods = 0, btn = 0;
+		bool bad = false;
+		for (char *tok = strtok_r(line, " \t", &save); tok; tok = strtok_r(NULL, " \t", &save)) {
+			struct tile_action ba;
+			char probe[80];
+			snprintf(probe, sizeof probe, "%s", tok);
+			if (!btn && button_arg(probe, &ba)) {
+				btn = (uint32_t)ba.arg;
+				mods |= (uint32_t)ba.num2;
+			} else if (!btn && !strcasecmp(tok, "SUPER")) {
+				mods |= TILE_MOD_LOGO;
+			} else if (!btn && only_mods(tok, tok + strlen(tok))) {
+				uint32_t m, k;
+				snprintf(probe, sizeof probe, "%s+a", tok);
+				tile_combo_parse(probe, &m, &k, NULL, 0);
+				mods |= m;
+			} else if (btn && !what) {
+				what = tok;
+			} else {
+				bad = true;
+			}
+			keys = keys ? keys : tok;
+		}
+		bool move = what && (!strcasecmp(what, "movewindow") || !strcasecmp(what, "move"));
+		bool size = what && (!strcasecmp(what, "resizewindow") || !strcasecmp(what, "resize"));
+		bool none = what && !strcasecmp(what, "none");
+		if (bad || !btn || !(move || size || none)) {
+			say(err, errn, "bindm is MODS, mouse:272|273|left|right, movewindow|resizewindow|none,"
+				" not \"%s\"", val);
+			return true;
+		}
+		c->mouse_set = true;
+		/* the same button for the other one: it is this one's now */
+		if (c->mouse_move_btn == btn && c->mouse_move_mods == mods) {
+			c->mouse_move_btn = 0;
+		}
+		if (c->mouse_size_btn == btn && c->mouse_size_mods == mods) {
+			c->mouse_size_btn = 0;
+		}
+		if (move) {
+			c->mouse_move_mods = mods;
+			c->mouse_move_btn = btn;
+		} else if (size) {
+			c->mouse_size_mods = mods;
+			c->mouse_size_btn = btn;
 		}
 		return true;
 	}
@@ -877,7 +1178,9 @@ void tile_bind_format(const struct tile_bind *b, char *out, size_t n)
 	case TILE_ACT_WORKSPACE:
 	case TILE_ACT_TO_WORKSPACE:
 	case TILE_ACT_TO_WORKSPACE_SILENT:
-		if (a->arg > 0) {
+		if (a->arg == TILE_WS_SPECIAL) {
+			snprintf(act, sizeof act, "%s special", tile_act_name(a->act));
+		} else if (a->arg > 0) {
 			snprintf(act, sizeof act, "%s %d", tile_act_name(a->act), a->arg);
 		} else {
 			snprintf(act, sizeof act, "%s %s", tile_act_name(a->act),
@@ -896,6 +1199,12 @@ void tile_bind_format(const struct tile_bind *b, char *out, size_t n)
 		break;
 	case TILE_ACT_CYCLE:
 		snprintf(act, sizeof act, "cycle %s", a->arg < 0 ? "prev" : "next");
+		break;
+	case TILE_ACT_GROUP_ACTIVE:
+		snprintf(act, sizeof act, "changegroupactive %s", a->arg < 0 ? "b" : "f");
+		break;
+	case TILE_ACT_RESIZE:
+		snprintf(act, sizeof act, "resize %g %g", a->num, a->num2);
 		break;
 	default:
 		snprintf(act, sizeof act, "%s", tile_act_name(a->act));
@@ -1003,7 +1312,22 @@ void tile_binds_redronin(struct tile_conf *c)
 		{ "SUPER+CTRL+SHIFT+Up", "movetoscreen up" },
 		{ "SUPER+CTRL+SHIFT+Down", "movetoscreen down" },
 		{ "SUPER+SHIFT+R", "reload" },
+		/* rr/tiling: the scratchpad, groups, pseudotiling, the centred master */
+		{ "SUPER+S", "togglespecial" },
+		{ "SUPER+ALT+S", "movetoworkspacesilent special" },
+		{ "SUPER+G", "togglegroup" },
+		{ "SUPER+bracketright", "changegroupactive f" },
+		{ "SUPER+bracketleft", "changegroupactive b" },
+		{ "SUPER+SHIFT+P", "pseudo" },
+		{ "SUPER+CTRL+C", "layout centered" },
 	};
+	/* rr/tiling: Super and the left button moves a sheet, the right one sizes it */
+	if (!c->mouse_set) {
+		c->mouse_move_mods = TILE_MOD_LOGO;
+		c->mouse_move_btn = TILE_BTN_LEFT;
+		c->mouse_size_mods = TILE_MOD_LOGO;
+		c->mouse_size_btn = TILE_BTN_RIGHT;
+	}
 	/* Super pressed and let go on its own: the launcher, unless said otherwise */
 	if (!c->super_tap_set) {
 		tile_action_parse("launcher", &c->super_tap, NULL, 0);
@@ -1040,4 +1364,263 @@ void tile_binds_redronin(struct tile_conf *c)
 			}
 		}
 	}
+}
+
+/* ---- rr/tiling: window rules ---- */
+
+static const char *match_key(const char *s, int *which)
+{
+	static const struct { const char *k; int w; } KEYS[] = {
+		{ "app_id:", 0 }, { "appid:", 0 }, { "class:", 0 }, { "initialclass:", 0 },
+		{ "title:", 1 }, { "initialtitle:", 1 },
+	};
+	for (size_t i = 0; i < sizeof KEYS / sizeof KEYS[0]; i++) {
+		size_t n = strlen(KEYS[i].k);
+		if (!strncasecmp(s, KEYS[i].k, n)) {
+			*which = KEYS[i].w;
+			return s + n;
+		}
+	}
+	return NULL;
+}
+
+static bool pattern_ok(const char *pat, char *err, size_t errn)
+{
+	regex_t re;
+	int rc = regcomp(&re, pat, REG_EXTENDED | REG_NOSUB);
+	if (rc) {
+		char m[96];
+		regerror(rc, &re, m, sizeof m);
+		say(err, errn, "the pattern \"%s\" is not a regex: %s", pat, m);
+		return false;
+	}
+	regfree(&re);
+	return true;
+}
+
+static void trim(char *s)
+{
+	char *a = s;
+	while (isspace((unsigned char)*a)) {
+		a++;
+	}
+	memmove(s, a, strlen(a) + 1);
+	for (size_t k = strlen(s); k > 0 && isspace((unsigned char)s[k - 1]); k--) {
+		s[k - 1] = '\0';
+	}
+}
+
+/* "app_id:^foot$ title:scratch": each key's pattern runs to the next key */
+static bool rule_matches_parse(char *f, struct tile_rule *r, char *err, size_t errn)
+{
+	int which;
+	const char *v = match_key(f, &which);
+	while (v) {
+		/* to the next " key:" or the end */
+		const char *end = v, *next = NULL;
+		int nwhich = 0;
+		for (; *end; end++) {
+			if (isspace((unsigned char)*end)) {
+				const char *w = end;
+				while (isspace((unsigned char)*w)) {
+					w++;
+				}
+				if ((next = match_key(w, &nwhich))) {
+					break;
+				}
+			}
+		}
+		char pat[TILE_RULE_PAT_MAX];
+		size_t n = (size_t)(end - v);
+		if (n >= sizeof pat) {
+			say(err, errn, "a pattern is longer than %zu characters", sizeof pat - 1);
+			return false;
+		}
+		memcpy(pat, v, n);
+		pat[n] = '\0';
+		trim(pat);
+		if (!pat[0] || !pattern_ok(pat, err, errn)) {
+			if (!pat[0]) {
+				say(err, errn, "%s", "an empty pattern");
+			}
+			return false;
+		}
+		snprintf(which ? r->title : r->app_id, TILE_RULE_PAT_MAX, "%s", pat);
+		v = next;
+		which = nwhich;
+	}
+	return true;
+}
+
+static bool rule_effect_parse(char *f, struct tile_rule *r, char *err, size_t errn)
+{
+	char *save = NULL;
+	char *w = strtok_r(f, " \t", &save);
+	char *a1 = strtok_r(NULL, " \t", &save);
+	char *a2 = strtok_r(NULL, " \t", &save);
+	if (!w) {
+		return true;
+	}
+	if (!strcasecmp(w, "float") || !strcasecmp(w, "floating")) {
+		r->fx = (r->fx & ~TILE_FX_TILE) | TILE_FX_FLOAT;
+	} else if (!strcasecmp(w, "tile") || !strcasecmp(w, "tiled")) {
+		r->fx = (r->fx & ~TILE_FX_FLOAT) | TILE_FX_TILE;
+	} else if (!strcasecmp(w, "silent")) {
+		r->fx |= TILE_FX_SILENT;
+	} else if (!strcasecmp(w, "pin") || !strcasecmp(w, "pinned")) {
+		r->fx |= TILE_FX_PIN;
+	} else if (!strcasecmp(w, "pseudo") || !strcasecmp(w, "pseudotile")) {
+		r->fx |= TILE_FX_PSEUDO;
+	} else if (!strcasecmp(w, "center") || !strcasecmp(w, "centre")) {
+		r->fx |= TILE_FX_CENTER;
+		return true;   /* (Hyprland writes "center 1") */
+	} else if (!strcasecmp(w, "workspace")) {
+		int n;
+		if (!a1 || !ws_arg(a1, &n) || n < 1) {
+			say(err, errn, "workspace is 1 to 10 or special, not \"%s\"", a1 ? a1 : "");
+			return false;
+		}
+		r->fx |= TILE_FX_WORKSPACE;
+		r->ws = n;
+		if (a2 && !strcasecmp(a2, "silent")) {
+			r->fx |= TILE_FX_SILENT;
+			a2 = NULL;
+		}
+		a1 = NULL;
+	} else if (!strcasecmp(w, "screen") || !strcasecmp(w, "monitor")) {
+		if (!a1 || strlen(a1) >= sizeof r->screen) {
+			say(err, errn, "%s", "screen needs a number or a name");
+			return false;
+		}
+		r->fx |= TILE_FX_SCREEN;
+		snprintf(r->screen, sizeof r->screen, "%s", a1);
+		a1 = NULL;
+	} else if (!strcasecmp(w, "size")) {
+		/* "size 800x500" or Hyprland's "size 800 500" */
+		char *e = NULL;
+		long x = a1 ? strtol(a1, &e, 10) : 0, y = 0;
+		if (e && (*e == 'x' || *e == 'X') && !a2) {
+			y = strtol(e + 1, &e, 10);
+		} else if (e && !*e && a2) {
+			y = strtol(a2, &e, 10);
+			a2 = NULL;
+		}
+		if (!e || *e || x < 80 || y < 60 || x > 16384 || y > 16384) {
+			say(err, errn, "%s", "size is WIDTHxHEIGHT, at least 80x60");
+			return false;
+		}
+		r->fx |= TILE_FX_SIZE;
+		r->w = (int)x;
+		r->h = (int)y;
+		a1 = NULL;
+	} else if (!strcasecmp(w, "opacity")) {
+		/* not done here: said, and the rest of the rule kept */
+		say(err, errn, "%s", "opacity is not done on the desk (left out)");
+		return true;
+	} else {
+		say(err, errn, "no rule effect called \"%s\"", w);
+		return false;
+	}
+	if (a1 || a2) {
+		say(err, errn, "\"%s\" takes nothing after it here", w);
+		return false;
+	}
+	return true;
+}
+
+bool tile_rule_parse(const char *s, struct tile_rule *out, char *err, size_t errn)
+{
+	memset(out, 0, sizeof *out);
+	if (err && errn) {
+		err[0] = '\0';
+	}
+	char buf[512];
+	if (!s || strlen(s) >= sizeof buf) {
+		say(err, errn, "%s", "a rule of nothing, or too long");
+		return false;
+	}
+	snprintf(buf, sizeof buf, "%s", s);
+	bool matched = false;
+	char note[160] = "";
+	char *save = NULL;
+	for (char *f = strtok_r(buf, ",", &save); f; f = strtok_r(NULL, ",", &save)) {
+		trim(f);
+		int which;
+		if (!*f) {
+			continue;
+		}
+		if (match_key(f, &which)) {
+			if (!rule_matches_parse(f, out, err, errn)) {
+				return false;
+			}
+			matched = true;
+			continue;
+		}
+		char e[160] = "";
+		if (!rule_effect_parse(f, out, e, sizeof e)) {
+			say(err, errn, "%s", e);
+			return false;
+		}
+		if (e[0]) {
+			snprintf(note, sizeof note, "%s", e);
+		}
+	}
+	if (!matched) {
+		say(err, errn, "%s", "a rule needs app_id:REGEX or title:REGEX");
+		return false;
+	}
+	if (!out->fx && !note[0]) {
+		say(err, errn, "%s", "a rule needs something to do (float, workspace 3, ...)");
+		return false;
+	}
+	say(err, errn, "%s", note);
+	return true;
+}
+
+static bool pat_match(const char *pat, const char *s)
+{
+	if (!pat[0]) {
+		return true;
+	}
+	regex_t re;
+	if (regcomp(&re, pat, REG_EXTENDED | REG_NOSUB)) {
+		return false;
+	}
+	bool ok = regexec(&re, s ? s : "", 0, NULL, 0) == 0;
+	regfree(&re);
+	return ok;
+}
+
+bool tile_rule_matches(const struct tile_rule *r, const char *app_id, const char *title)
+{
+	return (r->app_id[0] || r->title[0]) && pat_match(r->app_id, app_id) && pat_match(r->title, title);
+}
+
+bool tile_rules_for(const struct tile_rule *rules, int n, const char *app_id, const char *title,
+	struct tile_rule *m)
+{
+	memset(m, 0, sizeof *m);
+	bool any = false;
+	for (int i = 0; i < n; i++) {
+		const struct tile_rule *r = &rules[i];
+		if (!tile_rule_matches(r, app_id, title)) {
+			continue;
+		}
+		any = true;
+		if (r->fx & (TILE_FX_FLOAT | TILE_FX_TILE)) {
+			m->fx &= ~(TILE_FX_FLOAT | TILE_FX_TILE);
+		}
+		m->fx |= r->fx;
+		if (r->fx & TILE_FX_WORKSPACE) {
+			m->ws = r->ws;
+		}
+		if (r->fx & TILE_FX_SCREEN) {
+			snprintf(m->screen, sizeof m->screen, "%s", r->screen);
+		}
+		if (r->fx & TILE_FX_SIZE) {
+			m->w = r->w;
+			m->h = r->h;
+		}
+	}
+	return any;
 }

@@ -16,6 +16,9 @@
 
 /* the stacks: Super+1 .. Super+0 */
 #define TILE_WS_MAX 10
+/* rr/tiling: the scratchpad, a stack of its own let down over the screen
+ * from its top edge (togglespecial) and drawn up again */
+#define TILE_WS_SPECIAL (TILE_WS_MAX + 1)
 /* binds read from shell.conf, at most */
 #define TILE_BINDS_MAX 128
 #define TILE_CMD_MAX 320
@@ -26,6 +29,7 @@ enum tile_layout {
 	TILE_LAYOUT_DWINDLE,     /* each halving what the one before left, turning each time */
 	TILE_LAYOUT_COLUMNS,     /* side by side, all as wide */
 	TILE_LAYOUT_MONOCLE,     /* every one over all of it, the front one seen */
+	TILE_LAYOUT_CENTERED,    /* rr/tiling: the master in the middle, the rest either side of it */
 	TILE_LAYOUT_COUNT,
 };
 
@@ -46,6 +50,13 @@ void tile_arrange_turned(enum tile_layout layout, struct tile_box area, int n, d
 	int gap, bool turned, struct tile_box *out);
 void tile_arrange(enum tile_layout layout, struct tile_box area, int n, double ratio, int gap,
 	struct tile_box *out);
+/* rr/tiling: the same with the gap between sheets (gap_in) and the gap round
+ * the edge (gap_out) apart (tiling_gap_inner, tiling_gap_outer). */
+void tile_arrange_gaps(enum tile_layout layout, struct tile_box area, int n, double ratio,
+	int gap_in, int gap_out, bool turned, struct tile_box *out);
+/* rr/tiling: a box w x h (a pseudotiled sheet's own size) in the middle of
+ * the tile it was given, never bigger than the tile */
+struct tile_box tile_pseudo_box(struct tile_box tile, int w, int h);
 
 enum tile_dir {
 	TILE_LEFT = 0,
@@ -115,12 +126,23 @@ enum tile_act {
 	TILE_ACT_SCREEN,         /* the keys and pointer to the screen that way */
 	TILE_ACT_TO_SCREEN,      /* the front sheet to the screen that way, into the stack shown there */
 	TILE_ACT_POINTER,        /* the pointer to X Y on the layout, as a mouse would take it (for tests) */
+	/* ---- rr/tiling ---- */
+	TILE_ACT_BUTTON,         /* a mouse button: arg BTN code, num 1 down 0 up 2 click; num2 mods held */
+	TILE_ACT_PSEUDO,         /* the tiled sheet in front kept at its own size in its tile, or not */
+	TILE_ACT_SPECIAL,        /* the scratchpad let down over this screen, or drawn up */
+	TILE_ACT_GROUP,          /* the tiled sheet in front made a group, or the group undone */
+	TILE_ACT_GROUP_ACTIVE,   /* arg 1 the next sheet of the group in front, -1 the one before */
 	TILE_ACT_COUNT,
 };
 
 #define TILE_WS_NEXT (-1)
 #define TILE_WS_PREV (-2)
 #define TILE_WS_BACK (-3)
+
+/* rr/tiling: what a button action says (TILE_ACT_BUTTON's arg) */
+#define TILE_BTN_LEFT 0x110
+#define TILE_BTN_RIGHT 0x111
+#define TILE_BTN_MIDDLE 0x112
 
 struct tile_action {
 	enum tile_act act;
@@ -146,13 +168,52 @@ struct tile_bind {
 	struct tile_action action;
 };
 
+/* rr/tiling: a window rule, "rule = app_id:REGEX title:REGEX , float, workspace 3".
+ * Matches are POSIX extended regexes, kept as text and compiled when a window
+ * comes up (a window mapping is rare; a regex_t cannot be copied as the conf
+ * is). Every rule that matches is applied, in order, a later one winning. */
+#define TILE_RULES_MAX 48
+#define TILE_RULE_PAT_MAX 112
+enum {
+	TILE_FX_FLOAT = 1u << 0,
+	TILE_FX_TILE = 1u << 1,
+	TILE_FX_WORKSPACE = 1u << 2,
+	TILE_FX_SILENT = 1u << 3,
+	TILE_FX_SCREEN = 1u << 4,
+	TILE_FX_SIZE = 1u << 5,
+	TILE_FX_CENTER = 1u << 6,
+	TILE_FX_PIN = 1u << 7,
+	TILE_FX_PSEUDO = 1u << 8,
+};
+struct tile_rule {
+	char app_id[TILE_RULE_PAT_MAX];   /* "" matches any */
+	char title[TILE_RULE_PAT_MAX];
+	unsigned fx;
+	int ws;                  /* 1..10 or TILE_WS_SPECIAL */
+	char screen[48];         /* a number (1 the first screen) or a connector, make or model */
+	int w, h;                /* size, in the layout's pixels */
+};
+bool tile_rule_parse(const char *s, struct tile_rule *out, char *err, size_t errn);
+bool tile_rule_matches(const struct tile_rule *r, const char *app_id, const char *title);
+/* What every matching rule says, merged in order: false when none matched. */
+bool tile_rules_for(const struct tile_rule *rules, int n, const char *app_id, const char *title,
+	struct tile_rule *merged);
+
 /* What shell.conf says of these things: the keys tiling, tiling_layout,
  * tiling_ratio, tiling_gap, workspaces_wrap and bind. */
 struct tile_conf {
 	bool tiling;
 	enum tile_layout layout;
 	double ratio;
-	double gap_pt;           /* in points, between sheets and round the edge */
+	double gap_pt;           /* in points, between sheets (tiling_gap_inner) */
+	double gap_out_pt;       /* rr/tiling: round the edge (tiling_gap_outer; tiling_gap sets both) */
+	bool smart_gaps;         /* rr/tiling: a sheet alone in the tiling has no gap round it */
+	/* rr/tiling: bindm, the mouse with a modifier held (Super+left moves,
+	 * Super+right sizes); 0 for none */
+	uint32_t mouse_move_mods, mouse_move_btn, mouse_size_mods, mouse_size_btn;
+	bool mouse_set;          /* a bindm line was given: the Red Ronin set leaves the mouse be */
+	int n_rules;
+	struct tile_rule rules[TILE_RULES_MAX];
 	bool ws_wrap;            /* next from the last goes to the first */
 	bool ws_per_screen;      /* Red Ronin: each screen shows a stack of its own (Hyprland's way) */
 	/* workspace_screen = N TEXT: stack N belongs on the screen whose make,

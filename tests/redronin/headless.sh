@@ -162,5 +162,107 @@ q | grep -q "\"title\":\"$t\"[^}]*\"focused\":true" && pass "the keys follow the
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"
+
+# ---- rr/console: the Control Panel's Wi-Fi and Bluetooth drawers ------------------------------
+# A desk of its own at 1920x1080, with a stand-in NetworkManager and BlueZ (desk-mock-netbt, built
+# beside the desk and not installed) on a private bus that DESK_SYSTEM_BUS_ADDRESS points it at.
+# What the drawers list is read from desk-ctl query; what they asked for, from the mock's log.
+mock=${DESK_MOCK_NETBT:-/work/build-docker/desk-mock-netbt}
+mlog=/out/mock-netbt.log
+if [ ! -x "$mock" ]; then
+	fail "rr/console: no $mock to stand in for NetworkManager and BlueZ"
+else
+	rm -f /tmp/rr-mockbus "$mlog"
+	dbus-daemon --config-file=/work/tests/redronin/mock-bus.conf --address=unix:path=/tmp/rr-mockbus \
+		--fork --print-pid > /tmp/rr-mockbus.pid
+	export DESK_SYSTEM_BUS_ADDRESS=unix:path=/tmp/rr-mockbus
+	"$mock" "$mlog" > /out/mock-netbt.out 2>&1 &
+	mock_pid=$!
+	i=0; while ! grep -q 'MOCK ready' "$mlog" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+	grep -q 'MOCK ready' "$mlog" && pass "rr/console: stand-in NM and BlueZ on a private bus" \
+		|| fail "rr/console: the mock did not start: $(cat /out/mock-netbt.out)"
+	desk --headless --size 1920x1080 > /out/desk-console.log 2>&1 &
+	desk_pid=$!
+	i=0
+	while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 600 ]; do
+		sleep 0.5; i=$((i + 1))
+	done
+	ctl=$(ls "$XDG_RUNTIME_DIR"/desk-*.ctl 2>/dev/null | head -n 1)
+	d=${ctl##*/desk-}; export WAYLAND_DISPLAY=${d%.ctl}
+	sleep 8
+	saw() { grep -q "$1" "$mlog"; }
+	cab() { q | sed 's/.*"cabinet"://'; }
+	row() { cab | grep -o "{\"name\":\"$1\"[^}]*}"; }
+	rowv() { row "$1" | sed -n "s/.*\"$2\":\([-0-9a-z]*\).*/\1/p"; }
+	click() { desk-ctl do "cabinet click $1 $2${3:+ $3}" >/dev/null; }
+	saw 'BZ RegisterAgent capability=DisplayYesNo' && pass "rr/console: a pairing agent registered with BlueZ" \
+		|| fail "rr/console: no agent registered"
+	shot 20-console-closed-1080
+	# (on llvmpipe the console's view takes a while to trace: it comes up when it is ready)
+	desk-ctl do console >/dev/null
+	i=0; while ! cab | grep -q '"fronts":\[{' && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
+	cab | grep -q '"fronts":\[{' && pass "rr/console: the Control Panel comes up, with its two drawer fronts" \
+		|| fail "rr/console: the console did not come up"
+	settle 3
+	shot 21-console-open-1080
+	desk-ctl do cabinet wifi >/dev/null && pass "rr/console: the Wi-Fi drawer pulls out" \
+		|| fail "rr/console: cabinet wifi refused"
+	settle 2
+	[ "$(cab | grep -o '"name":"[^"]*"' | wc -l)" -eq 4 ] && row Hanami | grep -q '"saved":true' \
+		&& row 'Edo Teahouse' | grep -q '"secured":false' && [ "$(rowv Kurosawa-5G bars)" -eq 4 ] \
+		&& pass "rr/console: the Wi-Fi drawer lists the 4 networks, Hanami saved, Edo open" \
+		|| fail "rr/console: wifi rows: $(cab | head -c 600)"
+	saw 'NM RequestScan' && pass "rr/console: pulling it out asks for a scan" || fail "rr/console: no RequestScan"
+	shot 22-wifi-drawer-1080
+	click "$(rowv Kurosawa-5G x)" "$(rowv Kurosawa-5G y)"; settle 1
+	cab | grep -q '"slip":true' && pass "rr/console: a secured network brings out the key slip" \
+		|| fail "rr/console: no slip for a secured network"
+	desk-ctl do "cabinet type kagerou-77" >/dev/null; settle 1
+	cab | grep -q '"dots":10' && pass "rr/console: the slip shows 10 dots for 10 keys" \
+		|| fail "rr/console: slip dots $(cab | grep -o '"dots":[0-9]*')"
+	shot 23-wifi-slip-1080
+	desk-ctl do cabinet enter >/dev/null; settle 2
+	saw 'NM AddAndActivateConnection ssid=Kurosawa-5G key-mgmt=wpa-psk psk_len=10' \
+		&& pass "rr/console: the key goes to AddAndActivateConnection" || fail "rr/console: no AddAndActivate: $(cat "$mlog")"
+	! grep -q 'kagerou-77' /out/desk-console.log "$mlog" && pass "rr/console: the key itself is in no log" \
+		|| fail "rr/console: the key was logged"
+	row Kurosawa-5G | grep -q '"on":true' && pass "rr/console: the joined network is marked" \
+		|| fail "rr/console: joined row: $(row Kurosawa-5G)"
+	shot 24-wifi-joined-1080
+	click "$(rowv Hanami x)" "$(rowv Hanami y)"; settle 2
+	saw 'NM ActivateConnection ssid=Hanami' && pass "rr/console: a saved network joins with ActivateConnection" \
+		|| fail "rr/console: no ActivateConnection"
+	tx=$(rowv Hanami tab_x)
+	[ "${tx:--1}" -gt 0 ] && click "$tx" "$(rowv Hanami y)"; settle 2
+	saw 'NM Delete ssid=Hanami' && pass "rr/console: 忘 forgets a saved network" || fail "rr/console: no Delete"
+	desk-ctl do cabinet bt >/dev/null; settle 2
+	[ "$(cab | grep -o '"name":"[^"]*"' | wc -l)" -eq 3 ] && [ "$(rowv 'Kiseru Earbuds' battery)" = 74 ] \
+		&& row 'Kiseru Earbuds' | grep -q '"on":true' \
+		&& pass "rr/console: the Bluetooth drawer lists 3 devices, the earbuds on at 74%" \
+		|| fail "rr/console: bt rows: $(cab | head -c 600)"
+	saw 'BZ StartDiscovery' && pass "rr/console: the Bluetooth drawer looks round while it is out" \
+		|| fail "rr/console: no StartDiscovery"
+	shot 25-bt-drawer-1080
+	click "$(rowv 'Shamisen Speaker' x)" "$(rowv 'Shamisen Speaker' y)"; settle 3
+	saw 'BZ Pair name=Shamisen Speaker agent-confirmed' && saw 'BZ Connect name=Shamisen Speaker' \
+		&& pass "rr/console: a new device is paired through the agent, and connected" \
+		|| fail "rr/console: pair: $(cat "$mlog")"
+	click "$(rowv 'Kiseru Earbuds' x)" "$(rowv 'Kiseru Earbuds' y)"; settle 2
+	saw 'BZ Disconnect name=Kiseru Earbuds' && pass "rr/console: a connected device is let go" \
+		|| fail "rr/console: no Disconnect"
+	tx=$(rowv 'Tanto Keyboard' tab_x)
+	[ "${tx:--1}" -gt 0 ] && click "$tx" "$(rowv 'Tanto Keyboard' y)"; settle 2
+	saw 'BZ RemoveDevice name=Tanto Keyboard' && pass "rr/console: 除 removes a device" \
+		|| fail "rr/console: no RemoveDevice"
+	shot 26-bt-after-1080
+	desk-ctl do cabinet shut >/dev/null; settle 2
+	saw 'BZ StopDiscovery' && pass "rr/console: putting the drawer back stops looking" || fail "rr/console: no StopDiscovery"
+	kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+	kill "$mock_pid" "$(cat /tmp/rr-mockbus.pid)" 2>/dev/null
+	grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-console.log | grep -q '^0$' \
+		&& pass "rr/console: no crash in the log" || fail "rr/console: crash in log"
+fi
+# ---- end rr/console ----
+
 echo "== $fails failed"
 exit "$fails"

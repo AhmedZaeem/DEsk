@@ -1,5 +1,24 @@
 """The Control Panel at the back left of the desk (map_console, draw.c),
-stowed, made in Blender: the room's tracer leaves it out of the desk's
+stowed, made in Blender -- and since rr/console (Red Ronin, 2026-11-26) a
+lacquered tansu, the instrument cabinet of a ronin's night study: the panel
+and the carcass in roiro (black urushi, rubbed and polished), the cheeks and
+the lid in negoro (vermilion over black, rubbed through where hands take
+hold of it), forged iron kanagu wrapped round the cheeks' front corners,
+and in the plinth two shallow drawers, Wi-Fi's and Bluetooth's, each with a
+small brass pull (draw.c draws their names and the drawers pulled out).
+The tracer's materials and kanagu are the same (draw.c cc_kanagu,
+MID_CC_IRON; room.glsl).
+
+Blender is not on the machine the desk is built on; it is run in Docker:
+
+    docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $PWD:/work -w /work \
+        IMAGE blender -b --factory-startup -P art/console/console.py -- art/console \
+        [--samples N] [--keep DIR]
+
+where IMAGE is archlinux with `pacman -Syu blender` (made with Blender 5.3).
+
+What follows is the set as it was before, as a radio console, which is the
+shape it keeps: the room's tracer leaves it out of the desk's
 sheet, and this picture of it, rendered once, is what is on the desk
 instead. It slides out only in its own view, which is still traced.
 
@@ -32,7 +51,8 @@ and the left one's inside), its panel, its plinth and the desk at its foot
         [--quick] [--samples N] [--only A[,A...]] [--hx H[,H...]] [--ppu N]
         [--dump DIR]
 
-gives console-case.bin and console-case.h. Made with Blender 4.5.
+gives console-case.bin and console-case.h. Made with Blender 4.5, and
+again (the tansu) with 5.3.
 """
 
 import math
@@ -229,11 +249,71 @@ def lens(name, tint):
     return m
 
 
+def urushi(name, coat_rough):
+    """rr/console, MID_CC_STEEL and MID_CC_PANEL: roiro, black urushi rubbed
+    down and polished between coats -- a warm black with brown in it, the
+    long slow waves of a levelled brush, a polish not a mirror."""
+    m = case.principled(name, (0.017, 0.011, 0.009), rough=0.36, coat=0.58,
+                        coat_rough=coat_rough)
+    g = case.Graph(m.node_tree)
+    b = m.node_tree.nodes['Principled BSDF']
+    geo = g.geometry()
+    p = coords(g)
+    t = g.smooth(g.noise(p, 6.0, detail=2.0), 0.30, 0.70, interp='LINEAR')
+    base = g.mix(t, (0.011, 0.007, 0.006), (0.024, 0.015, 0.011))
+    n = g.bump(g.noise(p, 22.0, detail=1.0), 0.04, 0.002)
+    g.link(n, b.inputs['Normal'])
+    finish(g, b, base, 0.36, geo, 0.55, 0.6)
+    return m
+
+
+def negoro(name):
+    """rr/console, MID_CC_CHEEK: negoro -- vermilion urushi over a black
+    ground, the black coming up in soft islands where it has been rubbed
+    through, and along every arris where hands take hold of a cabinet."""
+    m = case.principled(name, (0.27, 0.042, 0.022), rough=0.42, coat=0.46, coat_rough=0.17)
+    g = case.Graph(m.node_tree)
+    b = m.node_tree.nodes['Principled BSDF']
+    geo = g.geometry()
+    p = coords(g)
+    t = g.smooth(g.noise(p, 5.0, detail=2.0), 0.30, 0.70, interp='LINEAR')
+    rub = g.smooth(g.noise(p, 2.4, detail=4.0, rough=0.6), 0.60, 0.70)
+    edge = g.math('MULTIPLY', g.arris(geo, 0.08), 0.9)
+    thru = g.math('MAXIMUM', rub, edge)
+    shu = g.mix(t, (0.236, 0.034, 0.018), (0.318, 0.052, 0.027))
+    base = g.mix(thru, shu, (0.024, 0.015, 0.012))
+    rough = g.math('ADD', 0.40, g.math('MULTIPLY', thru, 0.14))
+    settle = g.settle(geo, 0.7)
+    base = g.mix(g.math('MULTIPLY', settle, 0.14), base, case.DUST)
+    g.link(base, b.inputs['Base Color'])
+    g.link(rough, b.inputs['Roughness'])
+    return m
+
+
+def iron():
+    """rr/console, MID_CC_IRON: kurogane, the kanagu forged and blackened
+    over a fire, a bloom of rust where the blackening wore off."""
+    m = case.principled('iron', (0.15, 0.14, 0.13), metal=0.85)
+    g = case.Graph(m.node_tree)
+    b = m.node_tree.nodes['Principled BSDF']
+    geo = g.geometry()
+    p = coords(g)
+    t = g.smooth(g.noise(p, 18.0, detail=2.0), 0.30, 0.70, interp='LINEAR')
+    rust = g.smooth(g.noise(p, 3.1, detail=3.0), 0.55, 0.75)
+    base = g.mix(t, (0.120, 0.114, 0.106), (0.205, 0.196, 0.182))
+    base = g.mix(g.math('MULTIPLY', rust, 0.45), base, (0.160, 0.072, 0.034))
+    rough = g.math('ADD', g.math('ADD', 0.30, g.math('MULTIPLY', t, 0.12)),
+                   g.math('MULTIPLY', rust, 0.30))
+    finish(g, b, base, rough, geo, 0.8, 1.0, metal=True)
+    return m
+
+
 MAT = {
-    'steel': crinkle('steel', 0.68),
-    'panel': crinkle('panel', 0.78),
+    'steel': urushi('steel', 0.10),
+    'panel': urushi('panel', 0.085),
     'brass': brass(),
-    'walnut': walnut(),
+    'walnut': negoro('negoro'),
+    'iron': iron(),
     'amber': lens('amber', (0.620, 0.310, 0.060)),
     'green': lens('green', (0.110, 0.420, 0.160)),
     'blue': lens('blue', (0.110, 0.230, 0.560)),
@@ -307,6 +387,31 @@ def build(room):
                           (CC_CHEEK * 0.5, (CC_PY1 - CC_PLINTH) * 0.5, (CC_PZ0 - CC_PZ1) * 0.5),
                           0.10, MAT['walnut'], seg=6)
         parts += [prof, front]
+        # rr/console: the iron corner wraps (draw.c cc_kanagu)
+        hw, leg, t, r = CC_CHEEK * 0.5 + 0.015, 0.30, 0.022, 0.012
+        for (y, z, hy, hz) in ((CC_PY1 - leg, CC_PZ0 + 0.012, leg, t),
+                               (CC_PY1 + 0.012, CC_PZ0 - leg, t, leg),
+                               (CC_PLINTH + leg, CC_PZ0 + 0.012, leg, t),
+                               (CC_TY1 - leg, CC_PZ1 + 0.012, leg, t),
+                               (CC_TY1 + 0.012, CC_PZ1 - leg, t, leg)):
+            parts.append(case.rbox('kanagu', (sx, y, z + dz), (hw, hy, hz), r, MAT['iron'],
+                                   seg=2))
+
+    # rr/console: the two drawers in the plinth (draw.c cab_front_pts), each
+    # front in negoro with a small brass pull on a round plate
+    fx0, fx1 = CC_LEDGE_X1 - room.grow + 0.30, x1 - 0.34
+    fmid, gap = (fx0 + fx1) * 0.5, 0.14
+    fy0, fy1 = 0.05, 0.72
+    fz = CC_PLINTH_Z0 + 0.012 + dz
+    for (a, b) in ((fx0, fmid - gap * 0.5), (fmid + gap * 0.5, fx1)):
+        parts.append(case.rbox('drawer', ((a + b) * 0.5, (fy0 + fy1) * 0.5, fz),
+                               ((b - a) * 0.5, (fy1 - fy0) * 0.5, 0.012), 0.008,
+                               MAT['walnut'], seg=2))
+        py = fy0 + (fy1 - fy0) * 0.70
+        parts.append(case.cylinder('pull-plate', ((a + b) * 0.5, py, fz + 0.02), (0, 0, 1),
+                                   0.075, 0.010, MAT['brass'], r=0.004))
+        parts.append(case.rbox('pull-bail', ((a + b) * 0.5, py - 0.10, fz + 0.035),
+                               (0.065, 0.014, 0.012), 0.010, MAT['brass'], seg=3))
 
     # LOCK and SLEEP at the lip, under the two switches: what else is on the
     # left of the panel -- the switches, the brass that parts it -- is past the

@@ -26844,18 +26844,20 @@ static void cc_battery_card(cairo_t *cr, double w, double h, const void *arg)
 	paper_age(cr, w, h, 401, 0.62);
 	double cx = w * 0.5, cy = h * 1.06, rad = h * 0.78;
 	cc_scale_arc(cr, cx, cy, rad, 20);
-	show_text_as(cr, DESK_FONT_ENGRAVE, TR("BATTERY"), w * 0.5, h * 0.30, h * 0.16, true,
-		0.20, 0.17, 0.13, 0.9, 0);
+	/* rr/console: printed in sumi, as the cabinet's other names are cut: 電池, the cell; its
+	 * ends 空 (empty) and 満 (full); on the mains, 電源 in red */
+	show_text_as(cr, DESK_FONT_PRINT, "\xE9\x9B\xBB\xE6\xB1\xA0", w * 0.5, h * 0.34,
+		h * 0.21, true, 0.12, 0.10, 0.08, 0.92, 0);
 	if (m->have_battery) {
-		show_text_as(cr, DESK_FONT_ENGRAVE, "0", w * 0.16, h * 0.62, h * 0.12, false, 0.24,
-			0.20, 0.16, 0.8, 0);
-		show_text_as(cr, DESK_FONT_ENGRAVE, TR("FULL"), w * 0.86, h * 0.62, h * 0.12, false,
-			0.24, 0.20, 0.16, 0.8, 0);
+		show_text_as(cr, DESK_FONT_PRINT, "\xE7\xA9\xBA", w * 0.15, h * 0.64, h * 0.14, false,
+			0.24, 0.20, 0.16, 0.85, 0);
+		show_text_as(cr, DESK_FONT_PRINT, "\xE6\xBA\x80", w * 0.85, h * 0.64, h * 0.14, false,
+			0.24, 0.20, 0.16, 0.85, 0);
 	} else {
 		/* there is no cell in this machine, and a meter that reads a number
-		 * nobody measured is worse than one that reads LINE */
-		show_text_as(cr, DESK_FONT_ENGRAVE, TR("LINE"), w * 0.5, h * 0.66, h * 0.20, true,
-			0.62, 0.16, 0.12, 0.92, 0);
+		 * nobody measured is worse than one that says it is on the mains */
+		show_text_as(cr, DESK_FONT_PRINT, "\xE9\x9B\xBB\xE6\xBA\x90", w * 0.5, h * 0.68,
+			h * 0.20, true, 0.62, 0.16, 0.12, 0.92, 0);
 	}
 }
 
@@ -26882,9 +26884,15 @@ static void cc_net_card(cairo_t *cr, double w, double h, const void *arg)
 	paper_age(cr, w, h, 733, 0.58);
 	double cx = w * 0.5, cy = h * 1.00, rad = h * 0.70;
 	cc_scale_arc(cr, cx, cy, rad, 20);
-	show_text_fit_as(cr, DESK_FONT_ENGRAVE, m->net_if[0] ? m->net_if : TR("NO LINE"),
-		w * 0.5, h * 0.26,
-		h * 0.150, true, 0.20, 0.17, 0.13, 0.9, 0, w * 0.82);
+	/* rr/console: what kind of line, not the machine's name for it -- 無線 by air, 有線 by
+	 * wire, 通信 otherwise, and 不通 in red with none */
+	const char *kind = !m->net_if[0] ? "\xE4\xB8\x8D\xE9\x80\x9A"
+		: !strncmp(m->net_if, "wl", 2) ? "\xE7\x84\xA1\xE7\xB7\x9A"
+		: !strncmp(m->net_if, "en", 2) || !strncmp(m->net_if, "eth", 3)
+			? "\xE6\x9C\x89\xE7\xB7\x9A" : "\xE9\x80\x9A\xE4\xBF\xA1";
+	bool none = !m->net_if[0];
+	show_text_fit_as(cr, DESK_FONT_PRINT, kind, w * 0.5, h * 0.30, h * 0.20, true,
+		none ? 0.62 : 0.12, none ? 0.16 : 0.10, none ? 0.12 : 0.08, 0.92, 0, w * 0.82);
 }
 
 static void cc_face_net(cairo_t *cr, double w, double h,
@@ -26917,11 +26925,45 @@ static void cc_face_net(cairo_t *cr, double w, double h,
 /* A legend stamped under a control, the way every panel of this kind names
  * what it does. Drawn at a world offset, so it lands under the hardware
  * rather than under whatever fraction of the face it used to be. */
+/* rr/console: on the lacquered cabinet a control's name is cut into the black and filled with
+ * gold (chinkin), in kanji, with the English small beneath it for whoever needs it. A legend
+ * this table does not know keeps the plain engraving. */
+static const char *cc_kanji(const char *en)
+{
+	static const struct { const char *en, *ja; } K[] = {
+		{ "VOLUME", "\xE9\x9F\xB3\xE9\x87\x8F" },          /* 音量 */
+		{ "LAMP", "\xE8\xA1\x8C\xE7\x81\xAF" },            /* 行灯 */
+		{ "SCREEN", "\xE7\x94\xBB\xE9\x9D\xA2" },          /* 画面 */
+		{ "WIRELESS", "\xE7\x84\xA1\xE7\xB7\x9A" },        /* 無線 */
+		{ "BLUETOOTH", "\xE9\x9D\x92\xE6\xAD\xAF" },       /* 青歯 */
+	};
+	for (size_t i = 0; en && i < sizeof K / sizeof K[0]; i++) {
+		if (!strcmp(en, K[i].en)) {
+			return K[i].ja;
+		}
+	}
+	return NULL;
+}
+
 static void cc_legend(cairo_t *cr, double w, double h, double sy, double below,
 	const char *s, double warm)
 {
-	show_text_as(cr, DESK_FONT_ENGRAVE, s, w * 0.5, h * 0.5 + below * sy, 0.155 * sy, true,
-		0.84, 0.79, 0.66, 0.30 + 0.48 * warm, 0);
+	const char *ja = cc_kanji(s);
+	double y = h * 0.5 + below * sy;
+	if (!ja) {
+		show_text_as(cr, DESK_FONT_ENGRAVE, TR(s), w * 0.5, y, 0.155 * sy, true,
+			0.84, 0.79, 0.66, 0.30 + 0.48 * warm, 0);
+		return;
+	}
+	double k = 0.215 * sy, lit = 0.35 + 0.65 * warm;
+	/* the cut's shadow, the gold, the lamp on its lower lip */
+	show_text_as(cr, DESK_FONT_PRINT, ja, w * 0.5, y + k * 0.05, k, true, 0.0, 0.0, 0.0, 0.6, 0);
+	show_text_as(cr, DESK_FONT_PRINT, ja, w * 0.5, y, k, true, 0.835, 0.676, 0.330,
+		0.50 + 0.42 * lit, 0);
+	show_text_as(cr, DESK_FONT_PRINT, ja, w * 0.5, y - k * 0.02, k, true, 1.0, 0.93, 0.70,
+		0.10 * lit, 0);
+	show_text_as(cr, DESK_FONT_ENGRAVE, TR(s), w * 0.5, y + 0.15 * sy, 0.085 * sy, true,
+		0.835, 0.676, 0.330, 0.22 + 0.30 * lit, 0);
 }
 
 /* The knob: fluted bakelite 0.68 across on a brass skirt 0.88 across. Both
@@ -27013,7 +27055,7 @@ static void cc_face_knob(cairo_t *cr, double w, double h, double sx, double sy,
 	cairo_fill(cr);
 	cairo_restore(cr);
 	cairo_restore(cr);
-	cc_legend(cr, w, h, sy, 1.04, TR("VOLUME"), warm);
+	cc_legend(cr, w, h, sy, 1.00, "VOLUME", warm);
 }
 
 /* The lever, drawn over the hinge boss at the centre of its plate so it can
@@ -27028,12 +27070,15 @@ static void cc_face_switch(cairo_t *cr, double w, double h, double sx, double sy
 	/* The words it falls between go under the pivot, not over it: up there
 	 * they were behind the lever when it was thrown, which is the one
 	 * place a legend must never be. */
-	show_text_as(cr, DESK_FONT_ENGRAVE, TR("ON"), cx - hu * 0.58 * sx, cy + hs * 0.46 * sy,
-		0.145 * sy, true,
-		0.88, 0.84, 0.72, on ? 0.95 : 0.40, 0);
-	show_text_as(cr, DESK_FONT_ENGRAVE, TR("OFF"), cx + hu * 0.58 * sx, cy + hs * 0.46 * sy,
-		0.145 * sy, true,
-		0.88, 0.84, 0.72, on ? 0.40 : 0.95, 0);
+	/* rr/console: 入 and 切, as every switch in Japan has them, cut and gilded */
+	show_text_as(cr, DESK_FONT_PRINT, "\xE5\x85\xA5", cx - hu * 0.58 * sx,
+		cy + hs * 0.50 * sy + 0.008 * sy, 0.20 * sy, true, 0.0, 0.0, 0.0, 0.55, 0);
+	show_text_as(cr, DESK_FONT_PRINT, "\xE5\x85\xA5", cx - hu * 0.58 * sx, cy + hs * 0.50 * sy,
+		0.20 * sy, true, 0.835, 0.676, 0.330, on ? 0.95 : 0.42, 0);
+	show_text_as(cr, DESK_FONT_PRINT, "\xE5\x88\x87", cx + hu * 0.58 * sx,
+		cy + hs * 0.50 * sy + 0.008 * sy, 0.20 * sy, true, 0.0, 0.0, 0.0, 0.55, 0);
+	show_text_as(cr, DESK_FONT_PRINT, "\xE5\x88\x87", cx + hu * 0.58 * sx, cy + hs * 0.50 * sy,
+		0.20 * sy, true, 0.835, 0.676, 0.330, on ? 0.42 : 0.95, 0);
 
 	/* (the lever stands out of the boss, and is drawn as a thing in the
 	 * room over this face: cc_lever3) */
@@ -27951,16 +27996,16 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 		break;
 	case CC_BRIGHT:
 		cc_face_fader(fc, fw, fh, sx, sy, CC[i].hu,
-			st ? st->brightness : 1.0, lit, TR("LAMP"), true);
+			st ? st->brightness : 1.0, lit, "LAMP", true);
 		break;
 	case CC_SCREEN:
 		cc_face_fader(fc, fw, fh, sx, sy, CC[i].hu,
-			st ? st->screen : 1.0, lit, TR("SCREEN"), st && st->screen_ok);
+			st ? st->screen : 1.0, lit, "SCREEN", st && st->screen_ok);
 		break;
 	case CC_WIFI:
 		cc_face_switch(fc, fw, fh, sx, sy, CC[i].hu, CC[i].hs,
 			st && st->wifi_on, false,
-			(st && st->wifi_on) ? lit : 0.0, 1.0, 0.64, 0.18, TR("WIRELESS"));
+			(st && st->wifi_on) ? lit : 0.0, 1.0, 0.64, 0.18, "WIRELESS");
 		break;
 	case CC_PW_OFF:
 	case CC_PW_BOOT:
@@ -28061,7 +28106,7 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 	default:
 		cc_face_switch(fc, fw, fh, sx, sy, CC[i].hu, CC[i].hs,
 			st && st->bt_on, true,
-			(st && st->bt_on) ? lit : 0.0, 0.32, 0.56, 1.0, TR("BLUETOOTH"));
+			(st && st->bt_on) ? lit : 0.0, 0.32, 0.56, 1.0, "BLUETOOTH");
 		break;
 	}
 	/* rr/console: no pool of light under the hand any more (the owner hated it): a control
@@ -29302,8 +29347,8 @@ void desk_draw_console_idle(cairo_t *cr, int screen_w, int screen_h,
  * with washi, and what it holds written on that in sumi. Nothing on it answers to the
  * pointer passing over; a row sinks into the paper when it is pressed. */
 
-#define CAB_Y0 0.06          /* the fronts, in the plinth (room units) */
-#define CAB_Y1 0.44
+#define CAB_Y0 0.05          /* the fronts, in the plinth and up under the panel's lip */
+#define CAB_Y1 0.72
 #define CAB_GAP 0.14
 
 static const char *const CAB_NAME[3] = { "", "\xE7\x84\xA1\xE7\xB7\x9A", /* 無線 */
@@ -29819,37 +29864,43 @@ static void cab_negoro(cairo_t *cr, double x, double y, double w, double h, doub
 static void cab_pull(cairo_t *cr, double cx, double cy, double s, double lift)
 {
 	cairo_save(cr);
-	/* the plate */
-	cairo_arc(cr, cx, cy, s * 0.46, 0, 2 * M_PI);
-	cairo_pattern_t *g = cairo_pattern_create_radial(cx - s * 0.15, cy - s * 0.2, 0, cx, cy,
-		s * 0.5);
-	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.86, 0.70, 0.36);
-	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.40, 0.28, 0.11);
+	double py = cy - s * 0.20, pr = s * 0.21;
+	/* the plate: a small round of brass, its rim turned */
+	cairo_arc(cr, cx, py, pr, 0, 2 * M_PI);
+	cairo_pattern_t *g = cairo_pattern_create_radial(cx - pr * 0.35, py - pr * 0.40, 0, cx, py,
+		pr);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.88, 0.72, 0.38);
+	cairo_pattern_add_color_stop_rgb(g, 0.7, 0.62, 0.45, 0.19);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.36, 0.24, 0.09);
 	cairo_set_source(cr, g);
 	cairo_fill_preserve(cr);
 	cairo_pattern_destroy(g);
-	cairo_set_line_width(cr, fmax(0.8, s * 0.04));
-	cairo_set_source_rgba(cr, 0.18, 0.11, 0.04, 0.8);
+	cairo_set_line_width(cr, fmax(0.7, s * 0.025));
+	cairo_set_source_rgba(cr, 0.16, 0.10, 0.04, 0.85);
 	cairo_stroke(cr);
-	/* the bail: lifted towards you (lift 1) when the drawer is being pulled */
-	double drop = s * (0.40 - 0.22 * lift);
+	/* the bail, hanging from the plate's two eyes; lifted a little towards you (lift 1)
+	 * by the hand pulling it */
+	double ex = s * 0.16, drop = s * (0.46 - 0.20 * lift);
 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
 	for (int pass = 0; pass < 2; pass++) {
+		double o = pass ? 0.0 : s * 0.05;
 		cairo_new_path(cr);
-		double o = pass ? 0.0 : s * 0.06;
-		cairo_move_to(cr, cx - s * 0.34, cy - s * 0.05 + o);
-		cairo_curve_to(cr, cx - s * 0.40, cy + drop + o, cx + s * 0.40, cy + drop + o,
-			cx + s * 0.34, cy - s * 0.05 + o);
-		/* the curls */
-		cairo_move_to(cr, cx - s * 0.34, cy - s * 0.05 + o);
-		cairo_arc_negative(cr, cx - s * 0.27, cy - s * 0.10 + o, s * 0.08, M_PI, M_PI * 0.1);
-		cairo_move_to(cr, cx + s * 0.34, cy - s * 0.05 + o);
-		cairo_arc(cr, cx + s * 0.27, cy - s * 0.10 + o, s * 0.08, 0, M_PI * 0.9);
-		cairo_set_line_width(cr, s * 0.11);
+		cairo_move_to(cr, cx - ex, py + o);
+		cairo_curve_to(cr, cx - ex * 1.9, py + drop * 0.7 + o, cx - ex * 0.9, py + drop + o,
+			cx, py + drop + o);
+		cairo_curve_to(cr, cx + ex * 0.9, py + drop + o, cx + ex * 1.9, py + drop * 0.7 + o,
+			cx + ex, py + o);
+		/* the ends curled in, as a young bracken frond */
+		cairo_move_to(cr, cx - ex, py + o);
+		cairo_arc(cr, cx - ex * 0.72, py - s * 0.03 + o, s * 0.05, M_PI * 0.9, M_PI * 2.2);
+		cairo_move_to(cr, cx + ex, py + o);
+		cairo_arc_negative(cr, cx + ex * 0.72, py - s * 0.03 + o, s * 0.05, M_PI * 0.1,
+			-M_PI * 1.2);
+		cairo_set_line_width(cr, s * 0.075);
 		if (pass) {
-			cairo_set_source_rgb(cr, 0.80, 0.63, 0.30);
+			cairo_set_source_rgb(cr, 0.80, 0.62, 0.29);
 		} else {
-			cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.40);
+			cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45);
 		}
 		cairo_stroke(cr);
 	}

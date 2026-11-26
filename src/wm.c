@@ -33326,8 +33326,11 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 			/* the lid, up: back down */
 			console_guard_to(server, server->cc_guard_to > 0.5 ? 0.0 : 1.0);
 		} else if (which == DESK_CC_NET) {
-			/* the network's meter: the networks themselves */
-			console_open_settings(server, which);
+			/* the network's meter: the networks themselves -- rr/console: in the Wi-Fi
+			 * drawer, which works with no other program; the full one is the right button's */
+			cab_pull(server, DESK_CAB_WIFI);
+			paint_console(server);
+			server_schedule_frames(server);
 		} else if (which >= 0) {
 			console_press(server, which);
 		} else if (!desk_console_view_hit(server->desk_w, server->desk_h,

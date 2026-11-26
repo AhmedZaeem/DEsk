@@ -242,6 +242,9 @@ executable('desk-preview',
 wm_sources = proto_headers + ['src/wm.c', 'src/touch.c', 'src/things.c', 'src/thing-phone.c', 'src/thing-notebook.c', 'src/thing-calc.c', 'src/thing-keyboard.c', 'src/thing-mat.c', 'src/thing-clipboard.c', 'src/clips.c', 'src/handwriting.c', 'src/power.c', 'src/session.c', 'src/lock.c', 'src/orient.c',
   'src/camera.c', 'src/occasion.c', 'src/cards.c', 'src/rec.c', 'src/tile.c']
 wm_deps = [wlroots, wayland_server, xkbcommon, cairo, fontconfig, freetype, pixman, libdrm, math, threads]
+# rr/tanzaku: strips of washi pinned to the desk (src/thing-tanzaku.c), their writing set with pango
+wm_sources += ['src/thing-tanzaku.c', 'src/tanzaku.c', 'src/tanzaku-paint.c']
+wm_deps += [pangocairo]
 if have_gpu
   # the release fence for explicit sync (wm.c syncobj_release_fence), and
   # the stacks changing in three dimensions (wstrans.c, its shader as a string)
@@ -554,6 +557,12 @@ test('handwriting', executable('handwriting-test', ['tests/handwriting-test.c', 
 test('tile', executable('tile-test', ['tests/tile-test.c', 'src/tile.c'],
   include_directories: include_directories('include'),
   dependencies: [xkbcommon, math],
+  install: false,
+))
+# and the tanzaku's file is read and written, and a strip and its box drawn (tests/tanzaku-test.c)
+test('tanzaku', executable('tanzaku-test', ['tests/tanzaku-test.c', 'src/tanzaku.c', 'src/tanzaku-paint.c'],
+  include_directories: include_directories('include'),
+  dependencies: [pangocairo, cairo, math],
   install: false,
 ))
 # and the calculator works out what it should (tests/calc-test.c)

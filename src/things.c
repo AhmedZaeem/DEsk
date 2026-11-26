@@ -5,10 +5,13 @@
 
 #include "thing.h"
 
+#include <string.h>
+
 extern const struct desk_thing desk_thing_phone;
 extern const struct desk_thing desk_thing_notebook;
 extern const struct desk_thing desk_thing_calc;
 extern const struct desk_thing desk_thing_keyboard;
+extern const struct desk_thing desk_thing_tanzaku;
 extern const struct desk_thing desk_thing_mat;
 extern const struct desk_thing desk_thing_clipboard;
 
@@ -17,7 +20,19 @@ const struct desk_thing *const desk_things[] = {
 	&desk_thing_notebook,
 	&desk_thing_calc,
 	&desk_thing_keyboard,
+	&desk_thing_tanzaku,   /* (over the mat: a strip pinned on its corner is in the way of it) */
 	&desk_thing_mat,
 	&desk_thing_clipboard,
 	NULL,
 };
+
+bool desk_things_ctl(struct desk_server *server, const char *cmd, FILE *out)
+{
+	for (const struct desk_thing *const *t = desk_things; *t; t++) {
+		size_t n = (*t)->ctl_word ? strlen((*t)->ctl_word) : 0;
+		if (n && (*t)->ctl && !strncmp(cmd, (*t)->ctl_word, n) && (cmd[n] == '\0' || cmd[n] == ' ')) {
+			return (*t)->ctl(server, cmd[n] ? cmd + n + 1 : "", out);
+		}
+	}
+	return false;
+}

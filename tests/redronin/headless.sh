@@ -159,8 +159,83 @@ desk-ctl do pointer $((px + pw / 2)) $((py + ph / 2)) >/dev/null; settle
 q | grep -q "\"title\":\"$t\"[^}]*\"focused\":true" && pass "the keys follow the pointer (to $t)" \
 	|| fail "focus did not follow the pointer to $t"
 
+# ---- rr/tanzaku: strips of washi pinned to the desk (docs/TANZAKU.md) -----------------
+# On an empty stack, so that the desk itself is under the hand. At 2D (pixman) nothing
+# moves: a strip is where it goes at once, and there is no draft.
+tz_file="${XDG_DATA_HOME:-$HOME/.local/share}/desk/tanzaku"
+note() { desk-ctl do note "$@"; }
+desk-ctl do workspace 6 >/dev/null; settle 2
+note list | grep -q '^ok 0' && pass "tanzaku: none at first" || fail "tanzaku at first: $(note list | tail -1)"
+note new indigo | grep -q '^ok 0' && pass "tanzaku: one out of the box (desk-ctl do note)" || fail "tanzaku: new"
+note type '雨の夜は筆を洗い、墨を磨る。' >/dev/null
+note done >/dev/null
+note list | grep -q '^0 indigo down .*"雨の夜は筆を洗い、墨を磨る。"' && pass "tanzaku: Japanese is written down the strip" \
+	|| fail "tanzaku: indigo $(note list | head -1)"
+note new persimmon >/dev/null; note type 'Thursday:\ncall the framer' >/dev/null
+note key BackSpace >/dev/null; note type 'r' >/dev/null; note done >/dev/null
+note list | grep -q '^1 persimmon across .*"Thursday:\\ncall the framer"' && pass "tanzaku: Latin across, two lines, a key taken back" \
+	|| fail "tanzaku: persimmon $(note list | sed -n 2p)"
+note new green down >/dev/null; note type '灯を細く\nrain, from the window' >/dev/null; note done >/dev/null
+note list | grep -q '^2 green down ' && pass "tanzaku: down when asked" || fail "tanzaku: green $(note list | sed -n 3p)"
+# a click on the box takes a strip out; typing goes onto it; a click elsewhere leaves it
+set -- $(note holder)   # ok X Y W H, and where the top strip in it is: TX TY
+desk-ctl do pointer "$6" "$7" >/dev/null; note click >/dev/null
+note list | grep -q 'editing' && pass "tanzaku: a click on the box, and it is written on" || fail "tanzaku: click on box: $(note list | tail -2)"
+note type 'from the box' >/dev/null
+desk-ctl do pointer 300 300 >/dev/null; note click >/dev/null
+note list | grep -q 'editing' && fail "tanzaku: still being written on after a click away" || pass "tanzaku: a click away leaves it"
+n=$(note list | tail -1 | awk '{print $2}')
+[ "$n" = 4 ] && pass "tanzaku: four on the desk" || fail "tanzaku: $n on the desk"
+desk-ctl do pointer 900 500 >/dev/null; settle 1; shot 20-tanzaku
+sleep 2   # (written to its file a moment after the last change)
+[ "$(grep -c '^\[strip\]' "$tz_file" 2>/dev/null)" = 4 ] && pass "tanzaku: kept in $tz_file" || fail "tanzaku: file: $(cat "$tz_file" 2>&1 | head -3)"
+note delete 0 >/dev/null; settle 2
+[ "$(note list | tail -1 | awk '{print $2}')" = 3 ] && [ "$(grep -c '^\[strip\]' "$tz_file")" = 3 ] \
+	&& pass "tanzaku: thrown away, and gone from the file" || fail "tanzaku: delete: $(note list | tail -1)"
+note undo >/dev/null
+note list | grep -q 'indigo down .*雨の夜' && pass "tanzaku: the last one thrown away brought back" || fail "tanzaku: undo"
+note undo >/dev/null 2>&1 && fail "tanzaku: undo twice" || pass "tanzaku: nothing more to bring back"
+note bogus >/dev/null 2>&1 && fail "tanzaku: a word it does not know accepted" || pass "tanzaku: a word it does not know refused"
+settle 2
+note list > /out/tanzaku-before.txt
+# ---- (rr/tanzaku: more after the desk is started again, below) ----
+
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"
+
+# ---- rr/tanzaku: across a restart, and from a damaged file ---------------------------
+tz_start() {
+	desk --headless --size 1600x1000 > "/out/$1" 2>&1 &
+	desk_pid=$!
+	i=0
+	while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
+	ctl=$(ls "$XDG_RUNTIME_DIR"/desk-*.ctl 2>/dev/null | head -n 1)
+	d=${ctl##*/desk-}; export WAYLAND_DISPLAY=${d%.ctl}
+	i=0
+	while ! note list >/dev/null 2>&1 && [ $i -lt 40 ]; do sleep 0.5; i=$((i + 1)); done
+	sleep 2
+}
+tz_stop() { kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null; }
+tz_start desk-tanzaku.log
+note list > /out/tanzaku-after.txt
+cmp -s /out/tanzaku-before.txt /out/tanzaku-after.txt && pass "tanzaku: the same strips, places and writing after a restart" \
+	|| { fail "tanzaku: restart"; diff /out/tanzaku-before.txt /out/tanzaku-after.txt; }
+shot 21-tanzaku-restart
+tz_stop
+printf '%s\n' '[strip' 'text = ' '[strip]' 'colour = plaid' 'x = banana' 'y = 1e999' 'screen = GONE-9' \
+	'writing = sideways' 'text = 壊れた札 \' '[strip]' 'x = 3' '' '[strip]' '\001\002' > "$tz_file"
+head -c 3000 /dev/urandom >> "$tz_file"
+tz_start desk-tanzaku-damaged.log
+line=$(note list | head -1)
+note list | tail -1 | grep -q '^ok 1' && printf '%s\n' "$line" | grep -q '^0 cream down .*"壊れた札 \\\\"' \
+	&& pass "tanzaku: a damaged file read as far as it makes sense ($line)" || fail "tanzaku: damaged file: $(note list)"
+x=$(printf '%s\n' "$line" | awk '{print $5}'); y=$(printf '%s\n' "$line" | awk '{print $6}')
+[ "$x" -ge 0 ] && [ "$x" -le 1488 ] && [ "$y" -ge 0 ] && [ "$y" -le 680 ] \
+	&& pass "tanzaku: a strip from a screen not here lies on the desk's ($x,$y)" || fail "tanzaku: placed at $x,$y"
+tz_stop
+grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-tanzaku.log /out/desk-tanzaku-damaged.log | grep -q ':[1-9]' \
+	&& fail "tanzaku: crash in a log" || pass "tanzaku: no crash across the restarts"
+# ---- (end rr/tanzaku) ----
 echo "== $fails failed"
 exit "$fails"

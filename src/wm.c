@@ -24602,6 +24602,8 @@ static int ctl_readable(int fd, uint32_t mask, void *data)
 			tile_bind_format(&tc->binds[i], bl, sizeof bl);
 			fprintf(f, "%s\n", bl);
 		}
+	} else if (!strncmp(cmd, "do ", 3) && desk_things_ctl(c->server, cmd + 3, f)) {
+		/* a thing's own word (thing.h ctl_word: "do note ..."): it has answered */
 	} else if (!strncmp(cmd, "do ", 3)) {
 		struct tile_action a;
 		char why[200];
@@ -35490,6 +35492,17 @@ bool desk_window_under(struct desk_server *server)
 struct wlr_scene_tree *desk_on_desk(const struct desk_server *server)
 {
 	return server->layer_mat;
+}
+
+/* rr/tanzaku: the storm's window open, a draft across the desk (thing.h) */
+bool desk_draft(const struct desk_server *server)
+{
+#ifdef DESK_HAVE_GPU
+	return server->storm && desk_storm_window_open(server->storm);
+#else
+	(void)server;
+	return false;
+#endif
 }
 
 void desk_hand_shape(struct desk_server *server, const char *name)

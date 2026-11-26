@@ -1283,21 +1283,24 @@ static void pan_gains(double pan, double g, float *gl, float *gr)
 	*gr = (float)(g * sin(a));
 }
 
-void desk_sound_set(int handle, double pan, double gain)
+bool desk_sound_set(int handle, double pan, double gain)
 {
 	if (handle <= 0) {
-		return;
+		return false;
 	}
+	bool found = false;
 	pthread_mutex_lock(&g_mix);
 	for (int i = 0; i < MAX_VOICES; i++) {
 		struct voice *v = &g_voices[i];
 		if (v->handle == handle) {
 			pan_gains(pan, gain, &v->gl_to, &v->gr_to);
 			v->keep = v->age + RATE;
+			found = true;
 			break;
 		}
 	}
 	pthread_mutex_unlock(&g_mix);
+	return found;
 }
 
 static int play(enum desk_sound s, double pan, double gain, double rate, double in, bool exact,
@@ -1318,7 +1321,10 @@ static int play(enum desk_sound s, double pan, double gain, double rate, double 
 		var = (var + 1 + (int)(dice() * (b->count - 1))) % b->count;
 	}
 	b->last = var;
-	/* a free voice, or the one furthest through */
+	/* a free voice, or the one furthest through -- but one going round
+	 * (the rain, a sheet sliding) is always the oldest and is still being
+	 * listened to, so it is taken only when every voice is one: a sound
+	 * once through, or one going round that has been let go, goes first */
 	struct voice *v = NULL;
 	for (int i = 0; i < MAX_VOICES && !v; i++) {
 		if (!g_voices[i].handle) {
@@ -1327,9 +1333,13 @@ static int play(enum desk_sound s, double pan, double gain, double rate, double 
 	}
 	if (!v) {
 		v = &g_voices[0];
+		bool v_held = v->loop && v->age < v->stop_at;
 		for (int i = 1; i < MAX_VOICES; i++) {
-			if (g_voices[i].age > v->age) {
-				v = &g_voices[i];
+			struct voice *w = &g_voices[i];
+			bool held = w->loop && w->age < w->stop_at;
+			if ((v_held && !held) || (held == v_held && w->age > v->age)) {
+				v = w;
+				v_held = held;
 			}
 		}
 	}

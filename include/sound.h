@@ -190,7 +190,9 @@ int desk_sound_play_exact(enum desk_sound s, double pan, double gain, double rat
  * as it does. Nothing varied. It stops by itself a second after it was
  * last set, as anything let go of does. A handle, or 0. */
 int desk_sound_loop(enum desk_sound s, double pan, double gain);
-void desk_sound_set(int handle, double pan, double gain);
+/* (false when that sound is no longer playing: finished, stopped, or its
+ * voice given to another) */
+bool desk_sound_set(int handle, double pan, double gain);
 /* Stop one, fading over fade seconds; one not yet begun is never heard; a
  * handle that has finished is fine. */
 void desk_sound_stop(int handle, double fade);
@@ -214,7 +216,7 @@ float *desk_sfx_make(enum desk_sound s, int variant, int *frames);
 /* Red Ronin sound: one that takes long to make (the rain's loops): made
  * after the rest, so that the desk is heard at once (sound.c) */
 bool desk_sfx_slow(enum desk_sound s);
-/* a sound by its name (desk_sound_name), or -1 */
+/* a sound by its name (desk_sound_name, in any case), or -1 */
 int desk_sound_find(const char *name);
 /* notification_sound: the chime by its name (furin, rin, shishi, koto,
  * mokugyo, kane, shakuhachi), -1 for none, -2 for no such chime */

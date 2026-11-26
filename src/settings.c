@@ -516,9 +516,10 @@ static const struct setting SETTINGS[] = {
 		"A letter coming through the slot of the post box.", NULL, NULL, 1, NULL },
 	/* Red Ronin sound */
 	{ S_CHOICE, "notification_sound", "Chime for a letter",
-		"Rung as it lands in the box: a wind chime of glass or iron, the altar's singing bowl, "
-		"the bamboo knocker in the garden, a string of the koto, the temple's wooden fish, its "
-		"bell, or a breath through the shakuhachi. Each is heard as it is chosen.",
+		"Rung as it lands in the box, when a letter is heard arriving: a wind chime of glass or "
+		"iron, the altar's singing bowl, the bamboo knocker in the garden, a string of the koto, "
+		"the temple's wooden fish, its bell, or a breath through the shakuhachi. Each is heard as "
+		"it is chosen.",
 		CHIME_WORDS, CHIME_VALS, 0, NULL },
 	{ S_CHOICE, "rain_sound", "Rain through the open window",
 		"As it comes: harder and softer as the storm goes. Or always a drizzle, steady rain or a "
@@ -779,6 +780,11 @@ static int val_choice(const struct setting *st, const char *v)
 		if (!strcasecmp(v, st->vals[k])) {
 			return k;
 		}
+	}
+	/* Red Ronin sound: the bamboo knocker by its whole name, as the desk takes it */
+	if (!strcmp(st->key, "notification_sound")
+		&& (!strcasecmp(v, "shishi-odoshi") || !strcasecmp(v, "shishiodoshi"))) {
+		return 2;
 	}
 	if (!strcmp(st->key, "scale")) {
 		char *end = NULL;

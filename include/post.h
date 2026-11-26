@@ -43,6 +43,7 @@ struct desk_note {
 	char action_key[DESK_POST_ACTIONS][32];
 	char action_label[DESK_POST_ACTIONS][48];
 	bool own;                /* the desk's own (desk_post_own): its actions are ours */
+	bool quiet;              /* suppress-sound: the sender makes its own sound, or none */
 };
 
 /* Claim the name and start listening. False when there is no session bus

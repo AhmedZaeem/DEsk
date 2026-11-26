@@ -68,6 +68,27 @@ done
 n=$(grep -c 'post: a letter, and the .* rung' /out/desk-sound.log)
 [ "$n" -ge 8 ] && kill -0 "$pid" 2>/dev/null && pass "sound: every chime rung for a letter ($n rung)" \
 	|| fail "sound: chimes rung $n"
+# a chime by the other names shell.conf takes for it, in any case
+desk-ctl do sound shishi-odoshi >/dev/null 2>&1 && desk-ctl do sound Koto >/dev/null 2>&1 \
+	&& pass "sound: desk-ctl do sound shishi-odoshi / Koto (shell.conf's names, any case)" \
+	|| fail "sound: do sound shishi-odoshi or Koto refused"
+# a sender that rings its own bell (suppress-sound) is not rung for
+n0=$(grep -c 'post: a letter, and the .* rung' /out/desk-sound.log)
+busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications \
+	org.freedesktop.Notifications Notify 'susssasa{sv}i' test 0 '' 'Own bell' 'rings itself' 0 \
+	1 suppress-sound b true 5000 >/dev/null 2>&1; sleep 1.5
+n1=$(grep -c 'post: a letter, and the .* rung' /out/desk-sound.log)
+[ "$n1" -eq "$n0" ] && grep -q 'rings its own bell (suppress-sound): not rung' /out/desk-sound.log \
+	&& pass "sound: suppress-sound honoured: the letter comes, no chime" \
+	|| fail "sound: suppress-sound: chimes $n0 -> $n1"
+# letter_sound = no is the switch for the chime as well
+printf 'letter_sound = no\n' >> "$conf"
+sleep 2.5
+notify 'Silent desk' >/dev/null 2>&1; sleep 1.5
+n2=$(grep -c 'post: a letter, and the .* rung' /out/desk-sound.log)
+[ "$n2" -eq "$n1" ] && kill -0 "$pid" 2>/dev/null \
+	&& pass "sound: letter_sound = no: no chime either (notification_sound left set)" \
+	|| fail "sound: letter_sound = no still rang a chime ($n1 -> $n2)"
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 # something was heard: the file is not all silence
 bytes=$(tail -c +45 /out/sound-heard.wav 2>/dev/null | tr -d '\000' | wc -c)

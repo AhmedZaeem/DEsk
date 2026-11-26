@@ -187,7 +187,7 @@ takes them all away.
 | --- | --- | --- | --- |
 | `sound` | `off`, `quiet`, `normal` | `normal` | |
 | `letter_sound` | `yes`, `no` | `yes` | Hear a letter arrive. |
-| `notification_sound` | `furin`, `rin`, `shishi`, `koto`, `mokugyo`, `kane`, `shakuhachi`, `none` | `furin` | Red Ronin: the chime a letter (a notification) rings as it lands in the post box, after the slot's sound: a wind chime of glass or iron, the altar's singing bowl, the shishi-odoshi, a koto string, the mokugyo, a temple bell, a shakuhachi breath. Softer for a low-urgency notification. `desk-ctl do sound NAME` plays one. |
+| `notification_sound` | `furin`, `rin`, `shishi`, `koto`, `mokugyo`, `kane`, `shakuhachi`, `none` | `furin` | Red Ronin: the chime a letter (a notification) rings as it lands in the post box, after the slot's sound: a wind chime of glass or iron, the altar's singing bowl, the shishi-odoshi, a koto string, the mokugyo, a temple bell, a shakuhachi breath. Softer for a low-urgency notification. Rung only when `letter_sound` is `yes`, and not for a notification that asks for `suppress-sound`. `desk-ctl do sound NAME` plays one (any case; `shishi-odoshi` too). |
 | `rain_sound` | `mixed`, `drizzle`, `steady`, `downpour`, `roof`, `bamboo` | `mixed` | Red Ronin: what of the rain is heard through the open shoji window. `mixed` follows the storm as it eases off and comes down hard; the next three hold one weight of rain; `roof` and `bamboo` are mostly the rain on the kawara tiles or on the bamboo. Its loudness is `rain_volume` (0 to 100, 60). |
 
 ## displays.conf

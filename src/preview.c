@@ -1298,15 +1298,15 @@ int main(int argc, char **argv)
 		static struct desk_note notes[5] = {
 			{ 1, "Kate", "Unsaved changes",
 			  "draw.c has been modified since you last saved it.",
-			  "", "org.kde.kate", 0, 1, false, false, 0, { "" }, { "" }, false },
+			  "", "org.kde.kate", 0, 1, false, false, 0, { "" }, { "" }, false, false },
 			{ 2, "Firefox", "Download finished", "wlroots-0.18.2.tar.gz",
-			  "", "firefox", 0, 2, false, false, 0, { "" }, { "" }, false },
+			  "", "firefox", 0, 2, false, false, 0, { "" }, { "" }, false, false },
 			{ 3, "Calendar", "Standup in 10 minutes", "Room 2, as always.",
-			  "", "org.gnome.Calendar", 0, 1, false, false, 0, { "" }, { "" }, false },
+			  "", "org.gnome.Calendar", 0, 1, false, false, 0, { "" }, { "" }, false, false },
 			{ 4, "Files", "Copy complete", "1,204 items to /backup",
-			  "", "org.gnome.Nautilus", 0, 1, true, false, 0, { "" }, { "" }, false },
+			  "", "org.gnome.Nautilus", 0, 1, true, false, 0, { "" }, { "" }, false, false },
 			{ 5, "Power", "Battery low", "12% remaining",
-			  "", "", 0, 2, true, false, 0, { "" }, { "" }, false },
+			  "", "", 0, 2, true, false, 0, { "" }, { "" }, false, false },
 		};
 		desk_draw_post(cr, w, h, notes, 5, 1, 1.0, 0.0, NULL);
 	} else if (console) {

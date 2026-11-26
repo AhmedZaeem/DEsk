@@ -18637,20 +18637,32 @@ static void post_changed(void *data)
 	for (int i = 0; i < n; i++) {
 		newest = notes[i].id > newest ? notes[i].id : newest;
 	}
-	if (server->post_seen_set && newest > server->post_seen && server->conf.letter_sound) {
+	/* Red Ronin sound: and the chime chosen rung as it lands in the box --
+	 * softly for what said it could wait, fully for what said it could
+	 * not. letter_sound is the switch for both: a desk that has letters
+	 * arrive silently is not given a chime it never asked for; and one
+	 * that asked to arrive quietly (suppress-sound: it rings its own) is
+	 * heard neither through the slot nor by the chime. */
+	int urgency = DESK_URGENCY_NORMAL;
+	bool quiet = false;
+	for (int i = 0; i < n; i++) {
+		if (notes[i].id == newest) {
+			urgency = notes[i].urgency;
+			quiet = notes[i].quiet;
+		}
+	}
+	bool heard = server->post_seen_set && newest > server->post_seen && server->conf.letter_sound
+		&& !quiet;
+	if (heard) {
 		desk_sound_play(DESK_SND_LETTER_ARRIVE, 0.55, 1.0, 0.0);
 	}
-	/* Red Ronin sound: and the chime chosen rung as it lands in the box --
-	 * softly for what said it could wait, fully for what said it could not */
-	if (server->post_seen_set && newest > server->post_seen && server->conf.note_sound >= 0) {
-		int urgency = DESK_URGENCY_NORMAL;
-		for (int i = 0; i < n; i++) {
-			urgency = notes[i].id == newest ? notes[i].urgency : urgency;
-		}
+	if (heard && server->conf.note_sound >= 0) {
 		double g = urgency == DESK_URGENCY_LOW ? 0.55 : urgency == DESK_URGENCY_CRITICAL ? 1.0 : 0.8;
-		desk_sound_play_in((enum desk_sound)server->conf.note_sound, 0.55, g, 0.0,
-			server->conf.letter_sound ? 0.22 : 0.0);
+		desk_sound_play_in((enum desk_sound)server->conf.note_sound, 0.55, g, 0.0, 0.22);
 		wlr_log(WLR_INFO, "post: a letter, and the %s rung", desk_sound_name(server->conf.note_sound));
+	}
+	if (quiet && server->post_seen_set && newest > server->post_seen) {
+		wlr_log(WLR_INFO, "post: a letter that rings its own bell (suppress-sound): not rung");
 	}
 	if (!server->post_seen_set || newest > server->post_seen) {
 		server->post_seen = newest;
@@ -23843,7 +23855,15 @@ static bool storm_lightning(struct desk_server *server)
  * goes round is heard for five seconds and let go of. False for none. */
 static bool sound_preview(struct desk_server *server, const char *name)
 {
-	int k = !strcasecmp(name, "notification") ? server->conf.note_sound : desk_sound_find(name);
+	/* (a chime by any name shell.conf takes for it -- shishi-odoshi, Koto
+	 * -- and any other sound by its own name, in any case) */
+	int k = !strcasecmp(name, "notification") ? server->conf.note_sound : desk_sound_chime(name);
+	if (k == -1 && strcasecmp(name, "notification")) {
+		k = -2;   /* "none" is no sound to hear */
+	}
+	if (k == -2) {
+		k = desk_sound_find(name);
+	}
 	if (k < 0) {
 		wlr_log(WLR_ERROR, "sound: no sound called \"%s\"", name);
 		return false;

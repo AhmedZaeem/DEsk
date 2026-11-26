@@ -2748,7 +2748,7 @@ int desk_sound_variants(enum desk_sound s)
 int desk_sound_find(const char *name)
 {
 	for (int s = 0; name && s < DESK_SND_COUNT; s++) {
-		if (SFX[s].name && !strcmp(SFX[s].name, name)) {
+		if (SFX[s].name && !strcasecmp(SFX[s].name, name)) {
 			return s;
 		}
 	}

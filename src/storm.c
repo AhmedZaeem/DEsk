@@ -375,7 +375,11 @@ static bool rain_heard(struct desk_storm *s, double rt, bool falling)
 			if (!s->layer[k]) {
 				s->layer[k] = desk_sound_loop(RL_SOUND[k], RL_PAN[k], gain);
 			} else {
-				desk_sound_set(s->layer[k], RL_PAN[k], gain);   /* (a loop not set for a second stops) */
+				/* (a loop not set for a second stops; one whose voice was
+				 * taken for another sound is started again) */
+				if (!desk_sound_set(s->layer[k], RL_PAN[k], gain)) {
+					s->layer[k] = desk_sound_loop(RL_SOUND[k], RL_PAN[k], gain);
+				}
 			}
 		} else if (s->layer[k]) {
 			desk_sound_stop(s->layer[k], 0.3);

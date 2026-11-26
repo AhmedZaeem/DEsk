@@ -550,6 +550,7 @@ struct desk_toplevel {
 	unsigned g_ord;           /* its place in the group's tabs */
 	struct wlr_scene_buffer *g_deco[3];   /* the tabs, and the sheets under it at the right and the foot */
 	uint64_t g_deco_key;
+	unsigned g_join;          /* come up with the keys on this group's sheet: joins once its rules are read */
 	/* ---- end rr/tiling ---- */
 	/* its bottom edge lifted off the drawer's pull (view_peek): how tall
 	 * it was, and how tall it was made; 0, not lifted */
@@ -23434,10 +23435,91 @@ static void group_leave(struct desk_toplevel *v)
 	v->gid = 0;
 	v->g_front = false;
 	group_deco_drop(v);
-	if (v->scene_tree && !v->ws_hidden && tile_ws_here(v)) {
+	/* seen again, its own sheet: one under the pile was put out of sight by
+	 * group_tick, and with its stack away, ws_enforce kept that it was --
+	 * it is to be seen when the stack comes back */
+	if (v->ws_hidden) {
+		v->ws_had_tree = true;
+	} else if (v->scene_tree) {
 		wlr_scene_node_set_enabled(&v->scene_tree->node, true);
 	}
 	v->server->tile_sig = 0;
+}
+
+static bool tile_dialog(const struct desk_toplevel *v);
+
+/* gone from the screen (unmapped): out of its group, its tabs and pile
+ * taken off its tree now -- an xdg sheet's tree outlives the unmap, and
+ * would show them round it, in no group, when it comes back. The next of
+ * the group takes its place in the tiling, if it was the one seen. */
+static void group_unmapped(struct desk_toplevel *v)
+{
+	struct desk_server *server = v->server;
+	v->g_join = 0;
+	group_deco_drop(v);
+	if (!v->gid) {
+		return;
+	}
+	unsigned gid = v->gid;
+	bool front = v->g_front;
+	v->gid = 0;
+	v->g_front = false;
+	server->tile_sig = 0;
+	if (!front) {
+		return;
+	}
+	struct desk_toplevel *w, *next = NULL;
+	wl_list_for_each(w, &server->toplevels, link) {
+		if (w != v && w->gid == gid && w->scene_tree && (!next || w->g_ord < next->g_ord)) {
+			next = w;
+		}
+	}
+	if (next) {
+		unsigned sq = next->tile_seq;
+		next->tile_seq = v->tile_seq;
+		v->tile_seq = sq;
+		next->g_front = true;
+		if (!next->ws_hidden) {
+			wlr_scene_node_set_enabled(&next->scene_tree->node, true);
+		} else {
+			next->ws_had_tree = true;
+		}
+	}
+}
+
+/* A sheet come up with the keys on a group's seen sheet joins the group and
+ * is seen in its place -- once its rules are read (a rule may float it or
+ * send it away), and never a dialog, a file chooser or another such
+ * transient, which stays floating over its parent. */
+static void group_join_new(struct desk_server *server, struct desk_toplevel *v)
+{
+	unsigned gid = v->g_join;
+	v->g_join = 0;
+	if (!gid || !server->tiling || v->gid || !v->scene_tree || v->unmanaged || v->ime_popup
+			|| v->floating || v->pinned || v->fullscreen || v->maximized || v->above
+			|| view_thing(v) || v->ws == TILE_WS_SPECIAL || (tile_dialog(v) && !v->rule_tile)) {
+		return;
+	}
+	struct desk_toplevel *f = NULL, *w;
+	wl_list_for_each(w, &server->toplevels, link) {
+		if (w != v && w->gid == gid && w->g_front) {
+			f = w;
+			break;
+		}
+	}
+	if (!f || !f->tiled || !f->scene_tree || f->ws != v->ws || !tile_ws_here(f)
+			|| view_screen(f) != view_screen(v)) {
+		return;
+	}
+	v->gid = gid;
+	v->g_ord = ++server->g_ord_seq;
+	v->g_front = true;
+	f->g_front = false;
+	group_deco_drop(f);
+	unsigned sq = f->tile_seq;
+	f->tile_seq = v->tile_seq;
+	v->tile_seq = sq;
+	server->tile_sig = 0;
 }
 
 /* The sheets of a group under the one seen, each a little down and to the
@@ -23447,8 +23529,8 @@ static void group_leave(struct desk_toplevel *v)
  * stuck on behind -- the one seen dyed with the seal's vermilion and
  * standing a little taller. Drawn in three strips (the tabs, the right, the
  * foot), not a buffer the size of the sheet. */
-#define GROUP_TAB_W 22.0
-#define GROUP_TAB_H 14.0
+#define GROUP_TAB_W 30.0
+#define GROUP_TAB_H 20.0
 #define GROUP_STEP 3.0
 
 static void group_deco_draw(cairo_t *cr, int w, int h, int n, int at, unsigned ord, bool ronin)
@@ -23476,8 +23558,8 @@ static void group_deco_draw(cairo_t *cr, int w, int h, int n, int at, unsigned o
 		/* each tab sits a little differently, as stuck on by hand */
 		uint32_t seed = (0x9e3779b9u * (uint32_t)(i + 1)) ^ (ord * 2654435761u);
 		seed = seed * 1103515245u + 12345u;
-		double lift = (double)((seed >> 16) % 3) * 0.5 + (i == at ? 2.5 : 0.0);
-		double x = 58.0 + i * (tw + gapx), y = -th * 0.5 - lift;
+		double lift = (double)((seed >> 16) % 3) * 0.5 + (i == at ? 3.0 : 0.0);
+		double x = 58.0 + i * (tw + gapx), y = -th * 0.72 - lift;
 		cairo_new_path(cr);
 		cairo_move_to(cr, x, y);
 		cairo_line_to(cr, x + tw, y);
@@ -23890,17 +23972,11 @@ static void tile_view_mapped(struct desk_toplevel *v)
 	v->sp_enter = v->sp_leaving = false;
 	v->gid = 0;
 	v->g_front = false;
-	memset(v->g_deco, 0, sizeof v->g_deco);
+	group_deco_drop(v);   /* (none left by now: group_unmapped took them) */
+	v->g_join = 0;
 	struct desk_toplevel *f = view_of_surface(server, server->seat->keyboard_state.focused_surface);
 	if (server->tiling && f && f != v && f->gid && f->g_front && f->tiled && tile_ws_here(f)) {
-		v->gid = f->gid;
-		v->g_ord = ++server->g_ord_seq;
-		v->g_front = true;
-		f->g_front = false;
-		group_deco_drop(f);
-		unsigned s = f->tile_seq;
-		f->tile_seq = v->tile_seq;
-		v->tile_seq = s;
+		v->g_join = f->gid;   /* group_join_new, with its rules */
 	}
 }
 
@@ -24083,6 +24159,7 @@ static void tile_tick(struct desk_server *server)
 	wl_list_for_each(rv, &server->toplevels, link) {
 		if (rv->rules_pending && rv->scene_tree && rv->outer_w > 0 && !rv->unmanaged) {
 			rules_apply(server, rv);
+			group_join_new(server, rv);
 		}
 	}
 	special_tick(server);
@@ -25512,13 +25589,14 @@ static void ctl_query(struct desk_server *server, FILE *f)
 		fprintf(f, ",\"workspace\":%d,\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"tiled\":%s,"
 			"\"floating\":%s,\"pinned\":%s,\"hidden\":%s,\"folded\":%s,\"fullscreen\":%s,"
 			"\"maximized\":%s,\"focused\":%s,\"seq\":%u,\"pseudo\":%s,\"group\":%u,"
-			"\"group_front\":%s,\"seen\":%s}",
+			"\"group_front\":%s,\"seen\":%s,\"tabs\":%s}",
 			v->ws, b.x, b.y, b.width, b.height, v->tiled ? "true" : "false",
 			v->floating ? "true" : "false", v->pinned ? "true" : "false",
 			v->ws_hidden ? "true" : "false", v->sheet.phase != SHEET_IDLE ? "true" : "false",
 			v->fullscreen ? "true" : "false", v->maximized ? "true" : "false",
 			v == front ? "true" : "false", v->tile_seq, v->pseudo ? "true" : "false", v->gid,
-			v->g_front ? "true" : "false", v->scene_tree->node.enabled ? "true" : "false");
+			v->g_front ? "true" : "false", v->scene_tree->node.enabled ? "true" : "false",
+			v->g_deco[0] ? "true" : "false");
 		first = false;
 	}
 	fprintf(f, "]}\n");
@@ -37967,6 +38045,7 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 	}
 	/* while what it last drew is still there to screw up */
 	view_throw_away(toplevel);
+	group_unmapped(toplevel);   /* rr/tiling */
 	base_forget_view(server, toplevel);
 	view_unfold_cancel(toplevel);
 	view_sizing_stop(toplevel);
@@ -38653,6 +38732,7 @@ static void xview_unmap_now(struct desk_toplevel *view)
 	bool had_keys = s && server->seat->keyboard_state.focused_surface == s;
 	if (!view->unmanaged) {
 		view_throw_away(view);
+		group_unmapped(view);   /* rr/tiling */
 		base_forget_view(server, view);
 		view_unfold_cancel(view);
 		view_sizing_stop(view);

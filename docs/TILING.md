@@ -84,8 +84,9 @@ line is given, the Red Ronin set leaves the mouse to it.
     rule = app_id:^foot$ title:^scratch$ , workspace special
     windowrulev2 = float, class:^(pavucontrol)$     # Hyprland's order works too
 
-A rule is `MATCH , EFFECT, EFFECT ...`, the fields split at commas (so a
-regex in a rule cannot have a comma in it). The match is `app_id:REGEX`
+A rule is `MATCH , EFFECT, EFFECT ...`, the fields split at commas. A comma
+inside a pattern's `{2,3}` or `[,;]` belongs to the pattern; anywhere else
+in a pattern write it `\,` (`title:^Save\, please$`). The match is `app_id:REGEX`
 and/or `title:REGEX` (POSIX extended, matching anywhere unless anchored;
 Hyprland's `class:` and `initialTitle:` are read as the same). Every rule
 that matches a window is applied when it comes up, in order, a later one
@@ -128,7 +129,15 @@ seen dyed vermilion and standing a little taller. `changegroupactive f|b`
 (Super+] and Super+[) puts the next or the one before on top, in the same
 place, with the keys. `togglegroup` again undoes the group. A sheet of a
 group that is floated, opened out, folded or sent to another stack leaves
-it.
+it, as does one that goes off the screen (its tabs go with it; the next
+sheet of the group takes its tile).
+
+A window joins only once its rules have been read, so one a rule floats or
+sends to another stack stays out. Dialogs never join: a file chooser or a
+Save As (a window with a parent, an X11 transient or modal, or one of a
+fixed size) floats over the group's sheet, which keeps its tile. `desk-ctl
+query` gives each window's `group`, `group_front`, `seen` (on screen) and
+`tabs` (its tabs and pile drawn).
 
 ## Keys
 
@@ -284,7 +293,10 @@ brown or dark stain.
   action and bind parsing, and the keys.
 - `tests/redronin/run.sh` builds this tree in Docker, starts a headless desk
   with real `foot` windows, drives it with `desk-ctl`, checks the JSON and
-  takes screenshots into `out/redronin/`. `run.sh layershell` does the
+  takes screenshots into `out/redronin/`. The tiling checks also use
+  `rr-tile-client` (tests/redronin/tile-client.c, built, never installed):
+  a bare xdg window that opens a parented dialog on SIGUSR1 and goes off
+  the screen and back (the same xdg_toplevel) on SIGUSR2. `run.sh layershell` does the
   same with waybar and fuzzel installed from Debian.
 
 ## Known limits

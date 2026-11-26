@@ -311,6 +311,65 @@ desk-ctl do changegroupactive b >/dev/null; settle 1
 desk-ctl do togglegroup >/dev/null; settle 2
 [ "$(count '"tiled":true')" -eq 4 ] && [ "$(count '"group":0,')" -eq "$(count '"app_id"')" ] \
 	&& pass "togglegroup again: undone, each tiled on its own" || fail "ungroup: tiled $(count '"tiled":true')"
+
+# groups, the hard ways round (the review of rr/tiling): a sheet under the
+# pile, its stack away while tiling is turned off, is seen again with it
+f=$(front)
+desk-ctl do togglegroup >/dev/null; settle 1
+foot -T hider >/dev/null 2>&1 &
+wait_windows 6; settle 3
+[ "$(fld "$(jw hider)" seen)" = true ] && [ "$(fld "$(jw "$f")" seen)" = false ] \
+	|| fail "hider did not join $f's group: $(jw hider)"
+desk-ctl do workspace 2 >/dev/null; settle 1
+desk-ctl do tiling >/dev/null; settle 1
+desk-ctl do workspace 1 >/dev/null; settle 2
+u=$(jw "$f")
+[ "$(fld "$u" group)" = 0 ] && [ "$(fld "$u" seen)" = true ] && [ "$(fld "$u" hidden)" = false ] \
+	&& pass "a sheet that was under a pile is seen again after tiling off on another stack" \
+	|| fail "lost sheet: $u"
+desk-ctl do tiling >/dev/null; settle 3
+[ "$(fld "$(jw "$f")" tiled)" = true ] && [ "$(count '"tiled":true')" -eq 5 ] \
+	&& pass "... and is tiled again with the rest" || fail "not retiled: $(jw "$f") tiled $(count '"tiled":true')"
+# a window a rule floats does not join the group it came up over, nor move it
+f=$(front)
+desk-ctl do togglegroup >/dev/null; settle 1
+seq0=$(fld "$(jw "$f")" seq)
+foot -T ruled >/dev/null 2>&1 &
+wait_windows 7; settle 3
+r=$(jw ruled); u=$(jw "$f")
+[ "$(fld "$r" group)" = 0 ] && [ "$(fld "$r" floating)" = true ] && [ "$(fld "$u" seen)" = true ] \
+	&& [ "$(fld "$u" group_front)" = true ] && [ "$(fld "$u" seq)" = "$seq0" ] \
+	&& pass "a rule-floated window stays out of the group; $f keeps its place" || fail "ruled joined: $r / $u"
+desk-ctl do close >/dev/null; settle 2
+desk-ctl do togglegroup >/dev/null; settle 1
+tc=/work/build-docker/rr-tile-client
+[ -x "$tc" ] || tc=$(command -v rr-tile-client || echo rr-tile-client)
+# a dialog (an xdg toplevel with a parent) over a grouped sheet floats over
+# it: it neither joins the group nor takes the sheet's tile away
+"$tc" holder >/dev/null 2>&1 &
+tcpid=$!
+wait_windows 7; settle 3
+desk-ctl do togglegroup >/dev/null; settle 2
+h=$(jw holder)
+[ "$(fld "$h" group)" -gt 0 ] && [ "$(fld "$h" tiled)" = true ] && [ "$(fld "$h" tabs)" = true ] \
+	|| fail "holder not grouped with tabs: $h"
+kill -USR1 "$tcpid"; wait_windows 8; settle 3
+dl=$(jw holderdlg); h=$(jw holder)
+[ "$(fld "$dl" group)" = 0 ] && [ "$(fld "$h" seen)" = true ] && [ "$(fld "$h" group_front)" = true ] \
+	&& [ "$(fld "$h" tiled)" = true ] && [ "$(count '"tiled":true')" -eq 6 ] \
+	&& pass "a dialog over a grouped sheet stays out of the group; the sheet keeps its tile" \
+	|| fail "dialog joined: $dl / $h tiled $(count '"tiled":true')"
+shot 17-group-dialog
+# the group's sheet taken off the screen and put back (one xdg_toplevel):
+# back in no group, with no tabs or pile left round it
+kill -USR2 "$tcpid"; settle 2
+i=0; while jw holder | grep -q . && [ $i -lt 20 ]; do sleep 0.3; i=$((i + 1)); done
+kill -USR2 "$tcpid"; wait_windows 8; settle 3
+h=$(jw holder)
+[ -n "$h" ] && [ "$(fld "$h" group)" = 0 ] && [ "$(fld "$h" tabs)" = false ] \
+	&& [ "$(fld "$h" seen)" = true ] && pass "unmapped and mapped again: no group, no tabs left on it" \
+	|| fail "remap: $h"
+kill "$tcpid" 2>/dev/null; wait "$tcpid" 2>/dev/null
 # ---- end rr/tiling ----
 
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null

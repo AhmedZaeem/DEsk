@@ -327,6 +327,17 @@ static void test_rr_tiling(void)
 		&& (r.fx & TILE_FX_SILENT), "workspace 3 silent");
 	CHECK(!tile_rule_parse("app_id:([, float", &r, err, sizeof err) && err[0], "bad regex refused");
 	CHECK(!tile_rule_parse("float", &r, err, sizeof err), "a rule with no match refused");
+	/* a comma inside a pattern ({1,3}, [,;], \,) is the pattern's */
+	CHECK(tile_rule_parse("title:^Item {1,3}$ , float", &r, err, sizeof err)
+		&& !strcmp(r.title, "^Item {1,3}$") && r.fx == TILE_FX_FLOAT, "comma in {m,n}: [%s] %s",
+		r.title, err);
+	CHECK(tile_rule_matches(&r, "x", "Item   ") && !tile_rule_matches(&r, "x", "Item    "),
+		"{1,3} bound kept");
+	CHECK(tile_rule_parse("title:a[,;]b, tile", &r, err, sizeof err) && !strcmp(r.title, "a[,;]b")
+		&& r.fx == TILE_FX_TILE, "comma in [...]: [%s]", r.title);
+	CHECK(tile_rule_parse("title:^Save\\, please$, float, center", &r, err, sizeof err)
+		&& !strcmp(r.title, "^Save, please$") && tile_rule_matches(&r, "x", "Save, please")
+		&& r.fx == (TILE_FX_FLOAT | TILE_FX_CENTER), "escaped comma: [%s]", r.title);
 	CHECK(!tile_rule_parse("app_id:x, teleport", &r, err, sizeof err), "unknown effect refused");
 	CHECK(tile_rule_parse("app_id:x, opacity 0.8, pin", &r, err, sizeof err) && err[0]
 		&& r.fx == TILE_FX_PIN, "opacity left out, said");

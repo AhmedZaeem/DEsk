@@ -562,3 +562,12 @@ test('calc', executable('calc-test', ['tests/calc-test.c', 'src/calc.c'],
   dependencies: math,
   install: false,
 ))
+# ---- rr/tiling: a bare test window (a parented dialog, an unmap and remap
+# of one xdg_toplevel) for tests/redronin/headless.sh; not installed ----
+if wayland_client.found()
+  executable('rr-tile-client', ['tests/redronin/tile-client.c'] + client_protos,
+    dependencies: wayland_client,
+    install: false,
+  )
+endif
+# ---- end rr/tiling ----

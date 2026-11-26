@@ -1436,8 +1436,18 @@ static bool rule_matches_parse(char *f, struct tile_rule *r, char *err, size_t e
 			say(err, errn, "a pattern is longer than %zu characters", sizeof pat - 1);
 			return false;
 		}
-		memcpy(pat, v, n);
-		pat[n] = '\0';
+		/* (a comma written \, is a comma: not left to the regex library) */
+		size_t k = 0;
+		for (size_t i = 0; i < n; i++) {
+			if (v[i] == '\\' && i + 1 < n && v[i + 1] == ',') {
+				continue;
+			}
+			pat[k++] = v[i];
+			if (v[i] == '\\' && i + 1 < n) {
+				pat[k++] = v[++i];
+			}
+		}
+		pat[k] = '\0';
 		trim(pat);
 		if (!pat[0] || !pattern_ok(pat, err, errn)) {
 			if (!pat[0]) {
@@ -1528,6 +1538,47 @@ static bool rule_effect_parse(char *f, struct tile_rule *r, char *err, size_t er
 	return true;
 }
 
+/* The next comma-parted field of a rule: a comma in a pattern's {2,3}, in a
+ * [,;] or written \, is the pattern's own, not the end of the field. */
+static char *rule_field(char **rest)
+{
+	char *s = *rest;
+	if (!s) {
+		return NULL;
+	}
+	int brace = 0;
+	for (char *q = s; *q; q++) {
+		if (*q == '\\' && q[1]) {
+			q++;
+		} else if (*q == '[') {
+			/* a bracket expression runs to its ']' ("[]a]" and "[^]a]" too) */
+			char *b = q + 1;
+			if (*b == '^') {
+				b++;
+			}
+			if (*b == ']') {
+				b++;
+			}
+			while (*b && *b != ']') {
+				b++;
+			}
+			if (*b) {
+				q = b;
+			}
+		} else if (*q == '{') {
+			brace++;
+		} else if (*q == '}' && brace > 0) {
+			brace--;
+		} else if (*q == ',' && !brace) {
+			*q = '\0';
+			*rest = q + 1;
+			return s;
+		}
+	}
+	*rest = NULL;
+	return s;
+}
+
 bool tile_rule_parse(const char *s, struct tile_rule *out, char *err, size_t errn)
 {
 	memset(out, 0, sizeof *out);
@@ -1542,8 +1593,8 @@ bool tile_rule_parse(const char *s, struct tile_rule *out, char *err, size_t err
 	snprintf(buf, sizeof buf, "%s", s);
 	bool matched = false;
 	char note[160] = "";
-	char *save = NULL;
-	for (char *f = strtok_r(buf, ",", &save); f; f = strtok_r(NULL, ",", &save)) {
+	char *rest = buf;
+	for (char *f = rule_field(&rest); f; f = rule_field(&rest)) {
 		trim(f);
 		int which;
 		if (!*f) {

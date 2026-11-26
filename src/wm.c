@@ -317,6 +317,9 @@ struct shell_conf {
 	int focus_follows;          /* the keys to the window under the pointer: 0 no, 1 yes, 2 and raised */
 	int night_dark;             /* how dark the desk is, 0 .. 100 */
 	int rain_volume;            /* the rain through the open window, 0 .. 100 */
+	/* Red Ronin sound */
+	int note_sound;             /* what a letter arriving rings: enum desk_sound, -1 nothing */
+	int rain_sound;             /* what of the rain is heard: enum desk_rain_sound */
 	bool lock_screen_off;       /* and the door comes down as it does */
 	/* the keyboard and the pointer (input_apply) */
 	int onscreen_keyboard;      /* DESK_KEYS_* */
@@ -12160,6 +12163,14 @@ static void terminal_open(void)
  *   sound = off | quiet | normal          the desk's sounds
  *   letter_sound = yes | no               a letter arriving in the post box
  *                                         is heard
+ *   notification_sound = furin | rin | shishi | koto | mokugyo | kane
+ *                        | shakuhachi | none
+ *                                         Red Ronin: the chime it rings as it
+ *                                         lands (furin)
+ *   rain_sound = mixed | drizzle | steady | downpour | roof | bamboo
+ *                                         Red Ronin: what of the rain is heard
+ *                                         through the open window (mixed: as
+ *                                         hard as the storm happens to be)
  *   desk_mat = none | green | navy | burgundy | charcoal | cream | #rrggbb | leather
  *              | linoleum | photo | clear a mat on the desk under the windows
  *                                         (none): felt, green leather tooled in
@@ -12322,6 +12333,8 @@ static void shell_conf_defaults(struct shell_conf *c)
 	c->storm = true;
 	c->night_dark = 60;
 	c->rain_volume = 60;
+	c->note_sound = DESK_SND_FURIN;   /* Red Ronin sound */
+	c->rain_sound = DESK_RAIN_MIXED;
 #ifdef DESK_HAVE_GPU
 	c->ws_switch = DESK_WSTRANS_SCROLL;   /* the one chosen (2026-11-26) */
 #else
@@ -12684,6 +12697,30 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 		}
 		return true;
 	}
+	/* ---- Red Ronin sound ---- */
+	if (!strcmp(key, "notification_sound")) {
+		/* furin | rin | shishi | koto | mokugyo | kane | shakuhachi | none */
+		int k = desk_sound_chime(val);
+		if (k >= -1) {
+			c->note_sound = k;
+		} else {
+			wlr_log(WLR_ERROR, "%s: notification_sound is furin, rin, shishi, koto, mokugyo, "
+				"kane, shakuhachi or none, not \"%s\"", path, val);
+		}
+		return true;
+	}
+	if (!strcmp(key, "rain_sound")) {
+		/* mixed (the default) | drizzle | steady | downpour | roof | bamboo */
+		int k = desk_rain_sound_parse(val);
+		if (k >= 0) {
+			c->rain_sound = k;
+		} else {
+			wlr_log(WLR_ERROR, "%s: rain_sound is mixed, drizzle, steady, downpour, roof or "
+				"bamboo, not \"%s\"", path, val);
+		}
+		return true;
+	}
+	/* ---- (end Red Ronin sound) ---- */
 	if (!strcmp(key, "ws_switch")) {
 		/* katana | byobu | scroll (the default) | shoji | none, or cycle: each in turn */
 #ifdef DESK_HAVE_GPU
@@ -18603,6 +18640,18 @@ static void post_changed(void *data)
 	if (server->post_seen_set && newest > server->post_seen && server->conf.letter_sound) {
 		desk_sound_play(DESK_SND_LETTER_ARRIVE, 0.55, 1.0, 0.0);
 	}
+	/* Red Ronin sound: and the chime chosen rung as it lands in the box --
+	 * softly for what said it could wait, fully for what said it could not */
+	if (server->post_seen_set && newest > server->post_seen && server->conf.note_sound >= 0) {
+		int urgency = DESK_URGENCY_NORMAL;
+		for (int i = 0; i < n; i++) {
+			urgency = notes[i].id == newest ? notes[i].urgency : urgency;
+		}
+		double g = urgency == DESK_URGENCY_LOW ? 0.55 : urgency == DESK_URGENCY_CRITICAL ? 1.0 : 0.8;
+		desk_sound_play_in((enum desk_sound)server->conf.note_sound, 0.55, g, 0.0,
+			server->conf.letter_sound ? 0.22 : 0.0);
+		wlr_log(WLR_INFO, "post: a letter, and the %s rung", desk_sound_name(server->conf.note_sound));
+	}
 	if (!server->post_seen_set || newest > server->post_seen) {
 		server->post_seen = newest;
 	}
@@ -23750,6 +23799,7 @@ static void storm_tick(struct desk_server *server)
 		.night = server->conf.night_dark / 100.0,
 		.rain_gain = server->conf.rain_volume / 100.0,
 		.test = test && *test && *test != '0',
+		.rain_sound = server->conf.rain_sound,   /* Red Ronin sound */
 	};
 	desk_storm_configure(server->storm, &sc);
 	bool paused = locked(server) || screen_all_dark(server);
@@ -23785,6 +23835,26 @@ static bool storm_lightning(struct desk_server *server)
 #endif
 	(void)server;
 	return false;
+}
+
+/* ---- Red Ronin sound: a sound heard, to choose by (desk-ctl do sound NAME) ----
+ * NAME a chime (furin, rin ...), "notification" for the one chosen, or any
+ * of the desk's sounds by its name (rain-roof, thunder-near ...): one that
+ * goes round is heard for five seconds and let go of. False for none. */
+static bool sound_preview(struct desk_server *server, const char *name)
+{
+	int k = !strcasecmp(name, "notification") ? server->conf.note_sound : desk_sound_find(name);
+	if (k < 0) {
+		wlr_log(WLR_ERROR, "sound: no sound called \"%s\"", name);
+		return false;
+	}
+	int h = desk_sound_play((enum desk_sound)k, 0.0, 0.85, 0.0);
+	if (h && k >= DESK_SND_RAIN && k <= DESK_SND_RAIN_BAMBOO && k != DESK_SND_THUNDER
+		&& k != DESK_SND_THUNDER_NEAR && k != DESK_SND_THUNDER_FAR) {
+		desk_sound_stop_after(h, 5.0, 1.5);
+	}
+	wlr_log(WLR_INFO, "sound: %s%s", desk_sound_name(k), h ? "" : " (nothing to play it to)");
+	return true;
 }
 
 /* the screen the keys are for: the one the pointer is on */
@@ -24301,6 +24371,9 @@ static bool tile_do(struct desk_server *server, const struct tile_action *a, cha
 	case TILE_ACT_LIGHTNING:
 		ok = storm_lightning(server);
 		break;
+	case TILE_ACT_SOUND:
+		ok = sound_preview(server, a->cmd);   /* Red Ronin sound */
+		break;
 	case TILE_ACT_RESIZE:
 		ok = at_desk && tile_resize(server, a->num, a->num2);
 		break;
@@ -24560,7 +24633,18 @@ static void ctl_query(struct desk_server *server, FILE *f)
 			v == front ? "true" : "false", v->tile_seq);
 		first = false;
 	}
-	fprintf(f, "]}\n");
+	fputs("]", f);
+	/* Red Ronin sound: what rings and what rains */
+	fprintf(f, ",\"sound\":{\"notification\":\"%s\",\"rain\":\"%s\",\"wet\":%.2f}",
+		server->conf.note_sound >= 0 ? desk_sound_name(server->conf.note_sound) : "none",
+		desk_rain_sound_name(server->conf.rain_sound),
+#ifdef DESK_HAVE_GPU
+		server->storm ? desk_storm_wet(server->storm) : 0.0
+#else
+		0.0
+#endif
+	);
+	fputs("}\n", f);
 }
 
 static void ctl_conn_end(struct ctl_conn *c)

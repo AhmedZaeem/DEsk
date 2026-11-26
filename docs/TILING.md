@@ -85,7 +85,10 @@ yours always win. The set matches `~/.config/hypr/ronin-binds.lua`:
 `cycle next|prev`, `workspace 1-10|next|prev|previous`,
 `movetoworkspace N`, `movetoworkspacesilent N`, `terminal`, `browser`,
 `files`, `editor`, `drawer`, `shelf`, `console`, `post`, `lock`,
-`logout`, `snip`, `clipboard`, `switcher`, `reload`.
+`logout`, `snip`, `clipboard`, `switcher`, `reload`, `window` (the shoji
+window behind the desk, open or shut), `lightning`, `sound NAME` (a sound
+heard by its name: a chime such as `furin` or `kane`, `notification` for the
+one chosen, or one of the storm's, such as `rain-roof` or `thunder-near`).
 
 Hyprland's names are accepted where they mean the same thing:
 `killactive`, `togglefloating`, `movefocus`, `movewindow`, `swapwindow`,
@@ -95,6 +98,7 @@ Hyprland's names are accepted where they mean the same thing:
 
     desk-ctl do workspace 3
     desk-ctl do layout dwindle
+    desk-ctl do sound koto    # hear a chime before choosing it
     desk-ctl query            # stack, tiling and every window, as JSON
     desk-ctl binds            # every key bind in force, one a line
 

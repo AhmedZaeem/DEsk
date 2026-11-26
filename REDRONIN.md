@@ -82,6 +82,18 @@ every GPU and setup.
     blow in and splash.
   - Rain and thunder are only heard with the window open, and both are made in code, not
     recordings.
+  - **The rain in layers** (`src/sfx.c`, `src/storm.c`): drizzle, steady and downpour beds
+    crossfaded as the storm eases off and comes down hard on its own; the rain on the kawara
+    tiles, on the engawa's boards and on the bamboo over them, each where it is; drops off the
+    eave into a puddle, the stone basin and onto the stepping stone, and the bamboo shedding,
+    played as they fall rather than looped. The loops are each a different length, so together
+    they never come round the same. Thunder is heard as far off as it struck: overhead it
+    tears and claps and then rolls; beyond the hills it only rumbles, seconds later.
+    `rain_sound` chooses (mixed, drizzle, steady, downpour, roof, bamboo).
+  - **Chimes for notifications** (`notification_sound`): furin (Edo glass or Nanbu iron), rin,
+    shishi-odoshi, koto, mokugyo, kane or shakuhachi, each made a few ways so it is never quite
+    the same twice. `desk-ctl do sound NAME` plays one; Shell Settings plays it as it is chosen.
+    `sh tests/redronin/sounds.sh` writes every one out as a WAV with its spectrogram.
 - **The lock screen:** a dojo's gate instead of a front door. Plaster and charred cedar, a
   lattice sliding door with shoji (it slides into the wall), a noren with a mitsudomoe, the
   password on black lacquer (合言葉), an andon lantern, and a hinoki name board.

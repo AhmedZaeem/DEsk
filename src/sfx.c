@@ -26,6 +26,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define SR ((double)DESK_SFX_RATE)
 #define PI 3.14159265358979323846
@@ -1667,118 +1668,951 @@ static void s_type_return(struct buf *b, struct rng *r, int v)
 
 /* -- the storm (Red Ronin) -- */
 
-/* Rain, made to go round: twelve and a half seconds made, the last half
- * laid over the first, twelve kept, so the end runs into the start. A bed
- * of hiss off the roof and the leaves, its gusts slow and whole within the
- * loop; drops on the eaves, quick and many; and now and then a heavier one
- * off the gutter into a puddle, its little rising plop. */
-static void s_rain(struct buf *b, struct rng *r, int v)
+/* (the storm's rain and thunder are with the rest of Red Ronin's, below) */
+
+/* ================================================================ */
+/* Red Ronin sound: the rain in layers, the thunder by distance, and the
+ * post box's chimes. Made the same way as the rest -- drops are ticks of
+ * noise and the ringing of what they hit, water is the bubble a drop drags
+ * under, a bell is its few partials each split in two and beating -- with a
+ * few more pieces for the purpose:
+ *
+ *   - ring: a resonance by a turning phasor rather than a sine a sample,
+ *     cheap enough for the thousands of drops on a roof;
+ *   - tick: one drop striking, noise in a band, brought to a level whatever
+ *     the band (worked out, not measured, so a drop costs nothing to size);
+ *   - bubble: a drop into water, the bubble it drags under ringing as it
+ *     rises (Minnaert's), its pitch going up;
+ *   - wander: a slow wandering about 1, for gusts;
+ *   - seal: a loop's end laid over its start, and its last sample made its
+ *     first, so that going round (sound.c mix) there is no seam at all.
+ *
+ * The rain's loops are each a different length, none a multiple of
+ * another, so that the layers playing together come round the same only
+ * after hours; the drops off the eave are not looped at all (storm.c plays
+ * them one at a time, when they fall). */
+
+static void ring(struct buf *b, double t0, double f, double amp, double decay)
 {
-	(void)v;
-	const double keep = 12.0, lap = 0.5;
-	int n = at(keep + lap), nk = at(keep), nl = at(lap);
-	float *hiss = coloured(r, n, HP(380.0, 0.6), LP(5200.0, 0.6), NOF);
-	float *low = coloured(r, n, HP(90.0, 0.7), LP(700.0, 0.7), NOF);
-	if (!hiss || !low) {
-		free(hiss);
-		free(low);
+	if (f <= 20.0 || f >= SR * 0.45 || amp <= 1e-5 || decay <= 0.0) {
 		return;
 	}
-	for (int i = 0; i < n && i < b->n; i++) {
-		double t = i / SR;
-		/* gusts: two slow swells, a whole number of times round the loop */
-		double g = 0.78 + 0.14 * sin(TAU * t * 2.0 / keep + 0.7) + 0.08 * sin(TAU * t * 5.0 / keep);
-		put(b, i, (hiss[i] * 0.55 + low[i] * 0.35) * g);
-	}
-	free(hiss);
-	free(low);
-	/* the drops on the eaves and the stones */
-	int drops = (int)(keep * 140.0);
-	for (int k = 0; k < drops; k++) {
-		double t0 = rnd(r) * (keep + lap);
-		double f = 1800.0 + 4200.0 * rnd(r);
-		int len = at(0.006 + 0.01 * rnd(r));
-		float *d = coloured(r, len, BP(f, 1.6), NOF, NOF);
-		if (!d) {
-			continue;
+	int i0 = at(t0);
+	double w = TAU * f / SR, c = cos(w), s = sin(w), k = exp(-1.0 / (decay * SR));
+	double re = 1.0, im = 0.0, e = amp;
+	int na = (int)(0.00025 * SR) + 1;
+	int len = (int)(decay * SR * log(amp / 1e-5)) + 1;
+	for (int j = 0; j < len; j++) {
+		int i = i0 + j;
+		if (i >= b->n) {
+			break;
 		}
-		double amp = 0.05 + 0.18 * rnd(r) * rnd(r);
-		int i0 = at(t0);
-		for (int j = 0; j < len; j++) {
-			put(b, i0 + j, d[j] * amp * exp(-6.0 * j / (double)len));
+		if (i >= 0) {
+			double a = j < na ? 0.5 - 0.5 * cos(PI * j / na) : 1.0;
+			b->x[i] += (float)(e * a * im);
 		}
-		free(d);
-	}
-	/* off the gutter: a heavier drop, and its plop rising in pitch */
-	for (double t0 = 0.4 + rnd(r) * 0.6; t0 < keep + lap - 0.2; t0 += 0.7 + rnd(r) * 1.6) {
-		double f0 = 520.0 + 380.0 * rnd(r);
-		int i0 = at(t0), len = at(0.05);
-		double ph = 0.0;
-		for (int j = 0; j < len; j++) {
-			double u = j / (double)len;
-			ph += TAU * f0 * (1.0 + 0.9 * u) / SR;
-			put(b, i0 + j, 0.16 * sin(ph) * exp(-5.0 * u) * fmin(j / (0.002 * SR), 1.0));
+		double nr = re * c - im * s;
+		im = re * s + im * c;
+		re = nr;
+		e *= k;
+		if ((j & 4095) == 4095) {
+			double m = sqrt(re * re + im * im);
+			re /= m;
+			im /= m;
 		}
 	}
-	/* the seam: the made half-second past the end over the start */
-	for (int i = 0; i < nl && nk + i < b->n; i++) {
+}
+
+/* a mode split in two by the thing not being quite round: the halves a
+ * beat apart, beating */
+static void ring2(struct buf *b, double t0, double f, double amp, double decay, double beat)
+{
+	ring(b, t0, f, amp * 0.5, decay);
+	ring(b, t0, f + beat, amp * 0.5, decay * 0.93);
+}
+
+static void tick(struct buf *b, struct rng *r, double t0, double f, double q, double len,
+	double amp)
+{
+	f = fmin(fmax(f, 40.0), SR * 0.44);
+	struct bq h;
+	bq_set(&h, BP(f, q), false);
+	/* the band's share of white noise's power: (pi/2)(f/q) of SR/2 */
+	double g = amp * 0.3 / sqrt(PI * f / (3.0 * q * SR));
+	int n = at(len) + 1, tail = at(0.003), i0 = at(t0), na = at(0.0002) + 1;
+	for (int j = 0; j < n + tail; j++) {
+		double x = j < n ? rnd2(r) * (j < na ? (double)j / na : 1.0) * exp(-5.0 * j / n) : 0.0;
+		put(b, i0 + j, bq_run(&h, x) * g);
+	}
+}
+
+static void bubble(struct buf *b, double t0, double f0, double amp, double decay, double rise)
+{
+	int i0 = at(t0), n = at(decay * 7.0) + 1, na = at(0.0005) + 1;
+	double ph = 0.0;
+	for (int j = 0; j < n; j++) {
+		double t = j / SR;
+		double f = f0 * (1.0 + rise * (1.0 - exp(-t / (decay * 1.6))));
+		ph += TAU * f / SR;
+		double a = j < na ? (double)j / na : 1.0;
+		put(b, i0 + j, amp * a * sin(ph) * exp(-t / decay));
+	}
+}
+
+static float *wander(struct rng *r, int n, double hz, double depth)
+{
+	float *w = malloc(((size_t)n + 1) * sizeof *w);
+	if (!w) {
+		return NULL;
+	}
+	int step = (int)(SR / hz);
+	step = step < 16 ? 16 : step;
+	double a = rnd2(r), z = rnd2(r);
+	for (int i = 0; i < n; i++) {
+		int k = i % step;
+		if (k == 0 && i > 0) {
+			a = z;
+			z = rnd2(r);
+		}
+		double u = 0.5 - 0.5 * cos(PI * (double)k / step);
+		w[i] = (float)fmax(1.0 + depth * (a + (z - a) * u), 0.0);
+	}
+	return w;
+}
+
+/* the next of a scatter of events rate a second, thinned by w (<= wmax)
+ * where it falls: what rain is, drops at random but coming in gusts */
+static double scatter_next(struct rng *r, double t, double rate, const float *w, int n,
+	double wmax)
+{
+	for (;;) {
+		t += -log(1.0 - 0.999999 * rnd(r)) / (rate * wmax);
+		int i = at(t);
+		if (i >= n || !w) {
+			return t;
+		}
+		if (rnd(r) * wmax <= w[i]) {
+			return t;
+		}
+	}
+}
+
+/* the size of a drop, as rain has them (most small, a few large: as
+ * Marshall and Palmer found them, falling off exponentially): about 1 */
+static double drop_size(struct rng *r)
+{
+	return fmin(-log(1.0 - 0.985 * rnd(r)), 4.0);
+}
+
+/* bed: noise between lo and hi, swelling with w, at amp */
+static void bed(struct buf *b, struct rng *r, double lo, double hi, double amp, const float *w)
+{
+	float *n = coloured(r, b->n, HP(lo, 0.6), LP(hi, 0.6), NOF);
+	if (!n) {
+		return;
+	}
+	for (int i = 0; i < b->n; i++) {
+		b->x[i] += (float)(n[i] * amp * (w ? w[i] : 1.0));
+	}
+	free(n);
+}
+
+/* The loop closed: the lap made past `keep` laid, fading out, over the
+ * start fading in (the powers summing, as two noises do), its last sample
+ * its first; brought to rms_db, its peaks to no more than peak_db, and the
+ * rumble taken out (finish() would trim and fade the ends). */
+static void seal(struct buf *b, double keep, double lap, double rms_db, double peak_db)
+{
+	struct bq hp;
+	bq_set(&hp, HP(30.0, 0.7), false);
+	for (int i = 0; i < b->n; i++) {
+		b->x[i] = (float)bq_run(&hp, b->x[i]);
+	}
+	int nk = at(keep), nl = at(lap);
+	if (nk + nl > b->n) {
+		nl = b->n - nk;
+	}
+	for (int i = 0; i < nl; i++) {
 		double u = i / (double)nl;
 		double a = sin(0.5 * PI * u), z = cos(0.5 * PI * u);
 		b->x[i] = (float)(b->x[i] * a + b->x[nk + i] * z);
 	}
-	b->n = nk;
-	/* brought to a level by hand: finish() would trim and fade the ends */
-	double ss = 0.0;
-	for (int i = 0; i < b->n; i++) {
-		ss += (double)b->x[i] * b->x[i];
+	b->x[nk] = b->x[0];
+	b->n = nk + 1;
+	double ss = 0.0, mean = 0.0, peak = 0.0;
+	for (int i = 0; i < nk; i++) {
+		mean += b->x[i];
 	}
-	double rms = sqrt(ss / (b->n > 0 ? b->n : 1));
-	double g = rms > 1e-9 ? pow(10.0, -24.0 / 20.0) / rms : 0.0;
-	for (int i = 0; i < b->n; i++) {
+	mean /= nk;
+	for (int i = 0; i <= nk; i++) {
+		b->x[i] -= (float)mean;
+		ss += (double)b->x[i] * b->x[i];
+		peak = fmax(peak, fabs(b->x[i]));
+	}
+	double rms = sqrt(ss / nk);
+	if (rms <= 1e-9) {
+		return;
+	}
+	double g = fmin(pow(10.0, rms_db / 20.0) / rms, pow(10.0, peak_db / 20.0) / peak);
+	for (int i = 0; i <= nk; i++) {
 		b->x[i] *= (float)g;
 	}
 }
 
-/* Thunder: v 0 near (a crack, then the roll), 1 middling, 2 far (only the
- * roll, low and long). The roll is low noise swelling and falling a few
- * times as the sound comes back off the hills, each time later and weaker. */
-static void s_thunder(struct buf *b, struct rng *r, int v)
+/* the last secs of it let go of smoothly (a bell's hum past what it is
+ * made for, a hand laid on the bowl) */
+static void tail_fade(struct buf *b, double secs)
 {
-	double near_ = v == 0 ? 1.0 : v == 1 ? 0.45 : 0.0;
-	int n = b->n;
-	if (near_ > 0.0) {
-		int len = at(0.35);
-		float *c = coloured(r, len, HP(900.0, 0.7), LP(9000.0, 0.7), NOF);
-		if (c) {
-			for (int j = 0; j < len; j++) {
-				double u = j / (double)len;
-				double e = exp(-14.0 * u) + 0.4 * exp(-4.0 * u) * (rnd(r) < 0.02 ? 1.0 : 0.3);
-				put(b, at(0.02) + j, c[j] * 0.9 * near_ * e);
+	int n = at(secs);
+	for (int i = 0; i < n && i < b->n; i++) {
+		b->x[b->n - 1 - i] *= (float)(0.5 - 0.5 * cos(PI * i / n));
+	}
+}
+
+/* -- the rain, in beds -- */
+
+#define LAP 1.0
+
+/* kosame: a fine hiss high up, airy; a few drops near, small and clear,
+ * on the leaves by the window; now and then one into the puddle */
+static void s_rain_drizzle(struct buf *b, struct rng *r, int v)
+{
+	(void)v;
+	const double keep = 13.7;
+	float *w = wander(r, b->n, 0.13, 0.35);
+	float *w2 = wander(r, b->n, 0.31, 0.6);
+	bed(b, r, 1500.0, 8000.0, 0.22, w);
+	bed(b, r, 2600.0, 5200.0, 0.10, w2);
+	double end = keep + LAP;
+	for (double t = scatter_next(r, 0.0, 26.0, w2, b->n, 1.6); t < end;
+		t = scatter_next(r, t, 26.0, w2, b->n, 1.6)) {
+		double sz = drop_size(r);
+		tick(b, r, t, 7200.0 / (0.8 + sz), near(r, 3.0, 0.3), 0.002 + 0.002 * sz,
+			0.05 + 0.10 * pow(sz, 1.4));
+	}
+	for (double t = scatter_next(r, 0.0, 7.0, w, b->n, 1.4); t < end;
+		t = scatter_next(r, t, 7.0, w, b->n, 1.4)) {
+		tick(b, r, t, 1300.0 + 1200.0 * rnd(r), 1.3, 0.008, 0.05 + 0.06 * rnd(r));
+	}
+	for (double t = scatter_next(r, 0.0, 1.6, w, b->n, 1.4); t < end;
+		t = scatter_next(r, t, 1.6, w, b->n, 1.4)) {
+		bubble(b, t, 950.0 + 700.0 * rnd(r), 0.025 + 0.035 * rnd(r), 0.008 + 0.006 * rnd(r),
+			0.3 + 0.4 * rnd(r));
+	}
+	free(w);
+	free(w2);
+	seal(b, keep, LAP, -30.0, -12.0);
+}
+
+/* hon-buri: rain set in, on the roof and the garden. A bed of hiss off the
+ * leaves and the gravel, a body under it, drops of every size, and the
+ * puddles taking them */
+static void s_rain(struct buf *b, struct rng *r, int v)
+{
+	(void)v;
+	const double keep = 12.1;
+	float *w = wander(r, b->n, 0.11, 0.25);
+	float *w2 = wander(r, b->n, 0.27, 0.5);
+	bed(b, r, 380.0, 5200.0, 0.50, w);
+	bed(b, r, 90.0, 700.0, 0.30, w);
+	double end = keep + LAP;
+	for (double t = scatter_next(r, 0.0, 140.0, w2, b->n, 1.5); t < end;
+		t = scatter_next(r, t, 140.0, w2, b->n, 1.5)) {
+		double sz = drop_size(r);
+		tick(b, r, t, 6000.0 / (0.7 + sz), 1.6, 0.003 + 0.004 * sz, 0.04 + 0.08 * pow(sz, 1.3));
+	}
+	for (double t = scatter_next(r, 0.0, 3.2, w2, b->n, 1.5); t < end;
+		t = scatter_next(r, t, 3.2, w2, b->n, 1.5)) {
+		bubble(b, t, 500.0 + 900.0 * rnd(r), 0.06 + 0.12 * rnd(r), 0.006 + 0.014 * rnd(r),
+			0.3 + 0.6 * rnd(r));
+	}
+	free(w);
+	free(w2);
+	seal(b, keep, LAP, -25.0, -9.0);
+}
+
+/* doshaburi: the roar of it, sheets swept across by the wind; drops so
+ * many they run together; the gutter over-running into the basin */
+static void s_rain_downpour(struct buf *b, struct rng *r, int v)
+{
+	(void)v;
+	const double keep = 11.3;
+	float *w = wander(r, b->n, 0.17, 0.4);
+	float *w2 = wander(r, b->n, 0.23, 0.3);
+	float *pour = wander(r, b->n, 0.5, 0.7);
+	bed(b, r, 150.0, 3800.0, 0.55, w);
+	{
+		float *body = coloured(r, b->n, BP(600.0, 0.6), NOF, NOF);
+		if (body) {
+			for (int i = 0; i < b->n; i++) {
+				b->x[i] += body[i] * 0.35f * (w2 ? w2[i] : 1.0f);
 			}
-			free(c);
+			free(body);
 		}
 	}
-	float *roll = coloured(r, n, HP(28.0, 0.7), LP(v == 2 ? 140.0 : 220.0, 0.7), LP(400.0, 0.5));
-	if (!roll) {
+	bed(b, r, 3000.0, 9000.0, 0.22, w2);
+	double end = keep + LAP;
+	for (double t = scatter_next(r, 0.0, 650.0, w, b->n, 1.4); t < end;
+		t = scatter_next(r, t, 650.0, w, b->n, 1.4)) {
+		double sz = drop_size(r);
+		tick(b, r, t, 5000.0 / (0.6 + sz), 1.2, 0.003 + 0.003 * sz, 0.02 + 0.05 * pow(sz, 1.2));
+	}
+	for (double t = scatter_next(r, 0.0, 14.0, w, b->n, 1.4); t < end;
+		t = scatter_next(r, t, 14.0, w, b->n, 1.4)) {
+		bubble(b, t, 400.0 + 800.0 * rnd(r), 0.04 + 0.07 * rnd(r), 0.008 + 0.012 * rnd(r),
+			0.4 + 0.5 * rnd(r));
+	}
+	/* the gutter: a stream into the basin, a gurgle of low bubbles */
+	for (double t = scatter_next(r, 0.0, 55.0, pour, b->n, 1.7); t < end;
+		t = scatter_next(r, t, 55.0, pour, b->n, 1.7)) {
+		bubble(b, t, 260.0 + 420.0 * rnd(r), 0.03 + 0.05 * rnd(r), 0.012 + 0.012 * rnd(r),
+			0.5 + 0.6 * rnd(r));
+	}
+	free(w);
+	free(w2);
+	free(pour);
+	seal(b, keep, LAP, -20.0, -7.0);
+}
+
+/* -- what it falls on -- */
+
+/* On the kawara overhead: fired clay, hard, each tile ringing at its own
+ * few pitches (the same tiles, so the same pitches, over and over, as a
+ * roof is); the water running down the channels between them; and now and
+ * then a big drop knocking through to the boards under the tiles */
+static void s_rain_roof(struct buf *b, struct rng *r, int v)
+{
+	(void)v;
+	const double keep = 14.9;
+	enum { TILES = 14 };
+	double tf[TILES];
+	for (int k = 0; k < TILES; k++) {
+		tf[k] = 1700.0 + 1000.0 * rnd(r);
+	}
+	float *w = wander(r, b->n, 0.14, 0.4);
+	float *run = wander(r, b->n, 0.45, 0.6);
+	double end = keep + LAP;
+	for (double t = scatter_next(r, 0.0, 110.0, w, b->n, 1.4); t < end;
+		t = scatter_next(r, t, 110.0, w, b->n, 1.4)) {
+		double sz = drop_size(r), f = tf[(int)(rnd(r) * TILES)];
+		double a = 0.05 + 0.09 * pow(sz, 1.3);
+		tick(b, r, t, 3000.0 + 3500.0 * rnd(r), 2.5, 0.0015 + 0.0008 * sz, a * 0.8);
+		ring(b, t, f, a * 0.55, 0.006 + 0.005 * rnd(r));
+		ring(b, t, f * 2.37, a * 0.25, 0.004);
+		ring(b, t, f * 3.91, a * 0.12, 0.0025);
+	}
+	/* down the channels */
+	bed(b, r, 1400.0, 3600.0, 0.05, run);
+	for (double t = scatter_next(r, 0.0, 40.0, run, b->n, 1.7); t < end;
+		t = scatter_next(r, t, 40.0, run, b->n, 1.7)) {
+		bubble(b, t, 1500.0 + 1700.0 * rnd(r), 0.015 + 0.03 * rnd(r), 0.003 + 0.003 * rnd(r),
+			0.5);
+	}
+	/* through to the boards under the tiles: felt more than heard, and
+	 * many, so that none of them is one to remember going round */
+	for (double t = scatter_next(r, 0.0, 7.0, w, b->n, 1.4); t < end;
+		t = scatter_next(r, t, 7.0, w, b->n, 1.4)) {
+		double f = 180.0 + 90.0 * rnd(r);
+		ring(b, t, f, 0.02 + 0.02 * rnd(r), 0.02);
+		ring(b, t, f * 2.6, 0.01, 0.01);
+	}
+	free(w);
+	free(run);
+	seal(b, keep, LAP, -28.0, -11.0);
+}
+
+/* On the engawa: what is blown in under the eave splashing on the boards
+ * -- a round, dull knock of the wood, each board its own -- and the eave's
+ * line of drops beyond, on the stones of the garden */
+static void s_rain_engawa(struct buf *b, struct rng *r, int v)
+{
+	(void)v;
+	const double keep = 16.3;
+	enum { BOARDS = 7 };
+	double bf[BOARDS];
+	for (int k = 0; k < BOARDS; k++) {
+		bf[k] = 380.0 + 260.0 * rnd(r);
+	}
+	float *w = wander(r, b->n, 0.19, 0.6);
+	float *w2 = wander(r, b->n, 0.12, 0.3);
+	double end = keep + LAP;
+	for (double t = scatter_next(r, 0.0, 9.0, w, b->n, 1.6); t < end;
+		t = scatter_next(r, t, 9.0, w, b->n, 1.6)) {
+		double sz = drop_size(r), f = bf[(int)(rnd(r) * BOARDS)];
+		double a = 0.10 + 0.12 * pow(sz, 1.2);
+		ring(b, t, f, a, 0.014 + 0.006 * rnd(r));
+		ring(b, t, f * 2.61, a * 0.45, 0.008);
+		ring(b, t, f * 4.93, a * 0.2, 0.004);
+		tick(b, r, t + 0.0005, 1600.0 + 900.0 * rnd(r), 0.8, 0.006 + 0.006 * sz, a * 0.6);
+	}
+	for (double t = scatter_next(r, 0.0, 2.0, w, b->n, 1.6); t < end;
+		t = scatter_next(r, t, 2.0, w, b->n, 1.6)) {
+		bubble(b, t, 1800.0 + 1200.0 * rnd(r), 0.03 + 0.03 * rnd(r), 0.004, 0.4);
+	}
+	bed(b, r, 800.0, 4000.0, 0.07, w2);
+	for (double t = scatter_next(r, 0.0, 30.0, w2, b->n, 1.3); t < end;
+		t = scatter_next(r, t, 30.0, w2, b->n, 1.3)) {
+		tick(b, r, t, 2500.0 + 2500.0 * rnd(r), 1.0, 0.003, 0.03 + 0.03 * rnd(r));
+	}
+	free(w);
+	free(w2);
+	seal(b, keep, LAP, -30.0, -10.0);
+}
+
+/* On the bamboo: the leaves are thin, so a thick fine papery patter, and
+ * the wind through the grove in long low swells. (A leaf shedding what it
+ * holds, and a drop on a culm, are things to remember, so they are not in
+ * the loop: storm.c plays them, DESK_SND_RAIN_LEAF, when they happen.) */
+static void s_rain_bamboo(struct buf *b, struct rng *r, int v)
+{
+	(void)v;
+	const double keep = 17.7;
+	float *w = wander(r, b->n, 0.15, 0.45);
+	float *wind = wander(r, b->n, 0.11, 0.45);
+	double end = keep + LAP;
+	for (double t = scatter_next(r, 0.0, 240.0, w, b->n, 1.5); t < end;
+		t = scatter_next(r, t, 240.0, w, b->n, 1.5)) {
+		double sz = drop_size(r);
+		tick(b, r, t, 3500.0 + 4500.0 * rnd(r), 2.5, 0.001 + 0.0012 * sz,
+			0.02 + 0.05 * pow(sz, 1.2));
+	}
+	{
+		float *n = coloured(r, b->n, HP(2400.0, 0.6), LP(9000.0, 0.6), NOF);
+		if (n) {
+			for (int i = 0; i < b->n; i++) {
+				b->x[i] += (float)(n[i] * 0.08 * (wind ? wind[i] : 1.0));
+			}
+			free(n);
+		}
+	}
+	free(w);
+	free(wind);
+	seal(b, keep, LAP, -29.0, -10.0);
+}
+
+/* -- off the eave, one at a time -- */
+
+/* v % 3: 0 into a puddle (a splash, its bubble rising, a droplet thrown up
+ * falling back); 1 into the stone basin, deeper, the stone ringing faintly;
+ * 2 into the rain barrel, a hollow bloop */
+static void s_rain_drip(struct buf *b, struct rng *r, int v)
+{
+	switch (v % 3) {
+	case 0:
+		tick(b, r, 0.0, 2200.0, 1.0, 0.004, 0.25);
+		bubble(b, 0.001, near(r, 900.0, 0.2), 0.5, near(r, 0.018, 0.2), 0.8);
+		bubble(b, 0.06 + 0.06 * rnd(r), near(r, 1900.0, 0.2), 0.14, 0.006, 0.5);
+		break;
+	case 1:
+		tick(b, r, 0.0, 1600.0, 0.9, 0.005, 0.2);
+		bubble(b, 0.001, near(r, 470.0, 0.15), 0.6, near(r, 0.035, 0.15), 0.35);
+		ring(b, 0.0, near(r, 1250.0, 0.05), 0.04, 0.08);
+		break;
+	default:
+		tick(b, r, 0.0, 3000.0, 0.8, 0.005, 0.15);
+		bubble(b, 0.002, near(r, 360.0, 0.12), 0.55, near(r, 0.028, 0.15), 1.1);
+		break;
+	}
+	finish(b, -27.0, -9.0);
+}
+
+/* 0, 2 on the stepping stone: a splat, the spray falling back; 1 on the
+ * edge of the boards; 3 down the kusari-doi, the copper rain chain */
+static void s_rain_drip_hard(struct buf *b, struct rng *r, int v)
+{
+	switch (v) {
+	case 1: {
+		double f = near(r, 520.0, 0.08);
+		ring(b, 0.0, f, 0.4, 0.018);
+		ring(b, 0.0, f * 2.58, 0.15, 0.007);
+		tick(b, r, 0.0, 1800.0, 0.8, 0.008, 0.25);
+		break;
+	}
+	case 3: {
+		double f = near(r, 2600.0, 0.05);
+		for (int k = 0; k < 2; k++) {
+			double t = k * (0.022 + 0.01 * rnd(r)), a = k ? 0.6 : 1.0, ff = f * (k ? 1.07 : 1.0);
+			ring(b, t, ff, 0.12 * a, 0.09);
+			ring(b, t, ff * 2.76, 0.06 * a, 0.05);
+			ring(b, t, ff * 5.40, 0.03 * a, 0.03);
+		}
+		tick(b, r, 0.0, 2400.0, 0.9, 0.005, 0.12);
+		break;
+	}
+	default: {
+		burst(b, r, 0.0, 0.0005, 0.006, 0.4, BP(2800.0, 0.7), NOF);
+		int n = 3 + (int)(rnd(r) * 4.0);
+		for (int k = 0; k < n; k++) {
+			tick(b, r, 0.008 + 0.035 * rnd(r), 3000.0 + 3000.0 * rnd(r), 1.5, 0.002,
+				0.05 + 0.06 * rnd(r));
+		}
+		break;
+	}
+	}
+	finish(b, -29.0, -10.0);
+}
+
+/* the bamboo shedding: a leaf bowed down by what it holds letting it go
+ * onto the leaves under it, a run of drops; v 2, 3 the last of them on a
+ * culm, a hollow tock */
+static void s_rain_leaf(struct buf *b, struct rng *r, int v)
+{
+	int n = 3 + (int)(rnd(r) * 5.0);
+	double t = 0.0, f = 1800.0 + 1600.0 * rnd(r);
+	for (int k = 0; k < n; k++) {
+		tick(b, r, t, f * near(r, 1.0, 0.25), 1.5, 0.005, (0.10 + 0.12 * rnd(r)) * (1.0 - 0.08 * k));
+		t += 0.015 + 0.045 * rnd(r);
+	}
+	if (v >= 2) {
+		double fc = near(r, 900.0, 0.2);
+		tick(b, r, t, 3200.0, 1.0, 0.0012, 0.15);
+		ring(b, t, fc, 0.2, 0.035);
+		ring(b, t, fc * 2.72, 0.06, 0.015);
+	}
+	finish(b, -30.0, -11.0);
+}
+
+/* -- thunder, by how far off it struck -- */
+
+/* The roll: the sound coming back off the hills, swelling and falling a
+ * few times, each time later, weaker and darker (the high going first over
+ * distance), shaken by the flutter that makes it a roll and not a roar. */
+static void roll(struct buf *b, struct rng *r, double start, int echoes, double bright,
+	double dark, double flutter_hz, double flutter, double amp)
+{
+	int n = b->n;
+	float *hi = coloured(r, n, HP(26.0, 0.7), LP(bright, 0.7), LP(bright * 1.6, 0.5));
+	float *lo = coloured(r, n, HP(24.0, 0.7), LP(dark, 0.7), LP(dark * 1.6, 0.5));
+	float *fl = wander(r, n, flutter_hz, flutter);
+	if (!hi || !lo || !fl) {
+		free(hi);
+		free(lo);
+		free(fl);
 		return;
 	}
-	double start = near_ > 0.0 ? 0.08 : 0.0;
-	double pk[5], wd[5], am[5];
-	for (int k = 0; k < 5; k++) {
-		pk[k] = start + 0.25 + k * (0.55 + 0.35 * rnd(r));
-		wd[k] = 0.35 + 0.5 * rnd(r) + k * 0.15;
-		am[k] = (1.0 - 0.16 * k) * (0.6 + 0.4 * rnd(r));
+	double pk[8], wd[8], am[8];
+	echoes = echoes > 8 ? 8 : echoes;
+	double t = start;
+	for (int k = 0; k < echoes; k++) {
+		pk[k] = t;
+		wd[k] = 0.3 + 0.45 * rnd(r) + k * 0.14;
+		am[k] = (1.0 - 0.13 * k) * (0.55 + 0.45 * rnd(r));
+		t += 0.45 + 0.6 * rnd(r);
 	}
 	for (int i = 0; i < n; i++) {
-		double t = i / SR, e = 0.0;
-		for (int k = 0; k < 5; k++) {
-			double d = (t - pk[k]) / wd[k];
-			e += am[k] * exp(-d * d);
+		double tt = i / SR, eh = 0.0, el = 0.0;
+		for (int k = 0; k < echoes; k++) {
+			double d = (tt - pk[k]) / wd[k];
+			double e = am[k] * exp(-d * d);
+			double dk = (double)k / (echoes > 1 ? echoes - 1 : 1);
+			eh += e * (1.0 - dk);
+			el += e * (0.35 + 0.65 * dk);
 		}
-		put(b, i, roll[i] * 1.6 * e * fmin(t / 0.04, 1.0));
+		put(b, i, (hi[i] * eh + lo[i] * el * 1.3) * amp * fl[i] * fmin(tt / 0.05, 1.0));
 	}
-	free(roll);
-	finish(b, v == 2 ? -20.0 : -15.0, -1.5);
+	free(hi);
+	free(lo);
+	free(fl);
+}
+
+/* the air's pressure going up and down once, hugely: the clap */
+static void nwave(struct buf *b, double t0, double half, double amp)
+{
+	int i0 = at(t0), n = at(half);
+	for (int j = 0; j < 2 * n; j++) {
+		put(b, i0 + j, amp * sin(PI * j / n) * (j < n ? 1.0 : -0.8));
+	}
+}
+
+/* overhead: the channel tearing the air open -- a run of cracks quickening
+ * -- the clap of it, then the roll, long */
+static void s_thunder_near(struct buf *b, struct rng *r, int v)
+{
+	(void)v;
+	double rip = 0.08 + 0.1 * rnd(r);
+	int len = at(rip) + 64;
+	float *t = calloc((size_t)len, sizeof *t);
+	if (t) {
+		for (double tt = 0.0; tt < rip;) {
+			int i = at(tt);
+			double a = pow(1.0 - 0.995 * rnd(r), -1.0 / 1.8);
+			a = fmin(a, 9.0) * (0.4 + 0.6 * tt / rip);
+			int w = 4 + (int)(rnd(r) * 28.0);
+			for (int j = 0; j < 2 * w && i + j < len; j++) {
+				t[i + j] += (float)(a * (j < w ? 1.0 : -1.0) * sin(PI * (j % w) / w));
+			}
+			tt += 0.006 * (1.0 - 0.8 * tt / rip) * (0.3 + rnd(r));
+		}
+		struct bq h, l;
+		bq_set(&h, HP(300.0, 0.7), false);
+		bq_set(&l, LP(9000.0, 0.7), false);
+		for (int j = 0; j < len; j++) {
+			put(b, at(0.01) + j, bq_run(&l, bq_run(&h, t[j])) * 0.12);
+		}
+		free(t);
+	}
+	double clap = 0.01 + rip;
+	nwave(b, clap, near(r, 0.035, 0.2), 0.9);
+	burst(b, r, clap, 0.002, 0.10, 0.7, HP(400.0, 0.7), LP(8000.0, 0.7));
+	burst(b, r, clap, 0.004, 0.32, 0.55, LP(1400.0, 0.7), NOF);
+	roll(b, r, clap + 0.25, 6, 620.0, 170.0, 7.0 + 4.0 * rnd(r), 0.5, 1.6);
+	finish(b, -17.0, -3.0);
+}
+
+/* some way off: the crack muffled, the clap a thud, the roll */
+static void s_thunder(struct buf *b, struct rng *r, int v)
+{
+	(void)v;
+	double t0 = 0.03;
+	nwave(b, t0, near(r, 0.06, 0.2), 0.5);
+	burst(b, r, t0, 0.006, 0.15, 0.45, HP(250.0, 0.7), LP(2500.0, 0.7));
+	roll(b, r, t0 + 0.3, 5, 380.0, 150.0, 5.0 + 3.0 * rnd(r), 0.4, 1.6);
+	finish(b, -19.0, -4.0);
+}
+
+/* beyond the hills: no crack at all, only the rumble coming up out of
+ * nothing, low, slow to swell */
+static void s_thunder_far(struct buf *b, struct rng *r, int v)
+{
+	(void)v;
+	roll(b, r, 0.6 + 0.4 * rnd(r), 4, 220.0, 110.0, 3.0 + 2.0 * rnd(r), 0.35, 1.6);
+	/* (it comes up slowly: no edge to it) */
+	int n = at(0.5);
+	for (int i = 0; i < n && i < b->n; i++) {
+		double u = (double)i / n;
+		b->x[i] *= (float)(u * u);
+	}
+	finish(b, -23.0, -6.0);
+}
+
+/* -- the post box's chimes -- */
+
+/* furin: v 0..2 an Edo glass bell, its rim left rough, the clapper
+ * swung by the wind against it two or three times, the paper strip
+ * rustling before; v 3..5 a Nanbu iron one, lower and clear, struck once
+ * and again more softly */
+static void s_furin(struct buf *b, struct rng *r, int v)
+{
+	bool glass = v < 3;
+	static const double gr[] = { 1.0, 2.83, 5.42, 8.77 }, ga[] = { 1.0, 0.55, 0.30, 0.12 },
+			    gd[] = { 0.50, 0.26, 0.13, 0.07 };
+	static const double ir[] = { 1.0, 2.41, 3.98, 5.9 }, ia[] = { 1.0, 0.35, 0.2, 0.08 },
+			    id[] = { 0.42, 0.24, 0.14, 0.08 };
+	static const double gf[] = { 2650.0, 3050.0, 2350.0 }, iff[] = { 1250.0, 1420.0, 1130.0 };
+	double f1 = near(r, glass ? gf[v % 3] : iff[v % 3], 0.03);
+	const double *rr = glass ? gr : ir, *aa = glass ? ga : ia, *dd = glass ? gd : id;
+	/* the wind, first, and the tanzaku turning in it */
+	swish(b, r, 0.0, 0.32, 0.6, 700.0, 1300.0, 1.2, glass ? 0.05 : 0.035);
+	int hits = glass ? 2 + (rnd(r) < 0.5) : 1 + (rnd(r) < 0.6);
+	double t = 0.14, a = 1.0;
+	for (int h = 0; h < hits; h++) {
+		for (int k = 0; k < 4; k++) {
+			/* where the clapper meets the rim: the partials each a little
+			 * more or less */
+			double pa = aa[k] * near(r, 1.0, 0.35) * a;
+			double beat = glass ? 2.0 + 4.0 * rnd(r) : 0.8 + 0.7 * rnd(r);
+			ring2(b, t, f1 * rr[k], 0.32 * pa, dd[k] * near(r, 1.0, 0.1), beat * (1.0 + k));
+		}
+		tick(b, r, t, glass ? 6500.0 : 3500.0, glass ? 1.0 : 2.0, 0.0006, 0.12 * a);
+		t += glass ? 0.07 + 0.11 * rnd(r) : 0.16 + 0.14 * rnd(r);
+		a *= glass ? 0.45 + 0.25 * rnd(r) : 0.35 + 0.2 * rnd(r);
+	}
+	tail_fade(b, 0.3);
+	finish(b, -26.0, -10.0);
+}
+
+/* rin: the bowl on the altar struck with its padded stick; each partial
+ * split, so that it wavers -- the slow wah of a rin -- and dies away as a
+ * hand comes to rest near it */
+static void s_rin(struct buf *b, struct rng *r, int v)
+{
+	static const double fs[] = { 620.0, 700.0, 780.0, 860.0, 940.0 };
+	static const double rr[] = { 1.0, 2.71, 5.08, 8.1 }, aa[] = { 1.0, 0.6, 0.25, 0.1 },
+			    dd[] = { 0.62, 0.38, 0.2, 0.1 };
+	double f1 = near(r, fs[v % 5], 0.02), hard = 0.6 + 0.6 * rnd(r);
+	for (int k = 0; k < 4; k++) {
+		double a = aa[k] * (k ? pow(hard, (double)k) : 1.0);
+		double beat = (k == 0 ? 1.4 + 1.6 * rnd(r) : 2.5 + 2.5 * rnd(r)) * (1.0 + 0.3 * k);
+		ring2(b, 0.004, f1 * rr[k] * near(r, 1.0, 0.004), 0.3 * a, dd[k], beat);
+	}
+	tick(b, r, 0.0, 1100.0, 0.7, 0.003, 0.2 * hard);
+	tail_fade(b, 0.4);
+	finish(b, -26.0, -10.0);
+}
+
+/* shishi-odoshi: the bamboo, full, tipping -- its water poured out into
+ * the basin -- swinging back onto its stone, kon, and once more, smaller;
+ * then the thin stream from the kakehi filling it again */
+static void s_shishi(struct buf *b, struct rng *r, int v)
+{
+	(void)v;
+	burst(b, r, 0.0, 0.012, 0.06, 0.22, BP(900.0, 0.6), NOF);
+	int nb = 10 + (int)(rnd(r) * 8.0);
+	for (int k = 0; k < nb; k++) {
+		bubble(b, 0.01 + 0.24 * pow(rnd(r), 1.3), 300.0 + 600.0 * rnd(r), 0.1 + 0.2 * rnd(r),
+			0.01 + 0.015 * rnd(r), 0.4 + 0.5 * rnd(r));
+	}
+	double tube = near(r, 600.0, 0.1), wall = near(r, 2150.0, 0.1);
+	double t = 0.30 + 0.06 * rnd(r);
+	for (int k = 0; k < 2; k++) {
+		double a = k ? 0.28 + 0.1 * rnd(r) : 1.0;
+		ring(b, t, tube, 0.9 * a, 0.07);
+		ring(b, t, tube * 3.01, 0.3 * a, 0.03);
+		ring(b, t, wall * (k ? 1.06 : 1.0), 0.35 * a, 0.015);
+		tick(b, r, t, 3500.0, 0.8, 0.0012, 0.5 * a);
+		burst(b, r, t, 0.001, 0.02, 0.2 * a, LP(400.0, 0.7), NOF);
+		t += 0.11 + 0.05 * rnd(r);
+	}
+	for (double tt = t + 0.05; tt < 1.35; tt += 0.02 + 0.06 * rnd(r)) {
+		double fade = 1.0 - (tt - t) / (1.35 - t);
+		bubble(b, tt, 1200.0 + 1200.0 * rnd(r), (0.03 + 0.03 * rnd(r)) * fade, 0.004, 0.5);
+	}
+	tail_fade(b, 0.12);
+	finish(b, -25.0, -8.0);
+}
+
+/* A string of the koto: Karplus and Strong's, plucked near the bridge with
+ * the ivory tsume, the pitch pressed up (bend, in semitones, from `at` for
+ * `over` seconds) or shaken (yuri) by the left hand behind the bridge; the
+ * kiri body under it. */
+static void pluck(struct buf *b, struct rng *r, double t0, double f, double amp, double dur,
+	double bend, double bat, double bover, double yuri)
+{
+	int len = at(dur);
+	enum { MAXD = 4096 };
+	float *d = calloc(MAXD, sizeof *d);
+	float *o = calloc((size_t)len, sizeof *o);
+	if (!d || !o) {
+		free(d);
+		free(o);
+		return;
+	}
+	double period = SR / f;
+	int p = (int)period;
+	/* the pluck: noise, a little softened, less what is reflected back
+	 * from where the tsume is (a fifth of the way along) */
+	struct bq lp;
+	bq_set(&lp, LP(f * 9.0, 0.7), false);
+	float ex[MAXD];
+	for (int i = 0; i < p && i < MAXD; i++) {
+		ex[i] = (float)bq_run(&lp, rnd2(r));
+	}
+	int pos = (int)(p * 0.2);
+	for (int i = 0; i < p && i < MAXD; i++) {
+		d[i] = ex[i] - (i >= pos ? ex[i - pos] : 0.0f);
+	}
+	double rho = pow(0.001, 1.0 / (f * 1.3));
+	int w = p;   /* (written after the pluck, read from its start) */
+	double last = 0.0;
+	for (int j = 0; j < len; j++) {
+		double t = j / SR, semis = 0.0;
+		if (bend != 0.0 && t > bat) {
+			double u = fmin((t - bat) / bover, 1.0);
+			semis = bend * (0.5 - 0.5 * cos(PI * u));
+		}
+		if (yuri > 0.0 && t > 0.3) {
+			semis += yuri * fmin((t - 0.3) / 0.25, 1.0) * sin(TAU * 5.5 * (t - 0.3));
+		}
+		double del = period / pow(2.0, semis / 12.0);
+		double rp = w - del;
+		while (rp < 0) {
+			rp += MAXD;
+		}
+		int i0 = (int)rp, i1 = (i0 + 1) % MAXD;
+		double fr = rp - i0;
+		double y = d[i0] * (1.0 - fr) + d[i1] * fr;
+		/* the loss: a little of the top gone each time round */
+		double s = rho * (0.55 * y + 0.45 * last);
+		last = y;
+		d[w] = (float)s;
+		w = (w + 1) % MAXD;
+		o[j] = (float)y;
+	}
+	/* the body: the paulownia box's two lowest */
+	struct bq b1, b2;
+	bq_set(&b1, BP(240.0, 3.0), false);
+	bq_set(&b2, BP(520.0, 4.0), false);
+	int i0 = at(t0);
+	for (int j = 0; j < len; j++) {
+		double y = o[j];
+		double e = j > len - at(0.25) ? (double)(len - j) / at(0.25) : 1.0;
+		put(b, i0 + j, amp * e * (y + 0.6 * bq_run(&b1, y) + 0.4 * bq_run(&b2, y)));
+	}
+	free(d);
+	free(o);
+	tick(b, r, t0, 4200.0, 1.2, 0.0012, amp * 0.5);
+}
+
+/* the koto: a few notes of the in scale on D (D, E flat, G, A, B flat) --
+ * a pluck pressed up after (ato-oshi), a fourth up or down, the half step
+ * falling, two strings at once */
+static void s_koto(struct buf *b, struct rng *r, int v)
+{
+	const double D4 = 293.66, G4 = 392.0, A4 = 440.0, Bb4 = 466.16, D5 = 587.33;
+	double a = 0.3 * near(r, 1.0, 0.1);
+	switch (v % 6) {
+	case 0:
+		pluck(b, r, 0.0, A4, a, 1.45, 1.0, 0.32, 0.14, 0.0);
+		break;
+	case 1:
+		pluck(b, r, 0.0, G4, a * 0.8, 1.3, 0.0, 0, 1, 0.0);
+		pluck(b, r, 0.15 + 0.03 * rnd(r), D5, a, 1.25, 0.0, 0, 1, 0.0);
+		break;
+	case 2:
+		pluck(b, r, 0.0, D5, a, 1.3, 0.0, 0, 1, 0.0);
+		pluck(b, r, 0.17 + 0.03 * rnd(r), A4, a * 0.85, 1.2, 0.0, 0, 1, 0.0);
+		break;
+	case 3:
+		pluck(b, r, 0.0, Bb4, a, 1.0, 0.0, 0, 1, 0.0);
+		pluck(b, r, 0.12 + 0.02 * rnd(r), A4, a * 0.9, 1.3, 0.0, 0, 1, 0.0);
+		break;
+	case 4:
+		pluck(b, r, 0.0, D4, a * 0.8, 1.45, 0.0, 0, 1, 0.0);
+		pluck(b, r, 0.012 + 0.008 * rnd(r), A4, a * 0.8, 1.43, 0.0, 0, 1, 0.0);
+		break;
+	default:
+		pluck(b, r, 0.0, G4, a, 1.45, 0.0, 0, 1, 0.22);
+		break;
+	}
+	tail_fade(b, 0.2);
+	finish(b, -25.0, -9.0);
+}
+
+/* the mokugyo: its hollow ringing in its belly, the carved shell, the lip;
+ * the padded beater; once, or twice as at the chanting */
+static void s_mokugyo(struct buf *b, struct rng *r, int v)
+{
+	static const double fs[] = { 240.0, 300.0, 360.0, 420.0, 480.0 };
+	double f1 = near(r, fs[v % 5], 0.03), lip = near(r, 1700.0, 0.1);
+	int hits = (v % 2 == 0) ? 2 : 1;
+	double t = 0.0, a = 1.0;
+	for (int h = 0; h < hits; h++) {
+		ring(b, t, f1, 0.8 * a, 0.09);
+		ring(b, t, f1 * 2.3 * near(r, 1.0, 0.01), 0.3 * a * near(r, 1.0, 0.3), 0.035);
+		ring(b, t, f1 * 4.1, 0.12 * a, 0.015);
+		ring(b, t, lip, 0.08 * a, 0.01);
+		tick(b, r, t, 900.0, 0.8, 0.002, 0.4 * a);
+		burst(b, r, t, 0.0005, 0.006, 0.25 * a, LP(2000.0, 0.7), NOF);
+		t += 0.16 + 0.05 * rnd(r);
+		a = 0.6 + 0.15 * rnd(r);
+	}
+	finish(b, -24.0, -8.0);
+}
+
+/* the kane: a temple bell, smaller than the great one, struck once by the
+ * shumoku, its hung log -- a heavy soft thud -- and its partials going,
+ * the high first, the hum last and wavering (the bell not quite round) */
+static void s_kane(struct buf *b, struct rng *r, int v)
+{
+	static const double fs[] = { 150.0, 128.0, 172.0, 140.0 };
+	static const double rr[] = { 1.0, 1.52, 2.03, 2.65, 3.4, 4.38, 5.6 };
+	static const double aa[] = { 1.0, 0.25, 0.6, 0.35, 0.25, 0.15, 0.08 };
+	static const double dd[] = { 2.6, 1.4, 1.7, 1.0, 0.7, 0.45, 0.3 };
+	static const double bb[] = { 0.9, 1.4, 1.1, 2.2, 2.7, 3.3, 4.0 };
+	double f0 = near(r, fs[v % 4], 0.015), hard = 0.7 + 0.5 * rnd(r);
+	for (int k = 0; k < 7; k++) {
+		double a = aa[k] * (k > 2 ? pow(hard, (double)(k - 2)) : 1.0);
+		ring2(b, 0.006, f0 * rr[k] * near(r, 1.0, 0.003), 0.28 * a, dd[k] * near(r, 1.0, 0.08),
+			bb[k] * near(r, 1.0, 0.2));
+	}
+	burst(b, r, 0.0, 0.003, 0.03, 0.45, LP(600.0, 0.7), NOF);
+	ring(b, 0.0, 95.0, 0.2, 0.06);
+	tick(b, r, 0.0, 1500.0, 0.6, 0.004, 0.15 * hard);
+	tail_fade(b, 0.7);
+	finish(b, -25.0, -9.0);
+}
+
+/* the shakuhachi: a note blown -- the breath bursting first (muraiki), the
+ * pitch coming up from under (meri to kari), the bamboo's few harmonics and
+ * the air in them, a slow shake of the head at the end (yuri) -- or two,
+ * the second struck with a finger (atari). f1 0 for one note. */
+static void blow(struct buf *b, struct rng *r, double f0, double f1, double change, double dur,
+	double yuri)
+{
+	int n = at(dur);
+	if (n > b->n) {
+		n = b->n;
+	}
+	float *air = coloured(r, n, HP(1200.0, 0.6), LP(6500.0, 0.6), NOF);
+	float *pn = coloured(r, n, NOF, NOF, NOF);
+	float *press = wander(r, n, 3.0, 0.08);
+	if (!air || !pn || !press) {
+		free(air);
+		free(pn);
+		free(press);
+		return;
+	}
+	struct bq p1, p2;
+	bq_set(&p1, BP(f0, 7.0), false);
+	bq_set(&p2, BP(f0 * 2.0, 6.0), false);
+	double ph = 0.0;
+	/* (the bands' share of the noise, made up: so the air is as loud whatever the note) */
+	double kp = 1.0 / sqrt(PI * f0 / (7.0 * SR));
+	static const double h[] = { 1.0, 0.32, 0.14, 0.06, 0.03 };
+	for (int j = 0; j < n; j++) {
+		double t = j / SR, f = f0, cents = -70.0 * exp(-t / 0.07);
+		if (f1 > 0.0 && t >= change) {
+			f = f1;
+			double dt = t - change;
+			cents = dt < 0.025 ? -100.0 * sin(PI * dt / 0.025) : 0.0;   /* atari */
+		}
+		if (yuri > 0.0 && t > dur * 0.5) {
+			double u = fmin((t - dur * 0.5) / (dur * 0.2), 1.0);
+			cents += yuri * u * sin(TAU * 5.2 * (t - dur * 0.5));
+		}
+		f *= pow(2.0, cents / 1200.0);
+		if ((j & 31) == 0) {
+			bq_set(&p1, BP(f, 7.0), true);
+			bq_set(&p2, BP(f * 2.0, 6.0), true);
+		}
+		ph += TAU * f / SR;
+		double tone = 0.0;
+		for (int k = 0; k < 5; k++) {
+			tone += h[k] * sin(ph * (k + 1));
+		}
+		double rel = dur - t;
+		double env = (t < 0.09 ? pow(sin(0.5 * PI * t / 0.09), 2.0) : 1.0)
+			* (rel < 0.32 ? pow(sin(0.5 * PI * rel / 0.32), 2.0) : 1.0)
+			* (0.9 + 0.1 * sin(PI * t / dur)) * press[j];
+		double mura = exp(-t / 0.05) * fmin(t / 0.004, 1.0);
+		double pitched = (bq_run(&p1, pn[j]) + 0.5 * bq_run(&p2, pn[j])) * kp;
+		double s = tone * 0.5 * env + pitched * 0.35 * env + air[j] * (0.12 * env + 0.6 * mura);
+		put(b, j, s);
+	}
+	free(air);
+	free(pn);
+	free(press);
+}
+
+static void s_shakuhachi(struct buf *b, struct rng *r, int v)
+{
+	const double F4 = 349.23, G4 = 392.0, A4 = 440.0, C5 = 523.25, D5 = 587.33;
+	switch (v % 5) {
+	case 0:
+		blow(b, r, D5, 0.0, 0.0, 1.35, 14.0);
+		break;
+	case 1:
+		blow(b, r, A4, D5, 0.38, 1.4, 12.0);
+		break;
+	case 2:
+		blow(b, r, C5, 0.0, 0.0, 1.3, 10.0);
+		break;
+	case 3:
+		blow(b, r, G4, 0.0, 0.0, 1.4, 20.0);
+		break;
+	default:
+		blow(b, r, F4, G4, 0.42, 1.4, 12.0);
+		break;
+	}
+	finish(b, -26.0, -10.0);
+}
+
+/* (what is made after the rest, as it takes the longest) */
+bool desk_sfx_slow(enum desk_sound s)
+{
+	return s == DESK_SND_RAIN || s == DESK_SND_RAIN_DRIZZLE || s == DESK_SND_RAIN_DOWNPOUR
+		|| s == DESK_SND_RAIN_ROOF || s == DESK_SND_RAIN_ENGAWA || s == DESK_SND_RAIN_BAMBOO
+		|| s == DESK_SND_THUNDER || s == DESK_SND_THUNDER_NEAR || s == DESK_SND_THUNDER_FAR;
 }
 
 static const struct sfx_def SFX[DESK_SND_COUNT] = {
@@ -1879,8 +2713,26 @@ static const struct sfx_def SFX[DESK_SND_COUNT] = {
 	[DESK_SND_TYPE_SHIFT] = { "type-shift", 0.18, 2, s_type_shift },
 	[DESK_SND_TYPE_BELL] = { "type-bell", 0.9, 1, s_type_bell },
 	[DESK_SND_TYPE_RETURN] = { "type-return", 0.48, 2, s_type_return },
-	[DESK_SND_RAIN] = { "rain", 12.5, 1, s_rain },
-	[DESK_SND_THUNDER] = { "thunder", 6.0, 3, s_thunder },
+	/* Red Ronin sound */
+	[DESK_SND_RAIN] = { "rain", 12.1 + LAP, 1, s_rain },
+	[DESK_SND_THUNDER] = { "thunder", 6.5, 3, s_thunder },
+	[DESK_SND_THUNDER_NEAR] = { "thunder-near", 7.5, 3, s_thunder_near },
+	[DESK_SND_THUNDER_FAR] = { "thunder-far", 6.5, 3, s_thunder_far },
+	[DESK_SND_RAIN_DRIZZLE] = { "rain-drizzle", 13.7 + LAP, 1, s_rain_drizzle },
+	[DESK_SND_RAIN_DOWNPOUR] = { "rain-downpour", 11.3 + LAP, 1, s_rain_downpour },
+	[DESK_SND_RAIN_ROOF] = { "rain-roof", 14.9 + LAP, 1, s_rain_roof },
+	[DESK_SND_RAIN_ENGAWA] = { "rain-engawa", 16.3 + LAP, 1, s_rain_engawa },
+	[DESK_SND_RAIN_BAMBOO] = { "rain-bamboo", 17.7 + LAP, 1, s_rain_bamboo },
+	[DESK_SND_RAIN_DRIP] = { "rain-drip", 0.6, 6, s_rain_drip },
+	[DESK_SND_RAIN_DRIP_HARD] = { "rain-drip-hard", 0.4, 4, s_rain_drip_hard },
+	[DESK_SND_RAIN_LEAF] = { "rain-leaf", 0.5, 4, s_rain_leaf },
+	[DESK_SND_FURIN] = { "furin", 1.45, 6, s_furin },
+	[DESK_SND_RIN] = { "rin", 1.45, 5, s_rin },
+	[DESK_SND_SHISHI] = { "shishi", 1.45, 4, s_shishi },
+	[DESK_SND_KOTO] = { "koto", 1.48, 6, s_koto },
+	[DESK_SND_MOKUGYO] = { "mokugyo", 0.8, 5, s_mokugyo },
+	[DESK_SND_KANE] = { "kane", 4.0, 4, s_kane },
+	[DESK_SND_SHAKUHACHI] = { "shakuhachi", 1.45, 5, s_shakuhachi },
 };
 
 const char *desk_sound_name(enum desk_sound s)
@@ -1891,6 +2743,51 @@ const char *desk_sound_name(enum desk_sound s)
 int desk_sound_variants(enum desk_sound s)
 {
 	return s >= 0 && s < DESK_SND_COUNT ? SFX[s].variants : 0;
+}
+
+int desk_sound_find(const char *name)
+{
+	for (int s = 0; name && s < DESK_SND_COUNT; s++) {
+		if (SFX[s].name && !strcmp(SFX[s].name, name)) {
+			return s;
+		}
+	}
+	return -1;
+}
+
+static const char *const RAIN_NAMES[DESK_RAIN_SOUND_COUNT] = { "mixed", "drizzle", "steady",
+	"downpour", "roof", "bamboo" };
+
+int desk_rain_sound_parse(const char *name)
+{
+	for (int k = 0; name && k < DESK_RAIN_SOUND_COUNT; k++) {
+		if (!strcasecmp(name, RAIN_NAMES[k])) {
+			return k;
+		}
+	}
+	return -1;
+}
+
+const char *desk_rain_sound_name(int k)
+{
+	return k >= 0 && k < DESK_RAIN_SOUND_COUNT ? RAIN_NAMES[k] : "mixed";
+}
+
+int desk_sound_chime(const char *name)
+{
+	static const enum desk_sound CHIMES[] = { DESK_SND_FURIN, DESK_SND_RIN, DESK_SND_SHISHI,
+		DESK_SND_KOTO, DESK_SND_MOKUGYO, DESK_SND_KANE, DESK_SND_SHAKUHACHI };
+	if (!name || !strcasecmp(name, "none") || !strcasecmp(name, "off") || !strcasecmp(name, "no")) {
+		return -1;
+	}
+	for (size_t k = 0; k < sizeof CHIMES / sizeof CHIMES[0]; k++) {
+		if (!strcasecmp(name, SFX[CHIMES[k]].name)) {
+			return (int)CHIMES[k];
+		}
+	}
+	/* (the bamboo knocker by its whole name) */
+	return !strcasecmp(name, "shishi-odoshi") || !strcasecmp(name, "shishiodoshi")
+		? (int)DESK_SND_SHISHI : -2;
 }
 
 float *desk_sfx_make(enum desk_sound s, int variant, int *frames)

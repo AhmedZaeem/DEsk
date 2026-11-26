@@ -187,6 +187,8 @@ takes them all away.
 | --- | --- | --- | --- |
 | `sound` | `off`, `quiet`, `normal` | `normal` | |
 | `letter_sound` | `yes`, `no` | `yes` | Hear a letter arrive. |
+| `notification_sound` | `furin`, `rin`, `shishi`, `koto`, `mokugyo`, `kane`, `shakuhachi`, `none` | `furin` | Red Ronin: the chime a letter (a notification) rings as it lands in the post box, after the slot's sound: a wind chime of glass or iron, the altar's singing bowl, the shishi-odoshi, a koto string, the mokugyo, a temple bell, a shakuhachi breath. Softer for a low-urgency notification. `desk-ctl do sound NAME` plays one. |
+| `rain_sound` | `mixed`, `drizzle`, `steady`, `downpour`, `roof`, `bamboo` | `mixed` | Red Ronin: what of the rain is heard through the open shoji window. `mixed` follows the storm as it eases off and comes down hard; the next three hold one weight of rain; `roof` and `bamboo` are mostly the rain on the kawara tiles or on the bamboo. Its loudness is `rain_volume` (0 to 100, 60). |
 
 ## displays.conf
 
@@ -259,6 +261,8 @@ For development and testing:
 | `DESK_ROOM_GLSL` | Load the room's shader from this file. |
 | `DESK_GPU_DUMP` | Write the shader as the driver receives it. |
 | `DESK_SOUND_DEBUG` | Log each sound's latency. |
+| `DESK_SOUND` | `off`, `pulse`, `alsa`, or `file:PATH` to write what would be heard to a WAV. |
+| `DESK_STORM_TEST`, `DESK_STORM_NEAR`, `DESK_RAIN_WET` | The storm for trying it: lightning every few seconds; how near it strikes (`0` far to `1` overhead); how hard it rains (`0` drizzle to `1` downpour). |
 | `DESK_SYSFS` | Read the Control Panel's instruments from this directory instead of `/sys`. |
 | `DESK_POWER_DRY` | Say in the log what the Control Panel would ask logind for (`PowerOff`, `Reboot`, `Suspend`) and what it would set the power profile to, and do neither. |
 

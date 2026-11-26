@@ -303,6 +303,7 @@ static const char *const ACT_NAMES[TILE_ACT_COUNT] = {
 	[TILE_ACT_SCREEN] = "focusscreen",
 	[TILE_ACT_TO_SCREEN] = "movetoscreen",
 	[TILE_ACT_POINTER] = "pointer",
+	[TILE_ACT_SOUND] = "sound",
 };
 
 const char *tile_act_name(enum tile_act a)
@@ -482,6 +483,14 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 			say(err, errn, "a number such as +0.05 or 0.6, not \"%s\"", arg);
 			return false;
 		}
+		return true;
+	case TILE_ACT_SOUND:
+		/* "sound furin": the name is looked up where it is played (wm.c) */
+		if (!arg[0] || strchr(arg, ' ') || strlen(arg) >= 40) {
+			say(err, errn, "sound takes the name of one, such as furin, not \"%s\"", arg);
+			return false;
+		}
+		snprintf(out->cmd, sizeof out->cmd, "%s", arg);
 		return true;
 	case TILE_ACT_POINTER: {
 		/* "pointer 400 300": where on the layout */

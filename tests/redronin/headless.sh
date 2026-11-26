@@ -162,5 +162,14 @@ q | grep -q "\"title\":\"$t\"[^}]*\"focused\":true" && pass "the keys follow the
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"
+# ---- Red Ronin sound: the chimes and the rain's options, on a desk of their
+# own with a session bus for the post box (sound-post.sh) ----
+if command -v dbus-run-session >/dev/null 2>&1 && command -v busctl >/dev/null 2>&1; then
+	dbus-run-session -- sh "$(dirname "$0")/sound-post.sh"
+	fails=$((fails + $?))
+else
+	fail "sound: no dbus-run-session or busctl to try the post box with"
+fi
+# ---- (end Red Ronin sound) ----
 echo "== $fails failed"
 exit "$fails"

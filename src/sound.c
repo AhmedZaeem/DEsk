@@ -1010,9 +1010,19 @@ static float *baked_take(enum desk_sound s, int v, int *frames)
 
 /* ---- the thread: make the sounds, find somewhere to play them ---- */
 
-static void bank_make(void)
+/* slow: the ones that take long to make (Red Ronin's rain), else the rest.
+ * What is made is put in the bank under the mix's lock, as sounds may be
+ * playing while the slow ones are made. */
+static void bank_make(bool slow)
 {
 	for (int s = 0; s < DESK_SND_COUNT; s++) {
+		if (desk_sfx_slow(s) != slow) {
+			continue;
+		}
+		if (slow && !atomic_load(&g_running)) {
+			return;
+		}
+		struct bank nb = { .count = 0, .last = -1 };
 		/* baked, as many takes as there are; else made */
 		for (int v = 0; v < MAX_VARIANTS; v++) {
 			int n = 0;
@@ -1020,12 +1030,14 @@ static void bank_make(void)
 			if (!x) {
 				break;
 			}
-			g_bank[s].x[g_bank[s].count] = x;
-			g_bank[s].n[g_bank[s].count] = n;
-			g_bank[s].count++;
+			nb.x[nb.count] = x;
+			nb.n[nb.count] = n;
+			nb.count++;
 		}
-		g_bank[s].last = -1;
-		if (g_bank[s].count) {
+		if (nb.count) {
+			pthread_mutex_lock(&g_mix);
+			g_bank[s] = nb;
+			pthread_mutex_unlock(&g_mix);
 			continue;
 		}
 		int nv = desk_sound_variants(s);
@@ -1034,21 +1046,34 @@ static void bank_make(void)
 			int n = 0;
 			float *x = desk_sfx_make(s, v, &n);
 			if (x && n > 1) {
-				g_bank[s].x[g_bank[s].count] = x;
-				g_bank[s].n[g_bank[s].count] = n;
-				g_bank[s].count++;
+				nb.x[nb.count] = x;
+				nb.n[nb.count] = n;
+				nb.count++;
 			} else {
 				free(x);
 			}
 		}
-		g_bank[s].last = -1;
+		pthread_mutex_lock(&g_mix);
+		g_bank[s] = nb;
+		pthread_mutex_unlock(&g_mix);
 	}
+}
+
+/* Red Ronin sound: the slow ones, made once the rest can be heard */
+static pthread_t g_slow_thread;
+static bool g_slow_on;
+
+static void *slow_main(void *arg)
+{
+	(void)arg;
+	bank_make(true);
+	return NULL;
 }
 
 static void *sound_main(void *arg)
 {
 	(void)arg;
-	bank_make();
+	bank_make(false);
 	g_debug = getenv("DESK_SOUND_DEBUG") != NULL;
 #ifdef DESK_HAVE_PULSE
 	const char *aw = getenv("DESK_SOUND_AWAKE_S");
@@ -1091,6 +1116,9 @@ static void *sound_main(void *arg)
 	fprintf(stderr, "desk: sound: %d sounds made; playing to %s\n", DESK_SND_COUNT,
 		names[g_backend]);
 	atomic_store(&g_ready, true);
+	/* (nowhere to play to, nothing more worth making) */
+	g_slow_on = g_backend != B_NONE
+		&& pthread_create(&g_slow_thread, NULL, slow_main, NULL) == 0;
 	switch (g_backend) {
 	case B_ALSA:
 		alsa_run();
@@ -1195,6 +1223,10 @@ void desk_sound_shutdown(void)
 	pthread_mutex_unlock(&g_mix);
 	pthread_join(g_thread, NULL);
 	g_thread_on = false;
+	if (g_slow_on) {
+		pthread_join(g_slow_thread, NULL);
+		g_slow_on = false;
+	}
 #ifdef DESK_HAVE_PULSE
 	pthread_mutex_lock(&g_pa_life);
 	pulse_stop();
@@ -1310,7 +1342,9 @@ static int play(enum desk_sound s, double pan, double gain, double rate, double 
 	v->stop_due = 0.0;
 	v->placed = false;
 	v->wait = 0;
-	v->pos = 0.0;
+	/* (one going round starts anywhere along itself: the rain is not the
+	 * same rain each time the window is opened) */
+	v->pos = loop && v->n > 2 ? floor(dice() * (v->n - 2)) : 0.0;
 	/* a shade up or down, a shade louder or softer: nothing twice -- but
 	 * a note of a tune */
 	v->rate = (rate > 0.0 ? rate : 1.0) * (exact ? 1.0 : 1.0 + 0.035 * (dice() * 2.0 - 1.0));

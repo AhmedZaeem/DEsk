@@ -257,6 +257,15 @@ static const char *const PREVIEW_WORDS[] = { "Show me \xe2\x80\xba", NULL };
 static const char *const PREVIEW_VALS[] = { "preview" };
 static const char *const SOUND_WORDS[] = { "Off", "Quiet", "Normal", NULL };
 static const char *const SOUND_VALS[] = { "off", "quiet", "normal" };
+/* Red Ronin sound: what a letter rings, and what of the rain is heard */
+static const char *const CHIME_WORDS[] = { "Furin", "Rin", "Shishi-odoshi", "Koto", "Mokugyo",
+	"Kane", "Shakuhachi", "None", NULL };
+static const char *const CHIME_VALS[] = { "furin", "rin", "shishi", "koto", "mokugyo", "kane",
+	"shakuhachi", "none" };
+static const char *const RAIN_WORDS[] = { "As it comes", "Drizzle", "Steady", "Downpour",
+	"On the roof", "On the bamboo", NULL };
+static const char *const RAIN_VALS[] = { "mixed", "drizzle", "steady", "downpour", "roof",
+	"bamboo" };
 /* each language in its own words, as a language is always offered */
 static const char *const LANG_WORDS[] = { "Automatic", "English",
 	"\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e",   /* 日本語 */
@@ -505,6 +514,16 @@ static const struct setting SETTINGS[] = {
 		"what each thing on the desk sounds like.", SOUND_WORDS, SOUND_VALS, 2, NULL },
 	{ S_CHECK, "letter_sound", "Hear a letter arrive",
 		"A letter coming through the slot of the post box.", NULL, NULL, 1, NULL },
+	/* Red Ronin sound */
+	{ S_CHOICE, "notification_sound", "Chime for a letter",
+		"Rung as it lands in the box: a wind chime of glass or iron, the altar's singing bowl, "
+		"the bamboo knocker in the garden, a string of the koto, the temple's wooden fish, its "
+		"bell, or a breath through the shakuhachi. Each is heard as it is chosen.",
+		CHIME_WORDS, CHIME_VALS, 0, NULL },
+	{ S_CHOICE, "rain_sound", "Rain through the open window",
+		"As it comes: harder and softer as the storm goes. Or always a drizzle, steady rain or a "
+		"downpour; or mostly the rain on the roof tiles, or on the bamboo in the garden.",
+		RAIN_WORDS, RAIN_VALS, 0, NULL },
 	{ S_SECTION, NULL, "NETWORK AND DEVICES",
 		"Volume, brightness, the wireless, the lock, sleep, power saving, the night's warm "
 		"colours and how the screens are used are on the Control Panel. The rest of the "
@@ -1249,6 +1268,8 @@ static bool conf_write(const char *path, const char *key, const char *value)
 			"#   take_sheet = yes | no              ALL APPS carries the sheet down\n"
 			"#   sound = off | quiet | normal       the sounds of things on the desk\n"
 			"#   letter_sound = yes | no            a letter heard arriving\n"
+			"#   notification_sound = furin | rin | shishi | koto | mokugyo | kane | shakuhachi | none\n"
+			"#   rain_sound = mixed | drizzle | steady | downpour | roof | bamboo\n"
 			"#   app.terminal = auto | <desktop id> the drawer's terminal, and Super+Enter's\n",
 			out);
 	}
@@ -2849,6 +2870,11 @@ static void set_value(struct app *a, int i, int v)
 		desk_sound_set_level(sound_level(a));
 		desk_sound_play(st->kind != S_CHOICE ? DESK_SND_PENCIL_TICK : DESK_SND_PENCIL_RING,
 			(a->px / (a->w > 0 ? a->w : 1)) * 0.6 - 0.3, 1.0, 0.0);
+		/* Red Ronin sound: and the chime chosen, heard after the pencil */
+		int chime = !strcmp(st->key, "notification_sound") ? desk_sound_chime(word) : -1;
+		if (chime >= 0) {
+			desk_sound_play_in((enum desk_sound)chime, 0.0, 0.8, 0.0, 0.3);
+		}
 		draw(a);
 	}
 }

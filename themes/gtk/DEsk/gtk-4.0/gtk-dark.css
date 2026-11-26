@@ -1,0 +1,10 @@
+/* DEsk at night -- GTK 4 programs in lacquer, washi and brass.
+ *
+ * GTK 4's own dark theme, with the desk's colours at night (ink.css) drawn
+ * as by day. GTK takes this file instead of gtk.css when dark is preferred
+ * (the desktop's colour scheme, gtk-application-prefer-dark-theme, or
+ * GTK_THEME=DEsk:dark). */
+
+@import url("resource:///org/gtk/libgtk/theme/Default/Default-dark.css");
+@import url("ink.css");
+@import url("tabs.css");

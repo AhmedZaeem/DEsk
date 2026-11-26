@@ -192,6 +192,40 @@ if [ "${DESK_LOOK:-1}" != 0 ] && [ -n "$look_share" ] && [ -z "${DCONF_PROFILE:-
 			: > "$look_done"
 		fi
 	fi
+	# Day or night: the theme is paper by day and ink at night (its
+	# gtk-dark.css), and a user who prefers dark says so in one of two
+	# places -- the colour scheme, which GTK 4 (and libadwaita) go by, or
+	# GTK 3's settings.ini, which is all GTK 3 goes by. Either is taken to
+	# mean both: GTK 3 is given a settings.ini of DEsk's own asking for dark,
+	# read before the user's (XDG_CONFIG_DIRS), so theirs still wins where it
+	# says otherwise; GTK 4 is given the colour scheme in DEsk's layer, taken
+	# back once settings.ini no longer asks for dark (dark-given marks that
+	# DEsk set it, not the user). (What D-Bus starts does not get
+	# XDG_CONFIG_DIRS; a GTK 3 program among those goes by settings.ini only.)
+	if command -v gsettings >/dev/null 2>&1; then
+		ini="${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/settings.ini"
+		dark_ini=0
+		grep -qiE '^[[:space:]]*gtk-application-prefer-dark-theme[[:space:]]*=[[:space:]]*(1|true|yes)[[:space:]]*$' \
+			"$ini" 2>/dev/null && dark_ini=1
+		dark_given="${XDG_STATE_HOME:-$HOME/.local/state}/desk/dark-given"
+		scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null)
+		if [ "$dark_ini" = 1 ] && [ "$scheme" != "'prefer-dark'" ]; then
+			gsettings set org.gnome.desktop.interface color-scheme prefer-dark 2>/dev/null \
+				&& mkdir -p "$(dirname "$dark_given")" && : > "$dark_given"
+		elif [ "$dark_ini" = 0 ] && [ -e "$dark_given" ]; then
+			[ "$scheme" = "'prefer-dark'" ] \
+				&& gsettings reset org.gnome.desktop.interface color-scheme 2>/dev/null
+			rm -f "$dark_given"
+			scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null)
+		fi
+		dark_dir="${XDG_STATE_HOME:-$HOME/.local/state}/desk/xdg"
+		rm -f "$dark_dir/gtk-3.0/settings.ini"
+		if [ "$scheme" = "'prefer-dark'" ] && [ "$dark_ini" = 0 ] \
+			&& mkdir -p "$dark_dir/gtk-3.0" \
+			&& printf '[Settings]\ngtk-application-prefer-dark-theme=1\n' > "$dark_dir/gtk-3.0/settings.ini"; then
+			export XDG_CONFIG_DIRS="$dark_dir:${XDG_CONFIG_DIRS:-/etc/xdg}"
+		fi
+	fi
 fi
 
 # The pointer as the look of other programs has it: nwg-look and GNOME's

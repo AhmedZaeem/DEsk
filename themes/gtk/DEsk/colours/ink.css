@@ -1,0 +1,185 @@
+/* DEsk -- the same desk at night: ink.
+ *
+ * The room after the lamp is lit. The wood of the desk and the trays on it
+ * are lacquer (urushi): a black that is really a very deep brown, warmer
+ * where it is raised towards the lamp and deeper where something is set
+ * into it -- a list, a field to write in -- like an inkstone's well. What is
+ * written is the colour of washi, not of a screen's white. The bars of a
+ * window, the manila folders by day, are wood stained with persimmon
+ * (kakishibu). Brass is still what is chosen, a little dimmed by lamplight
+ * so the washi on it stays legible; vermilion (shu) is the seal's red,
+ * kept for what cannot be taken back.
+ *
+ * The same names as paper.css, so gtk-3.0/desk.css and gtk-4.0/desk.css
+ * draw both; tests/redronin/gtk_contrast.py checks the pairs. */
+
+/* ---- the names GTK and its themes know ---- */
+
+@define-color theme_fg_color #eadcc0;
+@define-color theme_text_color #efe3ca;
+@define-color theme_bg_color #211813;
+@define-color theme_base_color #17110d;
+@define-color theme_selected_bg_color #8a5f2c;
+@define-color theme_selected_fg_color #fff8ea;
+@define-color insensitive_bg_color #1f1712;
+@define-color insensitive_fg_color #85745e;
+@define-color insensitive_base_color #1c1511;
+@define-color theme_unfocused_fg_color #eadcc0;
+@define-color theme_unfocused_text_color #efe3ca;
+@define-color theme_unfocused_bg_color #211813;
+@define-color theme_unfocused_base_color #17110d;
+@define-color theme_unfocused_selected_bg_color #5e4630;
+@define-color theme_unfocused_selected_fg_color #eadcc0;
+@define-color unfocused_insensitive_color #85745e;
+@define-color borders #4a3a2b;
+@define-color unfocused_borders #3e3125;
+@define-color warning_color #dda04a;
+@define-color error_color #e57a60;
+@define-color success_color #8cc096;
+
+@define-color accent_bg_color @theme_selected_bg_color;
+@define-color accent_fg_color @theme_selected_fg_color;
+@define-color accent_color #dcaa62;
+@define-color destructive_bg_color #8f3121;
+@define-color destructive_fg_color #fff1e6;
+@define-color destructive_color #e57a60;
+@define-color success_bg_color #3b6843;
+@define-color success_fg_color #f4f6ea;
+@define-color warning_bg_color #85520f;
+@define-color warning_fg_color #fff4df;
+@define-color error_bg_color #8f3121;
+@define-color error_fg_color #fff1e6;
+
+@define-color window_bg_color #211813;
+@define-color window_fg_color #eadcc0;
+@define-color view_bg_color #17110d;
+@define-color view_fg_color #efe3ca;
+@define-color headerbar_bg_color #3a2216;
+@define-color headerbar_fg_color #eadcc0;
+@define-color headerbar_border_color #120a06;
+@define-color headerbar_backdrop_color #2e1e15;
+@define-color headerbar_shade_color rgba(0, 0, 0, 0.36);
+@define-color headerbar_darker_shade_color rgba(0, 0, 0, 0.5);
+@define-color sidebar_bg_color #1c1511;
+@define-color sidebar_fg_color #dccdb0;
+@define-color sidebar_backdrop_color #1e1713;
+@define-color sidebar_border_color #4a3a2b;
+@define-color sidebar_shade_color rgba(0, 0, 0, 0.3);
+@define-color secondary_sidebar_bg_color #211813;
+@define-color secondary_sidebar_fg_color #eadcc0;
+@define-color secondary_sidebar_backdrop_color #211813;
+@define-color secondary_sidebar_border_color #4a3a2b;
+@define-color secondary_sidebar_shade_color rgba(0, 0, 0, 0.25);
+@define-color card_bg_color #17110d;
+@define-color card_fg_color #efe3ca;
+@define-color card_shade_color rgba(0, 0, 0, 0.3);
+@define-color dialog_bg_color #211813;
+@define-color dialog_fg_color #eadcc0;
+@define-color popover_bg_color #2b2019;
+@define-color popover_fg_color #eadcc0;
+@define-color popover_shade_color rgba(0, 0, 0, 0.4);
+@define-color thumbnail_bg_color #17110d;
+@define-color thumbnail_fg_color #efe3ca;
+@define-color shade_color rgba(0, 0, 0, 0.3);
+@define-color scrollbar_outline_color #17110d;
+
+/* ---- the desk's own ---- */
+
+/* the bars of a window: wood stained with persimmon */
+@define-color desk_bar_top #4a2c1c;
+@define-color desk_bar_bottom #3a2216;
+@define-color desk_bar_border #120a06;
+@define-color desk_bar_gleam rgba(255, 196, 150, 0.10);
+@define-color desk_bar_backdrop_top #38251a;
+@define-color desk_bar_backdrop_bottom #2e1e15;
+@define-color desk_bar_backdrop_fg #b8a584;
+@define-color desk_statusbar_bg #1c1511;
+@define-color desk_fg_muted #c9b797;
+@define-color desk_colhead_top #2e231b;
+@define-color desk_colhead_bottom #251c15;
+@define-color desk_link #e0ad68;
+@define-color desk_link_visited #c99a72;
+
+/* buttons: lacquered pieces, warmer where raised towards the lamp */
+@define-color desk_button_top #3b2d23;
+@define-color desk_button_bottom #2d2219;
+@define-color desk_button_border #0f0a07;
+@define-color desk_button_gleam rgba(255, 228, 196, 0.07);
+@define-color desk_button_drop rgba(0, 0, 0, 0.35);
+@define-color desk_emboss rgba(0, 0, 0, 0.45);
+@define-color desk_button_hover_top #46362a;
+@define-color desk_button_hover_bottom #35281e;
+@define-color desk_button_hover_border #1a110b;
+@define-color desk_button_active_top #221913;
+@define-color desk_button_active_bottom #2b2018;
+@define-color desk_button_active_border #0b0705;
+@define-color desk_press rgba(0, 0, 0, 0.5);
+@define-color desk_button_disabled_bg #261d17;
+@define-color desk_button_disabled_border #33271e;
+@define-color desk_flat_hover_top #3a2c22;
+@define-color desk_flat_hover_bottom #2e231b;
+@define-color desk_flat_hover_border #4d3a2b;
+@define-color desk_flat_checked_top #4a3522;
+@define-color desk_flat_checked_bottom #3d2b1c;
+@define-color desk_flat_checked_border #6b4e2c;
+
+/* brass, for what is chosen or on: lamplit, so washi reads on it. Drawn
+ * from the selection's colour rather than written out, so that a user's own
+ * stylesheet that recolours the selection (an accent of their own) recolours
+ * every brass thing with it, and the text they chose for it stays on it. */
+@define-color desk_brass_top shade(@theme_selected_bg_color, 1.05);
+@define-color desk_brass_mid shade(@theme_selected_bg_color, 0.94);
+@define-color desk_brass @theme_selected_bg_color;
+@define-color desk_brass_border shade(@theme_selected_bg_color, 0.6);
+@define-color desk_brass_hover_top shade(@theme_selected_bg_color, 1.08);
+@define-color desk_brass_hover_border shade(@theme_selected_bg_color, 0.47);
+@define-color desk_brass_fill_top shade(@theme_selected_bg_color, 1.15);
+@define-color desk_on_brass @theme_selected_fg_color;
+@define-color desk_brass_engrave rgba(30, 18, 6, 0.5);
+@define-color desk_brass_engrave_strong rgba(30, 18, 6, 0.6);
+
+/* vermilion (shu), the seal's red */
+@define-color desk_shu_top #b2452f;
+@define-color desk_shu_bottom #8f3121;
+@define-color desk_shu_border #4f170d;
+@define-color desk_on_shu #fff1e6;
+
+/* what is written in: an inkstone's well, rimmed in brass */
+@define-color desk_entry_border #7a5f40;
+@define-color desk_well_shade rgba(0, 0, 0, 0.4);
+
+/* menus, what pops up, tooltips: raised towards the lamp */
+@define-color desk_popover_bg #2b2019;
+@define-color desk_popover_border #5a442d;
+@define-color desk_tooltip_bg rgba(12, 8, 6, 0.95);
+@define-color desk_tooltip_fg #eadcc0;
+@define-color desk_tooltip_border rgba(168, 120, 58, 0.35);
+
+/* the side pane and the tabs */
+@define-color desk_sidebar_bg #1c1511;
+@define-color desk_sidebar_fg #dccdb0;
+@define-color desk_tabs_bg #2a1b13;
+@define-color desk_tab_fg #b8a584;
+@define-color desk_tab_hover #6b4e2c;
+@define-color desk_overview_bg #2a1b13;
+@define-color desk_overview_fg #eadcc0;
+
+/* scroll bars, switches, ticks, bars and sliders: ivory knobs */
+@define-color desk_scroll #7d6648;
+@define-color desk_scroll_hover #9a8060;
+@define-color desk_switch_bg #2e231b;
+@define-color desk_knob_top #dccbaa;
+@define-color desk_knob_bottom #b9a582;
+@define-color desk_knob_border #24180f;
+@define-color desk_check_top #1a130f;
+@define-color desk_check_bottom #241b15;
+@define-color desk_check_border #806444;
+@define-color desk_trough_bg #17110d;
+@define-color desk_trough_border #3d2f22;
+@define-color desk_slider_top #dccbaa;
+@define-color desk_slider_bottom #b9a582;
+
+/* the bars that bring news */
+@define-color desk_info_bg #33261a;
+@define-color desk_warn_bg #5a3c12;
+@define-color desk_error_bg #8f3121;

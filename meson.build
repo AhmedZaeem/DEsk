@@ -538,6 +538,10 @@ endif
 test('words', import('python').find_installation(),
   args: [files('scripts/check-words.py'), meson.project_source_root()],
 )
+# the GTK theme's text on its surfaces, by day and at night (WCAG contrast)
+test('gtk-contrast', import('python').find_installation(),
+  args: [files('tests/redronin/gtk_contrast.py')],
+)
 # and fingers are taken to have done what they did (tests/touch-test.c)
 test('touch', executable('touch-test', ['tests/touch-test.c', 'src/touch.c'],
   include_directories: include_directories('include'),

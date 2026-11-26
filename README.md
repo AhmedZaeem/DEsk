@@ -380,7 +380,9 @@ archive, a deck of punched cards for a program, a block of wood type for a
 font, a wire wastebasket you see through, a brass globe for the network, a
 drive in its aluminium case -- with the grain of paper, card, wood and
 brushed metal and the shadows they cast; and a GTK theme of paper, ink and
-brass, for GTK 3 and GTK 4 (the GTK 4 one by VKOWinHecker201). They are set
+brass, for GTK 3 and GTK 4 (the GTK 4 one by VKOWinHecker201), with a night
+variant, ink (lacquer, washi and brass), that GTK programs get when you prefer
+dark (the colour scheme or `gtk-application-prefer-dark-theme`). They are set
 in a dconf layer of DEsk's own over the user's, so another desktop on the
 same machine keeps its look.
 
@@ -391,6 +393,8 @@ use; remove the line to undo it, and if DEsk went in with another
 `--prefix`, the path is under that):
 
     @import url("file:///usr/local/share/themes/DEsk/gtk-4.0/paper.css");
+
+(`ink.css` in place of `paper.css` for the night variant.)
 
 When something on the desk gets stuck: Ctrl+Alt+Del twice puts everything
 of the desk's own away and draws it all again (the windows stay as they are);

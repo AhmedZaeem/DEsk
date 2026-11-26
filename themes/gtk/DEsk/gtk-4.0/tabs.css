@@ -1,0 +1,12 @@
+/* what GTK 4's own theme still marks in its blue: the chosen tab of a
+ * notebook, in brass, and the one under the pointer in manila (persimmon
+ * wood at night) */
+
+notebook > header.top > tabs > tab:hover { box-shadow: inset 0 -4px @desk_tab_hover; }
+notebook > header.top > tabs > tab:checked { box-shadow: inset 0 -4px @desk_brass; }
+notebook > header.bottom > tabs > tab:hover { box-shadow: inset 0 4px @desk_tab_hover; }
+notebook > header.bottom > tabs > tab:checked { box-shadow: inset 0 4px @desk_brass; }
+notebook > header.left > tabs > tab:hover { box-shadow: inset -4px 0 @desk_tab_hover; }
+notebook > header.left > tabs > tab:checked { box-shadow: inset -4px 0 @desk_brass; }
+notebook > header.right > tabs > tab:hover { box-shadow: inset 4px 0 @desk_tab_hover; }
+notebook > header.right > tabs > tab:checked { box-shadow: inset 4px 0 @desk_brass; }

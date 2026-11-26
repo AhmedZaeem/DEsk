@@ -1,0 +1,283 @@
+/* DEsk -- GTK 3 programs dressed for the desk: what is drawn.
+ *
+ * On the desk every window is a sheet of paper (DEsk draws the sheet and
+ * its heading); what a program draws inside it should look like it was
+ * printed on that paper, not like a grey panel pinned to it. So this is
+ * Adwaita -- everything it does it still does, and anything not mentioned
+ * here is Adwaita's -- with its colours put into the desk's: a warm paper
+ * for windows and a whiter one for what is written on (lists, text,
+ * fields), ink for the words, brass for what is chosen, and the bars of a
+ * window in the colour of the manila folders the icons use. At night
+ * (gtk-dark.css) the same desk in lacquer, washi and persimmon-stained wood.
+ *
+ * Only named colours here; they are in ../colours (paper.css by day,
+ * ink.css at night), and gtk.css and gtk-dark.css each import Adwaita, one
+ * of those, then this. */
+
+/* ---- the paper ---- */
+
+window, .background, dialog .dialog-vbox, messagedialog .dialog-action-area {
+	background-color: @theme_bg_color;
+	color: @theme_fg_color;
+}
+
+.view, iconview, .view text, iconview text, textview text, treeview.view,
+list, listbox, row, flowbox, .content-view {
+	background-color: @theme_base_color;
+	color: @theme_text_color;
+}
+
+.view:selected, .view:selected:focus, .view text:selected, iconview:selected,
+iconview:selected:focus, iconview text:selected, textview text:selected,
+treeview.view:selected, treeview.view:selected:focus, list row:selected,
+listbox row:selected, flowbox flowboxchild:selected, row:selected,
+.view text selection, iconview text selection, textview text selection,
+entry selection, label selection, spinbutton selection {
+	background-color: @theme_selected_bg_color;
+	color: @theme_selected_fg_color;
+}
+
+.view:selected:backdrop, iconview:selected:backdrop, treeview.view:selected:backdrop,
+list row:selected:backdrop, row:selected:backdrop {
+	background-color: @theme_unfocused_selected_bg_color;
+	color: @theme_unfocused_selected_fg_color;
+}
+
+treeview.view header button, treeview.view header button:hover {
+	background-image: linear-gradient(to bottom, @desk_colhead_top, @desk_colhead_bottom);
+	border-color: @borders;
+	color: @desk_fg_muted;
+}
+
+*:link, link, button.link, button.link label { color: @desk_link; }
+*:visited, link:visited { color: @desk_link_visited; }
+
+separator { background-color: alpha(@borders, 0.7); }
+
+/* ---- the bars of a window: the manila of the folders ---- */
+
+headerbar, .titlebar, menubar, toolbar, .primary-toolbar, .inline-toolbar,
+actionbar, searchbar, searchbar > revealer > box {
+	background-color: @desk_bar_bottom;
+	background-image: linear-gradient(to bottom, @desk_bar_top, @desk_bar_bottom);
+	border-color: @desk_bar_border;
+	color: @theme_fg_color;
+	box-shadow: inset 0 1px @desk_bar_gleam;
+}
+
+headerbar:backdrop, .titlebar:backdrop, menubar:backdrop, toolbar:backdrop {
+	background-image: linear-gradient(to bottom, @desk_bar_backdrop_top, @desk_bar_backdrop_bottom);
+	color: @desk_bar_backdrop_fg;
+}
+
+menubar > menuitem { color: @theme_fg_color; }
+menubar > menuitem:hover {
+	background-color: @theme_selected_bg_color;
+	color: @theme_selected_fg_color;
+	box-shadow: none;
+}
+
+statusbar { background-color: @desk_statusbar_bg; color: @desk_fg_muted; border-top: 1px solid @borders; }
+
+/* ---- buttons: card, pressed in when down, brass when on ---- */
+
+button {
+	background-image: linear-gradient(to bottom, @desk_button_top, @desk_button_bottom);
+	border-color: @desk_button_border;
+	color: @theme_fg_color;
+	text-shadow: 0 1px @desk_emboss;
+	box-shadow: inset 0 1px @desk_button_gleam, 0 1px @desk_button_drop;
+}
+
+button:hover {
+	background-image: linear-gradient(to bottom, @desk_button_hover_top, @desk_button_hover_bottom);
+	border-color: @desk_button_hover_border;
+}
+
+button:active, button:checked {
+	background-image: linear-gradient(to bottom, @desk_button_active_top, @desk_button_active_bottom);
+	border-color: @desk_button_active_border;
+	box-shadow: inset 0 1px 2px @desk_press;
+}
+
+button:checked {
+	background-image: linear-gradient(to bottom, @desk_brass_top, @desk_brass_mid);
+	color: @desk_on_brass;
+	text-shadow: 0 -1px @desk_brass_engrave;
+}
+
+button:disabled {
+	background-image: none;
+	background-color: @desk_button_disabled_bg;
+	border-color: @desk_button_disabled_border;
+	color: @insensitive_fg_color;
+	box-shadow: none;
+	text-shadow: none;
+}
+
+button.flat, toolbar button, headerbar button.flat, .path-bar button,
+placessidebar row button, button.image-button.flat {
+	background-image: none;
+	background-color: transparent;
+	border-color: transparent;
+	box-shadow: none;
+}
+
+button.flat:hover, toolbar button:hover, .path-bar button:hover {
+	background-image: linear-gradient(to bottom, @desk_flat_hover_top, @desk_flat_hover_bottom);
+	border-color: @desk_flat_hover_border;
+	box-shadow: inset 0 1px @desk_button_gleam;
+}
+
+button.flat:checked, toolbar button:checked, .path-bar button:checked {
+	background-image: linear-gradient(to bottom, @desk_flat_checked_top, @desk_flat_checked_bottom);
+	border-color: @desk_flat_checked_border;
+	color: @theme_fg_color;
+	text-shadow: none;
+}
+
+button.suggested-action {
+	background-image: linear-gradient(to bottom, @desk_brass_top, @desk_brass);
+	border-color: @desk_brass_border;
+	color: @desk_on_brass;
+	text-shadow: 0 -1px @desk_brass_engrave_strong;
+}
+
+button.destructive-action {
+	background-image: linear-gradient(to bottom, @desk_shu_top, @desk_shu_bottom);
+	border-color: @desk_shu_border;
+	color: @desk_on_shu;
+}
+
+/* ---- what is written in ---- */
+
+entry, spinbutton:not(.vertical), spinbutton.vertical entry {
+	background-color: @theme_base_color;
+	background-image: none;
+	border-color: @desk_entry_border;
+	color: @theme_text_color;
+	box-shadow: inset 0 1px 1px @desk_well_shade;
+}
+
+entry:focus, spinbutton:focus {
+	border-color: @theme_selected_bg_color;
+	box-shadow: inset 0 0 0 1px alpha(@theme_selected_bg_color, 0.6);
+}
+
+entry:disabled {
+	background-color: @insensitive_base_color;
+	color: @insensitive_fg_color;
+}
+
+/* ---- menus and what pops up ---- */
+
+menu, .menu, .context-menu, popover, popover.background, .csd menu, .csd popover {
+	background-color: @desk_popover_bg;
+	border-color: @desk_popover_border;
+	color: @theme_fg_color;
+}
+
+menu menuitem:hover, .menu menuitem:hover, .context-menu menuitem:hover,
+popover modelbutton:hover, modelbutton.flat:hover {
+	background-color: @theme_selected_bg_color;
+	color: @theme_selected_fg_color;
+}
+
+menu menuitem:disabled, .menu menuitem:disabled { color: @insensitive_fg_color; }
+
+tooltip, tooltip.background {
+	background-color: @desk_tooltip_bg;
+	color: @desk_tooltip_fg;
+	border-color: @desk_tooltip_border;
+}
+tooltip * { color: @desk_tooltip_fg; }
+
+/* ---- the side pane: a folder's inside, a shade darker ---- */
+
+.sidebar, placessidebar, placessidebar list, stacksidebar, .navigation-sidebar,
+.sidebar list, .sidebar row {
+	background-color: @desk_sidebar_bg;
+	color: @desk_sidebar_fg;
+	border-color: @borders;
+}
+
+placessidebar row:selected, .sidebar row:selected, stacksidebar row:selected {
+	background-color: @theme_selected_bg_color;
+	color: @theme_selected_fg_color;
+}
+
+/* ---- tabs: index tabs on a folder, the one in front its paper ---- */
+
+notebook > header {
+	background-color: @desk_tabs_bg;
+	border-color: @desk_bar_border;
+}
+
+notebook > header > tabs > tab { color: @desk_tab_fg; }
+notebook > header > tabs > tab:hover { color: @theme_fg_color; box-shadow: none; }
+notebook > header > tabs > tab:checked {
+	background-color: @theme_bg_color;
+	color: @theme_fg_color;
+	box-shadow: inset 0 3px @theme_selected_bg_color;
+}
+
+notebook > stack:not(:only-child) { background-color: @theme_bg_color; }
+
+/* ---- scroll bars, switches, ticks, bars and sliders ---- */
+
+scrollbar { background-color: transparent; border-color: transparent; }
+scrollbar slider { background-color: @desk_scroll; border-color: transparent; }
+scrollbar slider:hover { background-color: @desk_scroll_hover; }
+scrollbar slider:active { background-color: @theme_selected_bg_color; }
+
+switch { background-color: @desk_switch_bg; border-color: @desk_button_border; }
+switch:checked { background-color: @theme_selected_bg_color; border-color: @desk_brass_border; }
+switch slider {
+	background-image: linear-gradient(to bottom, @desk_knob_top, @desk_knob_bottom);
+	border-color: @desk_knob_border;
+}
+
+checkbutton check, radiobutton radio, treeview.view check, treeview.view radio,
+check, radio {
+	background-image: linear-gradient(to bottom, @desk_check_top, @desk_check_bottom);
+	border-color: @desk_check_border;
+	color: @theme_fg_color;
+}
+
+check:checked, radio:checked, check:indeterminate, radio:indeterminate {
+	background-image: linear-gradient(to bottom, @desk_brass_top, @desk_brass);
+	border-color: @desk_brass_border;
+	color: @desk_on_brass;
+}
+
+progressbar progress, levelbar block.filled, scale highlight, scale fill {
+	background-color: @theme_selected_bg_color;
+	background-image: linear-gradient(to bottom, @desk_brass_fill_top, @desk_brass);
+	border-color: @desk_brass_border;
+}
+
+progressbar trough, levelbar trough, scale trough {
+	background-color: @desk_trough_bg;
+	border-color: @desk_trough_border;
+}
+
+scale slider {
+	background-image: linear-gradient(to bottom, @desk_slider_top, @desk_slider_bottom);
+	border-color: @desk_knob_border;
+}
+
+/* the line under a list's dragged row, a dropped file's target */
+.view:drop(active), treeview.view:drop(active), iconview:drop(active),
+list:drop(active), row:drop(active) {
+	box-shadow: inset 0 0 0 2px @theme_selected_bg_color;
+}
+
+/* a thing being chosen with the rubber band in a file manager */
+.view rubberband, iconview rubberband, treeview.view rubberband, rubberband {
+	background-color: alpha(@theme_selected_bg_color, 0.25);
+	border: 1px solid @theme_selected_bg_color;
+}
+
+infobar.info > revealer > box { background-color: @desk_info_bg; color: @theme_fg_color; }
+infobar.warning > revealer > box { background-color: @desk_warn_bg; color: @theme_fg_color; }
+infobar.error > revealer > box { background-color: @desk_error_bg; color: @desk_on_shu; }

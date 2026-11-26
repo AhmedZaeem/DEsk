@@ -1,0 +1,23 @@
+/* DEsk at night, for GTK 4 and libadwaita: lacquer, washi and brass.
+ *
+ * The desk's colours at night (../colours/ink.css), drawn by the same
+ * desk.css as paper.css. GTK 4's own theme takes it from gtk-dark.css; a
+ * user who prefers dark can import it into their own
+ * ~/.config/gtk-4.0/gtk.css instead of paper.css (README). */
+
+@import url("../colours/ink.css");
+@import url("desk.css");
+
+/* GTK 4's own theme draws its popovers and menus by a more particular rule
+ * (popover.background > contents) than desk.css's, so at night they would
+ * be its neutral grey -- the one cold thing on the desk. Named as
+ * particularly here, they are lacquer raised towards the lamp. (By day
+ * GTK's white is left as it has always been.) */
+popover.background > contents,
+popover.background > arrow,
+popover.menu.background > contents,
+popover.menu > arrow {
+	background-color: @desk_popover_bg;
+	border-color: @desk_popover_border;
+	color: @popover_fg_color;
+}

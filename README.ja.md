@@ -120,14 +120,15 @@ DEsk のセッションでは、ほかのアプリも机に合わせた見た目
   から。
 - **GTK テーマ「DEsk」**（`themes/gtk/DEsk`）：Adwaita の上に、窓は紙の色、リストや
   文字欄は白い紙、文字はインク、選んだものは真鍮、メニューバーとツールバーはマニラの色。
-  Qt のアプリも GTK に合わせて着替えます（qt6-gtk-platformtheme）。
+  Qt のアプリも GTK に合わせて着替えます（qt6-gtk-platformtheme）。ダークを好む設定
+  （配色 prefer-dark か gtk-application-prefer-dark-theme）なら、夜の版「墨」（漆・和紙・真鍮）。
 - **GTK 4 のアプリ**も同じ色に（`gtk-4.0`：GTK 4 の標準のテーマの上に重ねる。GitHub #17
   で VKOWinHecker201 さんが作ってくれたもの）。ただし libadwaita で作られたアプリ
   （Nautilus・電卓など GNOME のほとんど）はテーマを見ないので、そのままです。それらも
   紙の色にしたいときは、`~/.config/gtk-4.0/gtk.css` に次の 1 行を書きます（ほかの
   デスクトップでも効きます。やめるときはその行を消します）：
   `@import url("file:///usr/local/share/themes/DEsk/gtk-4.0/paper.css");`
-  （`--prefix` を変えて入れたなら、その下の `share/themes`）
+  （`--prefix` を変えて入れたなら、その下の `share/themes`。夜の版は `paper.css` の代わりに `ink.css`）
 - **DEsk のセッションの中だけ**：desk-session が dconf に DEsk 用の層
   （`desk-dconf-profile`：DEsk の層をユーザーの設定の上に重ねる）を使わせ、最初の
   ログインでその層にアイコンと GTK テーマを入れます。GNOME など、同じ機械のほかの

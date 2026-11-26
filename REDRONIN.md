@@ -91,6 +91,9 @@ every GPU and setup.
 - **The clock** shows the keyboard layout (EN / ع …) when you have two.
   ![The clock: EN beside the workspace's 壱](docs/redronin/clock.jpg)
 - **The drawer:** a look for Android Studio, a jade netsuke (`art/looks/android_netsuke.py`).
+- **GTK programs at night:** the DEsk GTK theme has a dark variant, *ink* (urushi lacquer,
+  washi text, brass, persimmon-stained bars), taken whenever you prefer dark. *Why:* a dark
+  preference or stylesheet put pale text on the paper theme's cream (`tests/redronin/gtk_contrast.py`).
   ![The drawer, Android Studio as a jade netsuke among the desk's things](docs/redronin/drawer-netsuke.jpg)
 
 ### Small things

@@ -130,12 +130,21 @@ case "$turn" in
 *) turned="" ;;
 esac
 
+# an input's queue, where this ffmpeg still takes one (FFmpeg 9 refuses
+# -thread_queue_size before an input, and would make no film at all)
+qa="" qv=""
+if ffmpeg -hide_banner -loglevel quiet -thread_queue_size 8 -f lavfi -i nullsrc=s=16x16:d=0.04 \
+	-f null - </dev/null >/dev/null 2>&1; then
+	qa="-thread_queue_size 1024" qv="-thread_queue_size 8"
+fi
 set -- -hide_banner -loglevel error -y
 if [ "$mute" = 0 ]; then
-	set -- "$@" -thread_queue_size 1024 -itsoffset "-$start" -f pulse -wallclock 1 -i "$source"
+	# shellcheck disable=SC2086
+	set -- "$@" $qa -itsoffset "-$start" -f pulse -wallclock 1 -i "$source"
 fi
 # (stamped as they come, to the millisecond, from T0)
-set -- "$@" -thread_queue_size 8 -itsoffset "-$start" -f rawvideo -framerate 1000 \
+# shellcheck disable=SC2086
+set -- "$@" $qv -itsoffset "-$start" -f rawvideo -framerate 1000 \
 	-pix_fmt bgr0 -s "$size" -use_wallclock_as_timestamps 1 -i pipe:0 -copyts
 if [ "$mute" = 0 ]; then
 	# shellcheck disable=SC2086

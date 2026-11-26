@@ -22,6 +22,10 @@
 #                           (docs/TILING.md has them all)
 #   desk-ctl query          the stack, the tiling and every window, as JSON
 #   desk-ctl binds          every key bind in force, one a line
+#   desk-ctl tool WHAT      the study's tools (Red Ronin): power, keys, snip,
+#                           switcher, close, osd volume|brightness|layout,
+#                           record [stop], key NAME, type TEXT, state
+#   desk-ctl help           every ACTION `do` takes, and every tool, a line each
 #
 # From a terminal on the desk, or -- when the desk will not answer at all --
 # from another VT (Ctrl+Alt+F3, logged in as the same user).
@@ -48,7 +52,7 @@ if [ -z "$pid" ] || [ "$(cat "/proc/$pid/comm" 2>/dev/null)" != desk ]; then
 fi
 
 case "${1:-}" in
-do | query | binds)
+do | query | binds | tool)
 	# through the desk's control socket (desk --ctl), not a signal
 	exec desk --ctl "$@"
 	;;
@@ -84,6 +88,86 @@ logout)
 		kill -USR2 "$pid"
 		echo "DEsk: ending -- the windows are asked to close first."
 	fi
+	;;
+help)
+	# every action a bind or `do` takes (src/tile.c's names; tests/tools-help.sh
+	# holds this list to them), and the tools
+	cat <<'EOF_HELP'
+desk-ctl do ACTION -- what a key bind does, now
+
+Windows
+  close                     close the window with the keys
+  fullscreen                full screen, or back
+  maximize                  open the window out, or back
+  fold                      fold the window away, or open it
+  float                     float it, or put it back in the tiling
+  pin                       show it on every workspace
+  center                    put it in the middle of the screen
+  focus DIR                 the keys to the window left|right|up|down
+  move DIR                  move the window left|right|up|down
+  cycle [next|prev]         the keys to the next window in the stack
+  switcher                  the windows spread out to choose from (Alt+Tab)
+
+Tiling
+  tiling on|off|toggle      tile this stack's windows, or let them float
+  layout NAME|next          master, dwindle, columns, monocle ...
+  ratio +-F                 the master's share, a step (ratio +0.05)
+  gap [+-]N                 the space between tiled windows, points
+  promote                   make the window the master
+  split                     turn the split a quarter
+  resize DX DY              the window wider/taller by points
+
+Workspaces
+  workspace N|next|prev|previous
+                            go to workspace N (1-10), or the last one used
+  movetoworkspace N         send the window there, and follow it
+  movetoworkspacesilent N   send the window there, stay here
+
+Screens
+  focusscreen DIR           the keys to the screen left|right|up|down
+  movetoscreen DIR          send the window to that screen
+  pointer X Y               put the pointer at X, Y (layout pixels)
+
+Programs
+  exec CMD                  run CMD
+  terminal | browser | files | editor
+                            the program shell.conf names for each
+  launcher                  the quick launcher (fuzzel)
+  drawer                    the drawer of programs
+  shelf                     the bookcase
+  console                   the Control Panel
+  post                      the post box: the letters that came
+  clipboard                 what was copied lately
+
+System
+  power                     the power tray: lock, log out, suspend, restart, power off
+  lock                      lock the screen
+  logout                    end the session (the windows are asked first)
+  suspend                   sleep
+  reboot                    restart (asks first)
+  poweroff                  power off (asks first)
+  snip                      the snip: a region, a window or the screen
+  window                    the shoji window behind the desk, open or shut
+  lightning                 a flash of the storm outside
+  reload                    read shell.conf again
+  none                      nothing (a bind that unbinds)
+
+desk-ctl tool WHAT -- the study's tools, opened or driven
+
+  power                     the power tray
+  keys                      the key scroll: every bind in force (Super+/)
+  snip                      the snip's washi frame
+  switcher                  the windows spread out, held open
+  close                     put away whichever is open
+  osd volume|brightness|layout [+1|-1|mute]
+                            the quiet slip, and the step it answers
+  record [stop]             record the screen the pointer is on; stop
+  key NAME                  a key to the open tool (Escape, Return, Left ...)
+  type TEXT                 letters to the open tool (the key scroll's search)
+  state                     what is open, as JSON
+
+desk-ctl query | binds | reset | logout [--now] | calculator | help
+EOF_HELP
 	;;
 -h | --help | "")
 	usage

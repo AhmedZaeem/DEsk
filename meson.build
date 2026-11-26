@@ -240,7 +240,9 @@ executable('desk-preview',
 )
 
 wm_sources = proto_headers + ['src/wm.c', 'src/touch.c', 'src/things.c', 'src/thing-phone.c', 'src/thing-notebook.c', 'src/thing-calc.c', 'src/thing-keyboard.c', 'src/thing-mat.c', 'src/thing-clipboard.c', 'src/clips.c', 'src/handwriting.c', 'src/power.c', 'src/session.c', 'src/lock.c', 'src/orient.c',
-  'src/camera.c', 'src/occasion.c', 'src/cards.c', 'src/rec.c', 'src/tile.c']
+  'src/camera.c', 'src/occasion.c', 'src/cards.c', 'src/rec.c', 'src/tile.c',
+  # Red Ronin: the study's system tools, drawn (src/tools.c, docs/redronin/TOOLS.md)
+  'src/tools.c']
 wm_deps = [wlroots, wayland_server, xkbcommon, cairo, fontconfig, freetype, pixman, libdrm, math, threads]
 if have_gpu
   # the release fence for explicit sync (wm.c syncobj_release_fence), and
@@ -556,6 +558,15 @@ test('tile', executable('tile-test', ['tests/tile-test.c', 'src/tile.c'],
   dependencies: [xkbcommon, math],
   install: false,
 ))
+# Red Ronin: the study's tools hold their contrast, ask twice before the
+# session ends, and find the binds asked for (tests/tools-test.c)
+test('tools', executable('tools-test', ['tests/tools-test.c', 'src/tools.c', 'src/fonts.c'],
+  include_directories: include_directories('include'),
+  dependencies: [cairo, fontconfig, xkbcommon, math, threads],
+  install: false,
+))
+# and `desk-ctl help` says what every action does (tests/tools-help.sh)
+test('tools-help', find_program('sh'), args: [files('tests/tools-help.sh'), meson.current_source_dir()])
 # and the calculator works out what it should (tests/calc-test.c)
 test('calc', executable('calc-test', ['tests/calc-test.c', 'src/calc.c'],
   include_directories: include_directories('include'),

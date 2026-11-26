@@ -8,6 +8,7 @@
 @import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained-dark.css");
 @import url("../colours/ink.css");
 @import url("desk.css");
+@import url("particular.css");
 
 /* Adwaita marks the chosen notebook tab in its blue, which at night would
  * be the one cold thing on the desk: brass, as GTK 4's tabs are (the same

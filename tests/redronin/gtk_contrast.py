@@ -71,8 +71,8 @@ PAIRS = [
     ("desk_on_brass", "desk_brass_mid", "text", "toggle on, bottom"),
     ("desk_on_brass", "desk_brass", "text", "suggested, bottom"),
     ("desk_on_brass", "desk_brass_hover_top", "text", "suggested, hover"),
-    ("desk_on_shu", "desk_shu_top", "text", "destructive, top"),
-    ("desk_on_shu", "desk_shu_bottom", "text", "destructive, bottom"),
+    ("desk_on_shu", "desk_shu_top over desk_shu_bg", "text", "destructive, top"),
+    ("desk_on_shu", "desk_shu_bottom over desk_shu_bg", "text", "destructive, bottom"),
     # menus, popovers, tooltips
     ("theme_fg_color", "desk_popover_bg", "text", "menu, popover"),
     ("desk_tooltip_fg", "desk_tooltip_bg over theme_bg_color", "text", "tooltip"),
@@ -84,7 +84,8 @@ PAIRS = [
     # news bars
     ("theme_fg_color", "desk_info_bg", "text", "info bar"),
     ("theme_fg_color", "desk_warn_bg", "text", "warning bar"),
-    ("desk_on_shu", "desk_error_bg", "text", "error bar"),
+    ("desk_on_error", "desk_error_bg", "text", "error bar"),
+    ("theme_fg_color", "desk_sheen over desk_button_bottom", "text", "button on a news bar, top"),
     # libadwaita's names (GTK 4 custom properties and libadwaita programs)
     ("window_fg_color", "window_bg_color", "text", "libadwaita window"),
     ("view_fg_color", "view_bg_color", "text", "libadwaita view"),
@@ -136,8 +137,8 @@ PAPER_KNOWN = {
     ("desk_on_brass", "desk_brass_mid"),
     ("desk_on_brass", "desk_brass"),
     ("desk_on_brass", "desk_brass_hover_top"),
-    ("desk_on_shu", "desk_shu_top"),
-    ("desk_on_shu", "desk_error_bg"),
+    ("desk_on_shu", "desk_shu_top over desk_shu_bg"),
+    ("desk_on_error", "desk_error_bg"),
     ("accent_fg_color", "accent_bg_color"),
     ("warning_fg_color", "warning_bg_color"),
     ("desk_entry_border", "theme_base_color"),
@@ -145,6 +146,24 @@ PAPER_KNOWN = {
     ("desk_scroll", "theme_base_color"),
     ("desk_scroll", "theme_bg_color"),
 }
+
+# At night brass and shu are drawn from the names GTK knows, so that a user's
+# stylesheet that recolours the accent or destructive buttons recolours them
+# too and keeps its own label on them (the user's colours, not the desk's,
+# then decide the contrast). These must stay references.
+INK_FOLLOWS = {
+    "desk_brass": "@theme_selected_bg_color",
+    "desk_on_brass": "@theme_selected_fg_color",
+    "desk_shu_bg": "@destructive_bg_color",
+    "desk_on_shu": "@destructive_fg_color",
+    "desk_on_error": "@error_fg_color",
+    "desk_error_bg": "@error_bg_color",
+}
+
+
+class Missing(Exception):
+    """A pair names a colour the palette does not define."""
+
 
 DEFINE = re.compile(r"@define-color\s+([A-Za-z0-9_-]+)\s+([^;]+);")
 
@@ -159,6 +178,8 @@ def colour(value, palette, seen=()):
     value = value.strip()
     if value.startswith("@"):
         name = value[1:]
+        if name not in palette:
+            raise Missing(name)
         if name in seen:
             raise ValueError("colour loop at @" + name)
         return colour(palette[name], palette, seen + (name,))
@@ -226,10 +247,20 @@ def main():
         only = set(palettes["paper"]) ^ set(palettes["ink"])
         print("FAIL the palettes name different colours: " + ", ".join(sorted(only)))
         failed += 1
+    for name, value in INK_FOLLOWS.items():
+        if palettes["ink"].get(name) != value:
+            print("FAIL ink's %s is %r, not %s: a user's own colours would no longer reach it"
+                  % (name, palettes["ink"].get(name), value))
+            failed += 1
     for variant, palette in palettes.items():
         print("== %s (%d colours)" % (variant, len(palette)))
         for fg, bg, kind, where in PAIRS:
-            r = ratio(fg, bg, palette)
+            try:
+                r = ratio(fg, bg, palette)
+            except Missing as e:
+                print("  FAIL  @%s is not defined in %s.css  -- %s" % (e, variant, where))
+                failed += 1
+                continue
             need = MINIMUM[kind]
             if kind == "info":
                 status = "info"

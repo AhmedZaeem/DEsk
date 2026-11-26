@@ -200,13 +200,36 @@ if [ "${DESK_LOOK:-1}" != 0 ] && [ -n "$look_share" ] && [ -z "${DCONF_PROFILE:-
 	# read before the user's (XDG_CONFIG_DIRS), so theirs still wins where it
 	# says otherwise; GTK 4 is given the colour scheme in DEsk's layer, taken
 	# back once settings.ini no longer asks for dark (dark-given marks that
-	# DEsk set it, not the user). (What D-Bus starts does not get
-	# XDG_CONFIG_DIRS; a GTK 3 program among those goes by settings.ini only.)
+	# DEsk set it, not the user). settings.ini is read as GTK 3 reads it:
+	# the user's, else the first of XDG_CONFIG_DIRS's, else /etc's. As the
+	# requirement goes, either place asking for dark means dark, so a
+	# settings.ini that asks for dark outweighs a colour scheme of
+	# prefer-light. Both are looked at once, at login: changing the colour
+	# scheme later moves GTK 4 but not GTK 3 until the next session. What
+	# D-Bus starts does not get XDG_CONFIG_DIRS; a GTK 3 program among those
+	# goes by settings.ini only.
 	if command -v gsettings >/dev/null 2>&1; then
-		ini="${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/settings.ini"
+		ini_says() { # what the file says for prefer-dark, if it says anything
+			sed -n 's/^[[:space:]]*gtk-application-prefer-dark-theme[[:space:]]*=[[:space:]]*\([^[:space:]]*\)[[:space:]]*$/\1/p' \
+				"$1" 2>/dev/null | tail -n 1
+		}
+		dark_dir="${XDG_STATE_HOME:-$HOME/.local/state}/desk/xdg"
+		said=$(ini_says "${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/settings.ini")
+		if [ -z "$said" ]; then
+			old_ifs=$IFS
+			IFS=:
+			for d in ${XDG_CONFIG_DIRS:-/etc/xdg}; do
+				# (DEsk's own, should it be inherited, is not the user's word)
+				[ "$d" = "$dark_dir" ] && continue
+				[ -n "$said" ] || said=$(ini_says "$d/gtk-3.0/settings.ini")
+			done
+			IFS=$old_ifs
+			[ -n "$said" ] || said=$(ini_says /etc/gtk-3.0/settings.ini)
+		fi
 		dark_ini=0
-		grep -qiE '^[[:space:]]*gtk-application-prefer-dark-theme[[:space:]]*=[[:space:]]*(1|true|yes)[[:space:]]*$' \
-			"$ini" 2>/dev/null && dark_ini=1
+		case "$said" in
+		1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss]) dark_ini=1 ;;
+		esac
 		dark_given="${XDG_STATE_HOME:-$HOME/.local/state}/desk/dark-given"
 		scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null)
 		if [ "$dark_ini" = 1 ] && [ "$scheme" != "'prefer-dark'" ]; then
@@ -218,12 +241,14 @@ if [ "${DESK_LOOK:-1}" != 0 ] && [ -n "$look_share" ] && [ -z "${DCONF_PROFILE:-
 			rm -f "$dark_given"
 			scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null)
 		fi
-		dark_dir="${XDG_STATE_HOME:-$HOME/.local/state}/desk/xdg"
 		rm -f "$dark_dir/gtk-3.0/settings.ini"
 		if [ "$scheme" = "'prefer-dark'" ] && [ "$dark_ini" = 0 ] \
 			&& mkdir -p "$dark_dir/gtk-3.0" \
 			&& printf '[Settings]\ngtk-application-prefer-dark-theme=1\n' > "$dark_dir/gtk-3.0/settings.ini"; then
-			export XDG_CONFIG_DIRS="$dark_dir:${XDG_CONFIG_DIRS:-/etc/xdg}"
+			case ":${XDG_CONFIG_DIRS:-}:" in
+			*":$dark_dir:"*) ;;
+			*) export XDG_CONFIG_DIRS="$dark_dir:${XDG_CONFIG_DIRS:-/etc/xdg}" ;;
+			esac
 		fi
 	fi
 fi

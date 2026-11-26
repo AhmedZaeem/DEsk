@@ -673,5 +673,5 @@ infobar.warning > revealer > box {
 
 infobar.error > revealer > box {
 	background-color: @desk_error_bg;
-	color: @desk_on_shu;
+	color: @desk_on_error;
 }

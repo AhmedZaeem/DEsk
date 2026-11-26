@@ -104,6 +104,9 @@
 @define-color desk_button_top #3b2d23;
 @define-color desk_button_bottom #2d2219;
 @define-color desk_button_border #0f0a07;
+/* the same lamp's glow alone, over a button's own colour (a news bar's
+ * buttons, where a user's stylesheet may colour the bar and its buttons) */
+@define-color desk_sheen rgba(255, 220, 190, 0.065);
 @define-color desk_button_gleam rgba(255, 228, 196, 0.07);
 @define-color desk_button_drop rgba(0, 0, 0, 0.35);
 @define-color desk_emboss rgba(0, 0, 0, 0.45);
@@ -138,11 +141,17 @@
 @define-color desk_brass_engrave rgba(30, 18, 6, 0.5);
 @define-color desk_brass_engrave_strong rgba(30, 18, 6, 0.6);
 
-/* vermilion (shu), the seal's red */
-@define-color desk_shu_top #b2452f;
-@define-color desk_shu_bottom #8f3121;
+/* vermilion (shu), the seal's red. Like brass, drawn from the names GTK
+ * knows: the red itself is destructive_bg_color (desk_shu_bg, which each
+ * GTK's particular.css lays under the button) and the lamp's glow on it is
+ * a translucent sheen, so a user's stylesheet that gives destructive
+ * buttons a red and a label of their own keeps both, under the same glow. */
+@define-color desk_shu_bg @destructive_bg_color;
+@define-color desk_shu_top rgba(255, 120, 80, 0.28);
+@define-color desk_shu_bottom rgba(143, 49, 33, 0);
 @define-color desk_shu_border #4f170d;
-@define-color desk_on_shu #fff1e6;
+@define-color desk_on_shu @destructive_fg_color;
+@define-color desk_on_error @error_fg_color;
 
 /* what is written in: an inkstone's well, rimmed in brass */
 @define-color desk_entry_border #7a5f40;
@@ -182,4 +191,4 @@
 /* the bars that bring news */
 @define-color desk_info_bg #33261a;
 @define-color desk_warn_bg #5a3c12;
-@define-color desk_error_bg #8f3121;
+@define-color desk_error_bg @error_bg_color;

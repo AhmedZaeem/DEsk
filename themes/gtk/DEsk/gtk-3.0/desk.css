@@ -280,4 +280,4 @@ list:drop(active), row:drop(active) {
 
 infobar.info > revealer > box { background-color: @desk_info_bg; color: @theme_fg_color; }
 infobar.warning > revealer > box { background-color: @desk_warn_bg; color: @theme_fg_color; }
-infobar.error > revealer > box { background-color: @desk_error_bg; color: @desk_on_shu; }
+infobar.error > revealer > box { background-color: @desk_error_bg; color: @desk_on_error; }

@@ -99,6 +99,7 @@
 /* buttons: card, pressed in when down */
 @define-color desk_button_top #f7efdf;
 @define-color desk_button_bottom #e4d4b2;
+@define-color desk_sheen rgba(255, 250, 240, 0.62);
 @define-color desk_button_border #ad9163;
 @define-color desk_button_gleam rgba(255, 252, 242, 0.8);
 @define-color desk_button_drop rgba(90, 60, 25, 0.12);
@@ -132,10 +133,12 @@
 @define-color desk_brass_engrave_strong rgba(90, 55, 15, 0.5);
 
 /* vermilion (shu), for what cannot be taken back */
+@define-color desk_shu_bg #a33826;
 @define-color desk_shu_top #c8553f;
 @define-color desk_shu_bottom #a33826;
 @define-color desk_shu_border #7d2617;
 @define-color desk_on_shu #fffaf0;
+@define-color desk_on_error #fffaf0;
 
 /* what is written in */
 @define-color desk_entry_border #b8a07a;

@@ -1,0 +1,164 @@
+# Themes
+
+A theme is the whole desk at one hour, or in one season: the paper every sheet is on and the
+inks printed and brushed on it, the vermilion of the seal, the light that comes in through the
+shoji and the dark it comes into, the wood the desk is made of and the mat on it, the door at
+the lock, and the colours of the launcher. Choosing one changes all of it at once.
+
+DEsk comes with six:
+
+| Theme | `theme =` | What it is |
+| --- | --- | --- |
+| Ronin Night 浪人の夜 | `ronin-night` | The desk as Red Ronin made it: black urushi worn through to vermilion, indigo felt, moonlight through the shoji, a storm somewhere out there. |
+| Dojo Morning 道場の朝 | `dojo-morning` | The same room after the night: bare pale hinoki, the low sun laying the lattice across it. |
+| Sakura 桜 | `sakura` | Spring dusk: cherry wood, a pink light through the shoji, a few petals blown in on the desk. |
+| Yuki 雪 | `yuki` | Winter night: cold moonlight, brighter for the snow, snow lying on the lattice and the sill. |
+| Sumi 墨 | `sumi` | Ink on washi and nothing else: greys of sumi, a grey felt, the door drained of colour; one vermilion seal. |
+| DEsk Classic | `desk-classic` | The original DEsk: walnut, lamplight, cream paper, no storm. |
+
+## Choosing one
+
+Any of these; they all come to the same thing, a `theme` line in
+`$XDG_CONFIG_HOME/desk/shell.conf`, which the desk reads again whenever it changes:
+
+- **Shell Settings**, *THEME*: the first row on the sheet.
+- `desk-ctl do theme sakura` (or `desk-ctl do theme "Dojo Morning"`: the name as printed is
+  understood too). `desk-ctl do theme` by itself says which it is in, and which there are.
+- `theme = sakura` in shell.conf, by hand.
+
+`theme = none`, or no `theme` line at all, is the desk as `desk_wood`, `desk_stain`, `desk_mat`
+and `ui_style` say, in Ronin Night's colours: the desk as it was before there were themes. A
+theme names its own wood, mat and style, and while one is chosen those four lines are not read
+for what it names. For a theme in a wood of your own, copy it (below) and change its `[Desk]`.
+
+A name no theme has is Ronin Night, and the log says so; so is a file that cannot be read. A
+file with lines in it that make no sense is read as far as it makes sense, the rest left as
+Ronin Night's, and the log names the first line it could not read.
+
+## What happens when it changes
+
+The light goes over to the new theme's in 1.2 seconds, slowly at both ends, as an hour passing
+would: the night's dark, the tint in it, the lamp's pool, the light through the shoji, and the
+petals or the snow coming or going with it, all on the one curve. The sheets are drawn again in
+the new paper and inks as it begins.
+
+A theme in another wood has the room traced again in it. The desk works in the old wood
+meanwhile, with a letter on it that says so (the first start's letter), and when the new room
+is there the old is let go of over it in the same 1.2 seconds. Each wood's room is kept on disk
+(`~/.cache/desk`, a few MB each), so a theme gone back to takes a second or two; the first time
+in a wood takes a minute or so, more on a machine with no GPU. A theme in the same wood
+(Ronin Night and Yuki) traces nothing.
+
+Nothing about a theme makes a sound.
+
+## A theme of your own
+
+A theme is a folder with one file in it, `<id>/theme.ini`. The folder's name is the id, the
+word `theme =` takes. The first of these that has the folder is the one read:
+
+1. `$DESK_THEME_PATH` (folders separated by `:`, for trying one out),
+2. `$XDG_DATA_HOME/desk/themes` (`~/.local/share/desk/themes`: yours),
+3. `desk/themes` in each of `$XDG_DATA_DIRS`,
+4. DEsk's own, `<datadir>/desk/themes` (`/usr/share/desk/themes`).
+
+So a copy of one of DEsk's in `~/.local/share/desk/themes` under the same name is read instead
+of DEsk's. Everything in the file may be left out; what is, is Ronin Night's. A colour is
+`#rrggbb` or three numbers from 0 to 1 (`0.947 0.933 0.902`).
+
+```ini
+[Theme]
+Name=Dojo Morning
+Name[ja]=道場の朝
+Comment=Morning sun through the shoji on pale hinoki.
+Night=no          # a scene at night (for anything round the desk that asks)
+Gtk=paper         # paper or ink: the GTK theme's light or dark variant (see Hooks)
+
+[Palette]
+paper = 0.965 0.953 0.925   # washi: every sheet
+ink = 0.17 0.14 0.11        # printed: a sheet's heading
+sumi = 0.09 0.08 0.07       # brushed: the rule under a heading, the enso
+accent = 0.76 0.10 0.08     # the seal's shu, and the rule of the sheet with the keys
+lacquer = 0.06 0.05 0.05    # black urushi (for the Control Panel: see Hooks)
+brass = 0.72 0.58 0.36      # plates and fittings (likewise)
+glow = 1.0 0.62 0.20        # an ember: the lit letters at the lock
+
+[Desk]
+wood = hinoki       # walnut, oak, cherry, maple, ebony, negoro or hinoki
+stain = natural     # natural, honey, brown, dark or grey
+mat = none          # none, or a mat as desk_mat names one (shitajiki, green, #rrggbb ...)
+mat_colour = #1c1c1d   # the mat's felt in another colour (Sumi's grey)
+style = redronin    # redronin (the seal, the enso, ledger numerals) or desk
+
+[Light]
+darkness = 0        # against shell.conf's desk_night: 1 as it is, 0 day, up to 2
+shade = 0 0 0       # the tint in the dark
+lamp = 0 0 0        # added in the lamp's pool
+window = 1.0 0.90 0.74      # the light through the shoji
+window_strength = 2.2       # 1 is Ronin Night's moon, up to 4
+day = yes           # that light by day too, not only at night (the sun)
+petals = no         # a few sakura petals on the desk
+snow = no           # snow on the lattice and the sill
+storm = yes         # no: no storm, no shoji and no cord at all
+
+[Lock]
+sun = morning       # real (as it is outside), morning, noon, dusk or night
+weather = clear     # real, clear, clouds, overcast, fog, rain, snow or storm
+saturation = 1.0    # 1 as traced, 0 grey (Sumi's door)
+greeter_light = #F2C46B   # the login's slot: its lit letters,
+greeter_paper = #F5EEDC   # its paper,
+greeter_alert = #8A1A12   # and its colour for a wrong password
+
+[Fuzzel]            # RRGGBBAA, as fuzzel has them; left out: made from the palette
+background = f7f3eaf5
+text = 2b231bff
+# prompt, placeholder, input, match, selection, selection-text,
+# selection-match, counter, border
+```
+
+Text set on paper should read: ink and sumi on the paper at 7:1 or more, the accent at 4.5:1,
+and every fuzzel colour that text is set in at 4.5:1 on what it is set on. `meson test theme`
+checks DEsk's own six for all of it.
+
+## Round the desk
+
+Whenever the theme changes the desk writes, in `$XDG_CONFIG_HOME/desk/theme/` (and nowhere
+else; nobody's own `fuzzel.ini` is touched):
+
+- `fuzzel.ini`: your `desk/fuzzel.ini` (or DEsk's own) included, for its font and shape, and the
+  theme's colours after it. The desk starts fuzzel with it, and sets `DESK_FUZZEL_INI` to it
+  for the programs it starts, so a launcher line can say
+  `launcher = fuzzel --config "${DESK_FUZZEL_INI:-$HOME/.config/desk/fuzzel.ini}"`
+  (Red Ronin's shell.conf does).
+- `theme.env`: `DESK_THEME`, `DESK_THEME_GTK`, `DESK_THEME_DARK`, `DESK_THEME_NIGHT` and the
+  palette as `#rrggbb`, for a shell to source.
+
+The programs the desk starts have `DESK_THEME` and `DESK_THEME_GTK` in their environment.
+
+**The login.** SDDM's theme is root's, so it is made, not changed by the desk:
+`scripts/redronin-greeter.sh DIR WxH THEME` draws the door at the theme's hour and in its
+weather, and writes the slot's colours into DIR's `theme.conf`. Make it in a folder of your own
+and copy that in:
+
+```sh
+scripts/redronin-greeter.sh ~/.cache/desk/greeter 2560x1440 sakura
+sudo cp -r ~/.cache/desk/greeter/. /usr/share/sddm/themes/red-ronin-dojo/
+```
+
+With no THEME it is the theme the desk is in (`$DESK_THEME`), else Ronin Night.
+
+## Hooks
+
+For the parts of the desk that are not drawn here:
+
+- **GTK.** `Gtk=` (`paper` or `ink`) is the variant a theme wants; it is in `theme.env` as
+  `DESK_THEME_GTK` and `DESK_THEME_DARK=1` for ink, and in the environment of programs the desk
+  starts. desk-session maps it to GTK's `gtk-application-prefer-dark-theme` / `GTK_THEME`.
+- **The Control Panel.** `desk_theme_now()->lacquer` (and `brass`) in `include/theme.h` is the
+  console's black urushi and its fittings, for its drawing to read; `desk_theme_gen()` changes
+  when the theme does.
+
+## What a theme does not change
+
+The traced room's own things keep their colours: the red post box, the LED clock, the Control
+Panel's lamps, the lacquer of the drawers. They are traced with the room, and following a theme
+would mean tracing them again for each; Sumi is the one this shows in.

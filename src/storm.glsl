@@ -24,11 +24,17 @@ uniform vec4 u_cord;      // x (heights), pull 0..1, swing (radians), under the 
 uniform vec4 u_drops[12]; // x, y, age (s; < 0 still falling), seed
 uniform int u_ndrops;
 uniform vec4 u_bolt;      // this strike: how near (0 far .. 1 overhead), where across the sky (-1 .. 1), its seed
+// the theme's light (theme.h [Light]; Ronin Night's are what was here before)
+uniform vec3 u_shade;     // the tint in the dark
+uniform vec3 u_lamp;      // added in the lamp's pool
+uniform vec4 u_win;       // the light through the shoji: its colour, and how strong (1 the moon)
+uniform float u_day;      // 0 .. 1: that light by day too, the night or not (the sun)
+uniform vec3 u_props;     // snow on the lattice (Yuki), petals on the desk (Sakura), and all
+                          // of it there (0 .. 1: coming, or going with a theme that has none)
 
 float A;
 const float PI = 3.14159265;
 const float TAU = 6.2831853;
-const vec3 MOON = vec3(0.55, 0.68, 1.0);
 
 float sq(float x) { return x * x; }
 
@@ -73,7 +79,21 @@ float lattice(vec2 uv, float v, out float open_air)
 	float bar = smoothstep(0.5 - 0.06 - blur * 8.0, 0.5 - 0.06 + blur * 8.0, fx)
 		+ smoothstep(0.5 - 0.05 - blur * 5.0, 0.5 - 0.05 + blur * 5.0, fy);
 	float frame = smoothstep(0.035 + blur, 0.035 - blur, min(min(uv.x, 1.0 - uv.x), uv.y));
-	float through = 1.0 - clamp(bar + frame, 0.0, 1.0) * 0.85;
+	// snow on the lattice outside (Yuki): a drift along the top of each cross
+	// bar and a deeper one on the sill, ragged, so each bar's shadow has a
+	// soft lumpy ridge on it -- the light comes in under the snow, not through
+	float snow = 0.0;
+	if (u_props.x > 0.0) {
+		float row = floor(uv.y * 5.0 + 0.5);
+		float above = row / 5.0 - uv.y;               // how far above the bar, in v
+		float h = mix(0.014, 0.050, noise(vec2(px * 19.0, row * 7.3)))
+			* (0.70 + 0.30 * noise(vec2(px * 63.0, row * 3.1)));
+		snow = smoothstep(h + blur * 2.0, h - blur * 2.0, above) * step(0.0, above + 0.012);
+		float hs = mix(0.05, 0.11, noise(vec2(px * 13.0, 9.1)));
+		snow = max(snow, smoothstep(hs + blur * 2.0, hs - blur * 2.0, 1.0 - uv.y));
+		snow *= u_props.x * (1.0 - open_air);
+	}
+	float through = (1.0 - clamp(bar + frame, 0.0, 1.0) * 0.85) * (1.0 - 0.8 * snow);
 	return mix(through, 1.0 - frame * 0.85, open_air);
 }
 
@@ -118,10 +138,10 @@ vec4 night_and_light(vec2 p)
 	// the night: darker away from the lamp's pool, a cool tint in the dark
 	float d = length((p - vec2(A * 0.5, 0.66)) / vec2(1.15, 0.85));
 	float dark = u_night * mix(0.16, 0.6, smoothstep(0.22, 1.1, d));
-	vec3 rgb = vec3(0.004, 0.007, 0.02) * dark;
+	vec3 rgb = u_shade * dark;
 	float a = dark;
 	// and the lamp itself, warm, a little
-	rgb += vec3(0.05, 0.03, 0.012) * u_night * (1.0 - smoothstep(0.0, 0.55, d));
+	rgb += u_lamp * u_night * (1.0 - smoothstep(0.0, 0.55, d));
 
 	vec2 uv, uvb;
 	float inside = window_at(p, 0.0, uv);           // the moon's, where it always is
@@ -149,9 +169,9 @@ vec4 night_and_light(vec2 p)
 		}
 		// the pine's shadow in the moonlight, soft
 		float shade_m = pine(uv, 0.02 + 0.01 * uv.y);
-		float moon = mix(0.05, 0.16, open_air) * u_night * (1.0 - 0.6 * shade_m);
+		float moon = mix(0.05, 0.16, open_air) * max(u_night, u_day) * u_win.a * (1.0 - 0.6 * shade_m);
 		float fall = (1.0 - 0.35 * uv.y) * inside * thru * (1.0 - 0.55 * streak * open_air);
-		rgb += MOON * moon * fall;
+		rgb += u_win.rgb * moon * fall;
 	}
 	// and only a little of it further out, near the window most
 	float far = length((p - vec2(A * 0.58, 0.0)) / vec2(1.1, 0.9));
@@ -191,7 +211,7 @@ vec4 drops(vec2 p, vec4 col)
 			col = vec4(col.rgb * (1.0 - dk), col.a + dk * (1.0 - col.a));
 			// the bead standing on it catches the window
 			float hl = exp(-sq(length(q - vec2(-0.3, -0.35) * r0) / (r0 * 0.28))) * wet;
-			col.rgb += MOON * (0.18 + 0.8 * u_flash) * hl;
+			col.rgb += u_win.rgb * (0.18 + 0.8 * u_flash) * hl;
 			// beads thrown round it
 			for (int k = 0; k < 3; k++) {
 				float fk = float(k);
@@ -199,7 +219,7 @@ vec4 drops(vec2 p, vec4 col)
 				float bd = length(p - bp);
 				float bead = (1.0 - smoothstep(0.0011, 0.0016, bd)) * (1.0 - age / 30.0);
 				col = vec4(col.rgb * (1.0 - 0.3 * bead), col.a + 0.3 * bead * (1.0 - col.a));
-				col.rgb += MOON * 0.25 * bead * smoothstep(0.0016, 0.0, length(p - bp + vec2(0.0004)));
+				col.rgb += u_win.rgb * 0.25 * bead * smoothstep(0.0016, 0.0, length(p - bp + vec2(0.0004)));
 			}
 		}
 		// the crown: a ring going out and droplets thrown up from it
@@ -279,12 +299,60 @@ vec4 cord(vec2 p, vec4 col)
 	return col;
 }
 
+// ---- a few sakura petals, blown in at the window and lying on the desk ----
+// Placed by hand, not scattered: a drift of them under the window where the
+// air came in, one gone further. Each lies flat, a notched oval deeper pink
+// at its base, with the small shadow of its curl; lit as the desk under it.
+vec4 petal(vec2 p, vec4 col, vec2 c, float ang, float L)
+{
+	vec2 d = p - c;
+	float ca = cos(ang), sa = sin(ang);
+	vec2 q = vec2(d.x * ca + d.y * sa, -d.x * sa + d.y * ca);
+	float px = 1.0 / u_size.y;   // a pixel, in heights
+	// the shadow first, a little down and to the right of it, soft
+	vec2 qs = q - vec2(0.0018 * ca + 0.0024 * sa, -0.0018 * sa + 0.0024 * ca);
+	float ws = L * 0.62 * (0.55 + 0.45 * smoothstep(-L, 0.2 * L, qs.x));
+	float es = length(vec2(qs.x / L, qs.y / ws));
+	float sh = (1.0 - smoothstep(0.80, 1.25, es)) * 0.22 * u_props.y;
+	col = vec4(col.rgb * (1.0 - sh), 1.0 - (1.0 - col.a) * (1.0 - sh));
+	// the petal: narrow at the base, round, a notch at the tip
+	float w = L * 0.62 * (0.55 + 0.45 * smoothstep(-L, 0.2 * L, q.x));
+	float e = length(vec2(q.x / L, q.y / w));
+	float notch = length(q - vec2(L * 1.02, 0.0)) - L * 0.26;
+	float cov = (1.0 - smoothstep(1.0 - 1.4 * px / L, 1.0, e)) * smoothstep(-px, px, notch);
+	if (cov <= 0.0) {
+		return col;
+	}
+	vec3 pink = mix(vec3(0.88, 0.47, 0.58), vec3(0.98, 0.79, 0.83), smoothstep(-L, 0.55 * L, q.x));
+	pink *= 0.92 + 0.08 * noise(q * 900.0);       // its veins, barely
+	// lit as the desk is there: what the dark leaves of it, and the light on it
+	vec3 lit = pink * (1.0 - col.a) + col.rgb * 0.6;
+	float pa = cov * u_props.y;
+	return vec4(lit * pa + col.rgb * (1.0 - pa), 1.0 - (1.0 - col.a) * (1.0 - pa));
+}
+
+vec4 petals(vec2 p, vec4 col)
+{
+	if (u_props.y <= 0.0 || p.y > 0.95) {
+		return col;
+	}
+	col = petal(p, col, vec2(A * 0.705, 0.118), 0.6, 0.0130);
+	col = petal(p, col, vec2(A * 0.728, 0.142), 2.4, 0.0118);
+	col = petal(p, col, vec2(A * 0.668, 0.176), -0.9, 0.0125);
+	col = petal(p, col, vec2(A * 0.772, 0.205), 1.3, 0.0112);
+	col = petal(p, col, vec2(A * 0.640, 0.262), 3.6, 0.0122);
+	col = petal(p, col, vec2(A * 0.835, 0.150), -2.2, 0.0110);
+	col = petal(p, col, vec2(A * 0.270, 0.835), 0.2, 0.0124);
+	return col;
+}
+
 void main()
 {
 	A = u_size.x / u_size.y;
 	vec2 p = gl_FragCoord.xy / u_size.y;
 	vec4 col = night_and_light(p);
+	col = petals(p, col);
 	col = drops(p, col);
 	col = cord(p, col);
-	gl_FragColor = col;
+	gl_FragColor = col * u_props.z;
 }

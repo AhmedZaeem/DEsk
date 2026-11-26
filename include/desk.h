@@ -1157,6 +1157,8 @@ bool desk_scene_first_run(void);
  * extent in screen pixels, and it, drawn in screen coordinates. */
 bool desk_first_letter_box(int screen_w, int screen_h, double box[4]);
 void desk_draw_first_letter(cairo_t *cr, int screen_w, int screen_h);
+/* That letter when a theme (named) brings a wood to be traced in */
+void desk_draw_theme_letter(cairo_t *cr, int screen_w, int screen_h, const char *theme);
 
 /* The room at login, its lamp coming up: the dark over everything at light
  * 0..1 -- black at 0, the pool under the lamp opening first and the light
@@ -1503,6 +1505,7 @@ enum desk_wood {
 	DESK_WOOD_MAPLE,
 	DESK_WOOD_EBONY,      /* black, the grain showing through */
 	DESK_WOOD_NEGORO,     /* black lacquer worn through to vermilion (Red Ronin) */
+	DESK_WOOD_HINOKI,     /* Japanese cypress, pale and close-grained (the Dojo Morning theme) */
 	DESK_WOOD_COUNT,
 };
 enum desk_stain {

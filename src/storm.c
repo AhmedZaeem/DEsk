@@ -32,6 +32,17 @@
 #define DROPS 12
 #define CORD_X 0.30     /* the cord, across the screen as a share of its width */
 
+/* the light it is drawn in (desk_storm_light): night, shade, lamp, window */
+enum { LV_NIGHT, LV_SHADE, LV_LAMP = 4, LV_WIN = 7, LV_WINK = 10, LV_DAY, LV_SNOW, LV_PETALS,
+	LV_PRESENT, LV_N };
+
+/* Ronin Night's, as storm.glsl had them before there were themes */
+static const struct desk_storm_light LIGHT_RONIN = {
+	.shade = { 0.004f, 0.007f, 0.02f }, .lamp = { 0.05f, 0.03f, 0.012f },
+	.window = { 0.55f, 0.68f, 1.0f }, .window_k = 1.0f,
+};
+
+
 struct drop {
 	double at;          /* when it lands */
 	float x, y, seed;
@@ -75,6 +86,13 @@ struct desk_storm {
 	double drawn_at;        /* when it was last drawn */
 	bool dirty;
 	unsigned rng;
+	/* the light (desk_storm_light): what it is going to, what it was
+	 * going from and since when, and what is shown now (LV_*) */
+	struct desk_storm_light light;
+	float lv[16], lv_from[16], lv_to[16];
+	double lv_t0;
+	bool lv_set, lv_moving;
+	bool absent;            /* desk_storm_present(false): going, all of it */
 };
 
 static double real_now(void)
@@ -95,6 +113,7 @@ static double frand(struct desk_storm *s)
 struct prog {
 	GLint id;
 	GLint pos, size, time, open, flash, night, cord, drops, ndrops, bolt;
+	GLint shade, lamp, win, day, props;
 };
 static struct prog g_prog;
 
@@ -152,6 +171,11 @@ static struct prog *prog_get(void)
 	p->drops = glGetUniformLocation(id, "u_drops");
 	p->ndrops = glGetUniformLocation(id, "u_ndrops");
 	p->bolt = glGetUniformLocation(id, "u_bolt");
+	p->shade = glGetUniformLocation(id, "u_shade");
+	p->lamp = glGetUniformLocation(id, "u_lamp");
+	p->win = glGetUniformLocation(id, "u_win");
+	p->day = glGetUniformLocation(id, "u_day");
+	p->props = glGetUniformLocation(id, "u_props");
 	return p;
 }
 
@@ -303,7 +327,12 @@ static bool draw(struct desk_storm *s, double now)
 		glUniform1f(p->time, (GLfloat)fmod(now, 3600.0));
 		glUniform1f(p->open, (GLfloat)s->open_t);
 		glUniform1f(p->flash, (GLfloat)flash_now(s, now));
-		glUniform1f(p->night, (GLfloat)s->conf.night);
+		glUniform1f(p->night, s->lv[LV_NIGHT]);
+		glUniform3f(p->shade, s->lv[LV_SHADE], s->lv[LV_SHADE + 1], s->lv[LV_SHADE + 2]);
+		glUniform3f(p->lamp, s->lv[LV_LAMP], s->lv[LV_LAMP + 1], s->lv[LV_LAMP + 2]);
+		glUniform4f(p->win, s->lv[LV_WIN], s->lv[LV_WIN + 1], s->lv[LV_WIN + 2], s->lv[LV_WINK]);
+		glUniform1f(p->day, s->lv[LV_DAY]);
+		glUniform3f(p->props, s->lv[LV_SNOW], s->lv[LV_PETALS], s->lv[LV_PRESENT]);
 		glUniform4f(p->cord, (GLfloat)(CORD_X * s->w / s->h), (GLfloat)s->pull,
 			(GLfloat)s->swing, s->hover ? 1.0f : 0.0f);
 		if (s->ndrops > 0) {
@@ -381,6 +410,7 @@ struct desk_storm *desk_storm_create(struct wlr_renderer *renderer,
 	s->wake_data = data;
 	s->rng = 0x9E3779B9u ^ (unsigned)(uintptr_t)s;
 	s->conf = (struct desk_storm_conf){ .lightning = true, .night = 0.6, .rain_gain = 0.6 };
+	s->light = LIGHT_RONIN;
 	/* ARGB with the output's own buffers' modifiers (the GPU renders to
 	 * those), else the allocator's own choice */
 	uint64_t mods[64], invalid = DRM_FORMAT_MOD_INVALID;
@@ -456,6 +486,79 @@ bool desk_storm_stale(const struct desk_storm *s)
 	struct wlr_output *o = s->so->output;
 	return o->width != s->w || o->height != s->h || o->scale != s->oscale
 		|| (int)o->transform != s->otransform || s->so->x != s->ox || s->so->y != s->oy;
+}
+
+/* ---- the theme's light, and the night's darkness, going over ---- */
+static void light_goal(const struct desk_storm *s, float g[LV_N])
+{
+	const struct desk_storm_light *l = &s->light;
+	g[LV_NIGHT] = (float)s->conf.night;
+	for (int i = 0; i < 3; i++) {
+		g[LV_SHADE + i] = l->shade[i];
+		g[LV_LAMP + i] = l->lamp[i];
+		g[LV_WIN + i] = l->window[i];
+	}
+	g[LV_WINK] = l->window_k;
+	g[LV_DAY] = l->day;
+	g[LV_SNOW] = l->snow;
+	g[LV_PETALS] = l->petals;
+	g[LV_PRESENT] = s->absent ? 0.0f : 1.0f;
+}
+
+/* Where the light has got to now; true while it is still going. One curve
+ * for all of it (the colour, the strength, the night, the props fading in
+ * or out), so nothing in it runs ahead of the rest. */
+static bool light_step(struct desk_storm *s, double now)
+{
+	float g[LV_N];
+	light_goal(s, g);
+	if (!s->lv_set) {
+		/* as it is from the first, but come in, not there all at once */
+		memcpy(s->lv, g, sizeof g);
+		memcpy(s->lv_from, g, sizeof g);
+		memcpy(s->lv_to, g, sizeof g);
+		s->lv[LV_PRESENT] = s->lv_from[LV_PRESENT] = 0.0f;
+		s->lv_set = true;
+		s->lv_moving = true;
+		s->lv_t0 = now;
+	}
+	if (memcmp(g, s->lv_to, sizeof g) != 0) {
+		memcpy(s->lv_from, s->lv, sizeof g);   /* from where it is, if it was going elsewhere */
+		memcpy(s->lv_to, g, sizeof g);
+		s->lv_t0 = now;
+		s->lv_moving = true;
+	}
+	if (!s->lv_moving) {
+		return false;
+	}
+	double t = (now - s->lv_t0) / DESK_STORM_LIGHT_S;
+	t = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
+	float k = (float)(0.5 - 0.5 * cos(3.14159265358979 * t));
+	for (int i = 0; i < LV_N; i++) {
+		s->lv[i] = s->lv_from[i] + (s->lv_to[i] - s->lv_from[i]) * k;
+	}
+	s->dirty = true;
+	s->lv_moving = t < 1.0;
+	return s->lv_moving;
+}
+
+void desk_storm_light(struct desk_storm *s, const struct desk_storm_light *l)
+{
+	if (s && l) {
+		s->light = *l;
+	}
+}
+
+void desk_storm_present(struct desk_storm *s, bool on)
+{
+	if (s) {
+		s->absent = !on;
+	}
+}
+
+bool desk_storm_light_moving(const struct desk_storm *s)
+{
+	return s && s->lv_moving;
 }
 
 void desk_storm_configure(struct desk_storm *s, const struct desk_storm_conf *conf)
@@ -611,6 +714,8 @@ bool desk_storm_tick(struct desk_storm *s, double now, bool paused)
 	/* drawn: every frame while something moves or flashes, thirty times a
 	 * second for the rain through the window, once a second while a spot dries */
 	bool raining = s->open_t > 0.0 && !paused;
+	bool lighting = light_step(s, now);   /* (the theme's light going over: every frame) */
+	moving = moving || lighting;
 	double period = moving || flashing || splashing ? 0.0 : raining ? 1.0 / 30.0 : drying ? 1.0 : -1.0;
 	if (s->dirty || (period >= 0.0 && now - s->drawn_at >= period - 0.002)) {
 		draw(s, now);

@@ -13,9 +13,10 @@ Rectangle {
     width: 1920; height: 1080
     color: "#050404"
 
-    readonly property color amber: "#FFB04A"
-    readonly property color lacquerRed: "#7A0C10"
-    readonly property color paper: "#EFE6D2"
+    // the theme's (theme.conf, written by scripts/redronin-greeter.sh), else Ronin Night's
+    readonly property color amber: config.light ? config.light : "#FFB04A"
+    readonly property color lacquerRed: config.alert ? config.alert : "#7A0C10"
+    readonly property color paper: config.paper ? config.paper : "#EFE6D2"
     readonly property string serif: "Noto Serif CJK JP"
 
     property int sessionIndex: sessionModel.lastIndex

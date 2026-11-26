@@ -2060,6 +2060,24 @@ static const char *const WORDS[][DESK_LANG_COUNT] = {
 		"Läuft jetzt auf dem Prozessor: Grafiktreiber prüfen oder, in einer virtuellen "
 		"Maschine, deren Einstellungen. Bis dahin zeichnet der Schreibtisch im "
 		"2D-Notbetrieb." },
+	/* the letter when a theme brings a wood (draw.c desk_draw_theme_letter) */
+	{ "%s brings a wood of its own, and the desk is being made in it. That takes a minute or "
+		"so, the first time; the desk works meanwhile, and the new wood comes in when it is "
+		"ready.",
+		"%sには、この机の木地も含まれています。いまその木で机を作り直しています。初回は一分ほどかかります。"
+		"そのあいだも机は使えます。できしだい新しい木に替わります。",
+		"%s 自带一种木料，书桌正在用它重新制作。第一次大约需要一分钟；其间书桌照常可用，做好后就换上新木料。",
+		"%s에는 고유한 목재가 있어, 책상을 그 나무로 다시 만들고 있습니다. 처음에는 1분 정도 걸립니다. "
+		"그동안에도 책상은 쓸 수 있고, 준비되면 새 목재로 바뀝니다.",
+		"%s trae su propia madera, y el escritorio se está haciendo en ella. La primera vez tarda "
+		"un minuto o así; mientras tanto el escritorio funciona, y la madera nueva llega cuando "
+		"está lista.",
+		"%s apporte son propre bois, et le bureau est en train d'être fait dans ce bois. La "
+		"première fois, cela prend une minute environ ; le bureau fonctionne pendant ce temps, "
+		"et le nouveau bois arrive quand il est prêt.",
+		"%s bringt ein eigenes Holz mit, und der Schreibtisch wird gerade daraus gemacht. Beim "
+		"ersten Mal dauert das etwa eine Minute; der Schreibtisch funktioniert so lange, und "
+		"das neue Holz kommt, sobald es fertig ist." },
 	/* the letter on a first start (draw.c desk_draw_first_letter) */
 	{ "Setting out the desk",
 		"机を用意しています",

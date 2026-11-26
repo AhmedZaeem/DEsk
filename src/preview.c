@@ -7,6 +7,7 @@
 #include "panel.h"
 #include "post.h"
 #include "sound.h"
+#include "theme.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -1158,9 +1159,28 @@ static void preview_wood(void)
 	desk_set_wood(wood, stain);
 }
 
+/* DESK_THEME=<id>: drawn in that theme (theme.h) -- the desk sets it for
+ * the programs it starts, so the login made from here (redronin-greeter.sh)
+ * is in the theme the desk is in */
+static void preview_theme(void)
+{
+	const char *name = getenv("DESK_THEME");
+	if (!name || !*name) {
+		return;
+	}
+	struct desk_theme t;
+	char why[256] = "";
+	if (!desk_theme_load(name, &t, why, sizeof why)) {
+		fprintf(stderr, "desk-preview: theme %s: %s; Ronin Night\n", name, why);
+	}
+	desk_theme_set(&t);
+	desk_theme_set_explicit(true);
+}
+
 int main(int argc, char **argv)
 {
 	desk_compat();
+	preview_theme();
 	preview_wood();
 	preview_mat();
 	/* DESK_LOCK_DECOR=halloween: the bookcase dressed too (--shelf, and

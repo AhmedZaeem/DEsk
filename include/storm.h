@@ -43,6 +43,29 @@ bool desk_storm_stale(const struct desk_storm *s);
 
 void desk_storm_configure(struct desk_storm *s, const struct desk_storm_conf *conf);
 
+/* The light a theme gives the night (theme.h [Light]): the tint in the
+ * dark, the lamp's pool, what comes in through the shoji, and the props.
+ * Until one is given it is Ronin Night's. A change -- of this, or of the
+ * night's darkness -- is not shown at once: the light goes over to it in
+ * DESK_STORM_LIGHT_S, slowly at both ends, as an hour passing would. */
+#define DESK_STORM_LIGHT_S 1.2
+struct desk_storm_light {
+	float shade[3];     /* the tint in the dark */
+	float lamp[3];      /* added in the lamp's pool */
+	float window[3];    /* the light through the shoji */
+	float window_k;     /* how strong: 1 is Ronin Night's moon */
+	float day;          /* 0 .. 1: that light without the night (the sun's) */
+	float snow;         /* 0 .. 1: snow on the lattice and the sill */
+	float petals;       /* 0 .. 1: sakura petals on the desk */
+};
+void desk_storm_light(struct desk_storm *s, const struct desk_storm_light *l);
+/* Going (false), all of it on the same curve, the cord too, so it can be let
+ * go of when it is gone (a theme with no storm); or there (true, as made).
+ * A storm made comes in on that curve too. */
+void desk_storm_present(struct desk_storm *s, bool on);
+/* True while the light is going over: for a test, or for a picture of it. */
+bool desk_storm_light_moving(const struct desk_storm *s);
+
 /* A frame: drawn again if anything moved. paused (locked, the screen dark)
  * holds the lightning back and lets the rain fade. True while it wants the
  * next frame too. now on the motion clock. */

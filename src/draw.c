@@ -890,6 +890,7 @@ enum {
 	MID_BOOK_GILT,
 	MID_BINDER_FAV,
 	MID_CC_LENS_WHITE,
+	MID_CC_IRON,        /* rr/console: the tansu's kanagu */
 };
 
 static hit3 map_term(vec3 p)
@@ -1954,6 +1955,21 @@ static hit3 cc_button(vec3 q, double ring, double cap, double dome, double base,
 	return hmin3(h, (hit3){ d, mat });
 }
 
+/* rr/console: the tansu's kanagu -- forged iron corner wraps, bent round the front corners of
+ * each negoro cheek where a cabinet is knocked when it is carried: the top and foot of the low
+ * front, and the top of the tall back. q is in the cheek's own frame (its middle across). */
+static double cc_kanagu(vec3 q)
+{
+	const double hw = RM_CC_CHEEK * 0.5 + 0.015, leg = 0.30, t = 0.022, r = 0.012;
+	double d = sd_round_box(vsub(q, v3(0, RM_CC_PY1 - leg, RM_CC_PZ0 + 0.012)), v3(hw, leg, t), r);
+	d = fmin(d, sd_round_box(vsub(q, v3(0, RM_CC_PY1 + 0.012, RM_CC_PZ0 - leg)), v3(hw, t, leg), r));
+	d = fmin(d, sd_round_box(vsub(q, v3(0, RM_CC_PLINTH + leg, RM_CC_PZ0 + 0.012)), v3(hw, leg, t),
+		r));
+	d = fmin(d, sd_round_box(vsub(q, v3(0, RM_CC_TY1 - leg, RM_CC_PZ1 + 0.012)), v3(hw, leg, t), r));
+	d = fmin(d, sd_round_box(vsub(q, v3(0, RM_CC_TY1 + 0.012, RM_CC_PZ1 - leg)), v3(hw, t, leg), r));
+	return d;
+}
+
 static hit3 map_console(vec3 p)
 {
 	hit3 h = { 1e9, 0 };
@@ -2019,6 +2035,7 @@ static hit3 map_console(vec3 p)
 			v3(RM_CC_CHEEK * 0.5, (RM_CC_PY1 - RM_CC_PLINTH) * 0.5,
 				(RM_CC_PZ1 - RM_CC_PZ0) * 0.5 * -1.0 + 0.0), 0.10);
 		h = hmin3(h, (hit3){ fmin(prof, front), MID_CC_CHEEK });
+		h = hmin3(h, (hit3){ cc_kanagu(q), MID_CC_IRON });   /* rr/console */
 	}
 
 	/* ---- the instruments on the tower ---- */
@@ -3840,27 +3857,45 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 		m->dust = 1.0;
 		break;
 	}
+	/* ---- rr/console: the Control Panel as a lacquered tansu ---- */
 	case MID_CC_STEEL:
 	case MID_CC_PANEL: {
-		/* Crinkle-finish painted steel, the black that lab gear and
-		 * aircraft panels were always finished in: a hard shell over a
-		 * surface that is not quite flat. */
-		double t = room_fbm(w.x * 30.0, (w.y + w.z) * 30.0);
-		double crin = pow(room_noise(w.x * 90.0, (w.y - w.z) * 90.0), 1.6);
-		m->albedo = vmix(v3(0.026, 0.027, 0.030), v3(0.062, 0.063, 0.069), t);
-		m->albedo = vmul(m->albedo, 0.88 + crin * 0.26);
-		/* Crinkle is a texture you put on a panel so it will NOT shine:
-		 * a gloss coat over it turned the whole face into a grey mirror of
-		 * the room, which is how black paint came out looking like bare
-		 * aluminium. */
-		m->rough = (id == MID_CC_PANEL) ? 0.78 : 0.68;
-		m->coat = 0.12;
-		m->coat_rough = 0.40;
-		m->bump_freq = 170.0;
-		m->bump_amp = 0.090;
-		m->dust = 0.65;
+		/* Roiro: black urushi, rubbed down and polished between coats.
+		 * Urushi's black is iron-black worked into the sap, and it never
+		 * comes out neutral -- there is brown in it, warmer where it is
+		 * thick. Polished, not mirrored: hairline marks from the charcoal
+		 * and the palm, and the long slow waves a brush leaves however
+		 * well it is levelled. */
+		double t = room_fbm(w.x * 6.0, (w.y + w.z) * 6.0);
+		double lev = room_noise(w.x * 1.6, (w.y + w.z) * 48.0);
+		m->albedo = vmix(v3(0.011, 0.007, 0.006), v3(0.024, 0.015, 0.011), t);
+		m->albedo = vmul(m->albedo, 0.94 + lev * 0.10);
+		double sc = scratch_at(w.x, w.y * 0.8 + w.z * 0.8, 0.30, 5.0, 0.004, 13.0);
+		m->albedo = vmix(m->albedo, v3(0.074, 0.052, 0.040), sc * 0.22);
+		m->rough = (id == MID_CC_PANEL) ? 0.34 : 0.40;
+		m->coat = (id == MID_CC_PANEL) ? 0.62 : 0.52;
+		m->coat_rough = 0.075 + t * 0.03 + sc * 0.05;
+		m->bump_freq = 22.0;
+		m->bump_amp = 0.012;
+		m->dust = 0.55;
 		break;
 	}
+	case MID_CC_IRON: {
+		/* Kurogane: the kanagu, forged and blackened over a fire, gone to a
+		 * bloom of rust where the blackening wore off. */
+		double t = room_fbm(w.x * 18.0, (w.y + w.z) * 18.0);
+		double rust = clampf(room_fbm2(w.x * 3.1 + 21.0, (w.y + w.z) * 3.1) * 1.6 - 0.55,
+			0.0, 1.0);
+		m->albedo = vmix(v3(0.120, 0.114, 0.106), v3(0.205, 0.196, 0.182), t);
+		m->albedo = vmix(m->albedo, v3(0.160, 0.072, 0.034), rust * 0.45);
+		m->rough = clampf(0.30 + t * 0.12 + rust * 0.30, 0.05, 1.0);
+		m->metal = 0.85 * (1.0 - rust * 0.6);
+		m->bump_freq = 60.0;
+		m->bump_amp = 0.050;
+		m->dust = 0.8;
+		break;
+	}
+	/* ---- end rr/console ---- */
 	case MID_CC_BRASS: {
 		/* Instrument brass: turned, lacquered once, handled since. The set
 		 * stands at the back of the desk where a sleeve never goes, so its
@@ -3906,12 +3941,25 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 		m->coat_rough = 0.022;
 		m->dust = 0.30;
 		break;
-	case MID_CC_CHEEK:
-		/* you take hold of the set by its cheeks to move it */
-		walnut_at(w, w.z, w.y, m, 0.0, 0.75);
-		m->albedo = vmul(m->albedo, 0.92);
-		m->coat *= 0.84;
+	case MID_CC_CHEEK: {
+		/* rr/console. Negoro: vermilion urushi over a black ground, rubbed
+		 * through where hands have taken hold of the cabinet for a century,
+		 * the black coming up in soft-edged islands -- which is the whole
+		 * of what negoro is prized for. */
+		double t = room_fbm(w.x * 5.0, (w.y + w.z) * 5.0);
+		double rub = room_fbm2(w.x * 2.4 + 3.0, (w.y - w.z) * 2.4);
+		double fine = room_noise(w.x * 23.0, (w.y + w.z) * 23.0);
+		double thru = smoothstepf(0.70, 0.86, rub + fine * 0.06);
+		vec3 shu = vmix(v3(0.236, 0.034, 0.018), v3(0.318, 0.052, 0.027), t);
+		m->albedo = vmix(shu, v3(0.024, 0.015, 0.012), thru);
+		m->rough = 0.40 + thru * 0.14;
+		m->coat = 0.46 * (1.0 - thru * 0.4);
+		m->coat_rough = 0.16 + t * 0.05;
+		m->bump_freq = 26.0;
+		m->bump_amp = 0.016;
+		m->dust = 0.7;
 		break;
+	}
 	case MID_POST_RED: {
 		/* Cast iron under coach enamel, repainted more than once and not
 		 * always well. Enamel does not wear thin the way a lacquer does:
@@ -5130,7 +5178,7 @@ static void gb_varr(struct glsl_buf *b, const char *name, const vec3 *v, int n)
 	X(MID_CC_GLASS) X(MID_CC_CHEEK) X(MID_CC_LENS_AMBER) \
 	X(MID_CC_LENS_GREEN) X(MID_CC_LENS_BLUE) X(MID_CC_LENS_RED) \
 	X(MID_POST_RED) X(MID_POST_DARK) X(MID_BOOK_LEATHER) X(MID_BOOK_GILT) \
-	X(MID_BINDER_FAV) X(MID_CC_LENS_WHITE) \
+	X(MID_BINDER_FAV) X(MID_CC_LENS_WHITE) X(MID_CC_IRON) \
 	X(CC_WIFI) X(CC_BT) X(CC_VOL) X(CC_BRIGHT) X(CC_CRT) X(CC_BATT) \
 	X(CC_NET) X(CC_PW_OFF) X(CC_PW_BOOT) X(CC_PW_OUT) X(CC_PW_KEY) X(CC_SCREEN) X(CC_LOCK) \
 	X(CC_SLEEP) X(CC_PW_SUSPEND) X(CC_AIR) X(CC_SAVE) X(CC_NIGHT) X(CC_DISPLAY) X(CC_LID) \
@@ -27585,15 +27633,17 @@ static void cc_view_rod_shadow(cairo_t *cr, const struct cc_view *v, vec3 a, vec
 /* A switch's lever, standing out of its boss, thrown towards ON (across to
  * the left) or OFF. The wireless one is a bakelite bat, the Bluetooth one a
  * chromed toggle with a ball on its end. */
-static void cc_lever3(cairo_t *cr, const struct cc_view *v, int i, bool on, bool toggle)
+/* rr/console: `throw` is how far over it is, 0 off .. 1 on (a hair past 1 in the settle at
+ * the end of its throw, wm.c cc_lever_ease): the lever turns about its pivot, it does not slide. */
+static void cc_lever3(cairo_t *cr, const struct cc_view *v, int i, double throw, bool toggle)
 {
 	static const double STEEL[3] = { 0.78, 0.78, 0.80 };
 	static const double BAKELITE[3] = { 0.13, 0.11, 0.10 };
 	double u0 = CC[i].u, s0 = CC[i].s, n0 = RM_CC_SKIN + 0.16;
-	double th = 0.72, dir = on ? -1.0 : 1.0;
+	double phi = 0.72 * (1.0 - 2.0 * throw);
 	double L = toggle ? 0.44 : 0.50;
 	vec3 a = cc_view_at(v, u0, n0, s0);
-	vec3 b = cc_view_at(v, u0 + dir * L * sin(th), n0 + L * cos(th), s0);
+	vec3 b = cc_view_at(v, u0 + L * sin(phi), n0 + L * cos(phi), s0);
 	double at = RM_CC_SKIN + 0.06;
 	cc_view_rod_shadow(cr, v, a, b, toggle ? 0.05 : 0.08, at, 0.55);
 	if (toggle) {
@@ -27861,6 +27911,7 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 	double scale, double aspect, int i, const struct desk_console_state *st,
 	int hover, const struct desk_meters *mp, double warm)
 {
+	(void)hover;
 	struct desk_meters m = *mp;
 	double lit = cc_lit(warm, i);
 	vec3 q[4];
@@ -28013,20 +28064,8 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 			(st && st->bt_on) ? lit : 0.0, 0.32, 0.56, 1.0, TR("BLUETOOTH"));
 		break;
 	}
-	if (hover == i) {
-		/* The one under the hand catches the light. A flat wash over
-		 * the face put a grey rectangle on the panel, which is a thing
-		 * no panel has; light falls in a pool. */
-		cairo_pattern_t *g = cairo_pattern_create_radial(
-			fw * 0.5, fh * 0.5, 0.0,
-			fw * 0.5, fh * 0.5, fmax(fw, fh) * 0.62);
-		cairo_pattern_add_color_stop_rgba(g, 0.00, 1.0, 0.95, 0.80, 0.17);
-		cairo_pattern_add_color_stop_rgba(g, 0.55, 1.0, 0.94, 0.78, 0.07);
-		cairo_pattern_add_color_stop_rgba(g, 1.00, 1.0, 0.94, 0.78, 0.0);
-		cairo_set_source(fc, g);
-		cairo_paint(fc);
-		cairo_pattern_destroy(g);
-	}
+	/* rr/console: no pool of light under the hand any more (the owner hated it): a control
+	 * answers to being pressed, with its own travel, and to nothing else */
 	cairo_destroy(fc);
 	cairo_surface_flush(face);
 
@@ -28074,8 +28113,7 @@ stands:
 			/* with nothing to turn it stays at the top of its slot */
 			cc_fader3(cr, &v, i, st && st->screen_ok ? st->screen : 1.0, lit);
 		} else {
-			cc_lever3(cr, &v, i, i == CC_WIFI ? (st && st->wifi_on) : (st && st->bt_on),
-				i == CC_BT);
+			cc_lever3(cr, &v, i, st ? st->lever[i == CC_WIFI ? 0 : 1] : 0.0, i == CC_BT);
 		}
 	}
 }
@@ -28834,7 +28872,7 @@ uint64_t desk_console_piece_key(int p, const struct desk_console_state *st,
 	if (p < CC_COUNT) {
 		double lit = cc_lit(warm, p);
 		KEY_ADD(h, lit);
-		KEY_ADD(h, hover == p);
+		(void)hover;   /* rr/console: nothing on the cabinet answers to the pointer passing */
 	}
 	switch (p) {
 	case CC_CRT:
@@ -28875,9 +28913,11 @@ uint64_t desk_console_piece_key(int p, const struct desk_console_state *st,
 		break;
 	case CC_WIFI:
 		KEY_ADD(h, st && st->wifi_on);
+		KEY_ADD(h, st ? st->lever[0] : 0.0);
 		break;
 	case CC_BT:
 		KEY_ADD(h, st && st->bt_on);
+		KEY_ADD(h, st ? st->lever[1] : 0.0);
 		break;
 	case CC_PW_OFF:
 	case CC_PW_BOOT:
@@ -28919,7 +28959,6 @@ uint64_t desk_console_piece_key(int p, const struct desk_console_state *st,
 		break;
 	case DESK_CCP_GUARD: {
 		KEY_ADD(h, st ? st->guard : 0.0);
-		KEY_ADD(h, hover);
 		KEY_ADD(h, warm);
 		static const int WITH[8] = { CC_PW_OFF, CC_PW_BOOT, CC_PW_OUT, CC_PW_SUSPEND,
 			CC_AIR, CC_SAVE, CC_NIGHT, CC_DISPLAY };
@@ -29247,6 +29286,943 @@ void desk_draw_console_idle(cairo_t *cr, int screen_w, int screen_h,
 {
 	console_idle(cr, screen_w, screen_h, drawer_open);
 }
+
+/* ==== rr/console: the tansu's two drawers ============================================
+ *
+ * Shut, each is a front in the plinth under the panel's lip: negoro, rubbed through to the
+ * black ground at its arrises, a little iron at its corners, a brass bracken pull (warabite)
+ * on a round plate, and its name cut and filled with gold (chinkin) -- 無線 for Wi-Fi, 青歯
+ * for Bluetooth (Harald Bluetooth's name, said the old way). They are drawn through the
+ * console's camera onto the plinth the tracer laid, and lit by the room's lamp as it falls
+ * there.
+ *
+ * Pulled, a drawer comes out to you: the one motion, along one curve (wm.c), the slot it left
+ * dark behind it. It lies open below the panel, seen from above and in front, as a drawer on
+ * a cabinet at your knee is: the back and the sides of its box in lacquer, the floor lined
+ * with washi, and what it holds written on that in sumi. Nothing on it answers to the
+ * pointer passing over; a row sinks into the paper when it is pressed. */
+
+#define CAB_Y0 0.06          /* the fronts, in the plinth (room units) */
+#define CAB_Y1 0.44
+#define CAB_GAP 0.14
+
+static const char *const CAB_NAME[3] = { "", "\xE7\x84\xA1\xE7\xB7\x9A", /* 無線 */
+	"\xE9\x9D\x92\xE6\xAD\xAF" /* 青歯 */ };
+
+static bool cab_view(int sw, int sh, struct cc_view *v)
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (!console_xform(sw, sh, &rr, &ox, &oy, &scale)) {
+		return false;
+	}
+	struct cc_face panel, tower;
+	cc_faces(&panel, &tower);
+	double aspect = (double)rr->w / (double)(rr->h > 0 ? rr->h : 1);
+	*v = (struct cc_view){ &rr->console_cam, ox, oy, rr->w * scale, rr->h * scale, panel,
+		aspect };
+	return true;
+}
+
+/* front k (DESK_CAB_WIFI or _BT): its corners in the room, top left first, clockwise */
+static void cab_front_pts(const struct cc_view *v, int k, vec3 p[4])
+{
+	double x0 = RM_CC_LEDGE_X1 + 0.30, x1 = RM_CC_X1 - 0.34;
+	double mid = (x0 + x1) * 0.5;
+	double a = k == DESK_CAB_WIFI ? x0 : mid + CAB_GAP * 0.5;
+	double b = k == DESK_CAB_WIFI ? mid - CAB_GAP * 0.5 : x1;
+	double z = RM_CC_PLINTH_Z0 + 0.004 + cc_dz(1.0, v->aspect);
+	p[0] = v3(a, CAB_Y1, z);
+	p[1] = v3(b, CAB_Y1, z);
+	p[2] = v3(b, CAB_Y0, z);
+	p[3] = v3(a, CAB_Y0, z);
+}
+
+static bool cab_front_quad(const struct cc_view *v, int k, double qx[4], double qy[4])
+{
+	vec3 p[4];
+	cab_front_pts(v, k, p);
+	for (int i = 0; i < 4; i++) {
+		if (!cc_view_pt(v, p[i], &qx[i], &qy[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+int desk_cab_front_hit(int w, int h, double px, double py)
+{
+	struct cc_view v;
+	if (!cab_view(w, h, &v)) {
+		return DESK_CAB_NONE;
+	}
+	for (int k = DESK_CAB_WIFI; k <= DESK_CAB_BT; k++) {
+		double qx[4], qy[4];
+		/* a little more than the front: it is not much of a target */
+		if (cab_front_quad(&v, k, qx, qy)) {
+			double grow = fmax(4.0, (qy[3] - qy[0]) * 0.35);
+			qy[0] -= grow;
+			qy[1] -= grow;
+			qy[2] += grow;
+			qy[3] += grow;
+			if (cc_in_quad(qx, qy, px, py)) {
+				return k;
+			}
+		}
+	}
+	return DESK_CAB_NONE;
+}
+
+/* Where it lies pulled out: below the panel, in front of the plinth, as big as reads at a
+ * glance -- and where it came from. */
+bool desk_cab_box(int w, int h, int which, double box[4], double slot[4])
+{
+	struct cc_view v;
+	double qx[4], qy[4];
+	if (which != DESK_CAB_WIFI && which != DESK_CAB_BT) {
+		which = DESK_CAB_WIFI;
+	}
+	if (!cab_view(w, h, &v) || !cab_front_quad(&v, which, qx, qy)) {
+		return false;
+	}
+	double sx0 = fmin(qx[0], qx[3]), sx1 = fmax(qx[1], qx[2]);
+	double sy0 = fmin(qy[0], qy[1]), sy1 = fmax(qy[2], qy[3]);
+	if (slot) {
+		slot[0] = sx0;
+		slot[1] = sy0;
+		slot[2] = sx1 - sx0;
+		slot[3] = sy1 - sy0;
+	}
+	double bw = fmin(fmax(w * 0.42, 420.0), 880.0);
+	double bh = fmin(fmax(h * 0.70, 360.0), 760.0);
+	bw = fmin(bw, w - 24.0);
+	bh = fmin(bh, h - 24.0);
+	double cx = (sx0 + sx1) * 0.5;
+	cx = fmin(fmax(cx, bw * 0.5 + 12.0), w - bw * 0.5 - 12.0);
+	box[0] = cx - bw * 0.5;
+	box[1] = h - bh - fmax(8.0, h * 0.018);
+	box[2] = bw;
+	box[3] = bh;
+	return true;
+}
+
+/* ---- the drawer's own layout, shared by drawing and hitting ---- */
+struct cab_lay {
+	double w, h;
+	double ins;          /* how much narrower the back is than the front */
+	double wall;         /* the walls' thickness, seen from above */
+	double front_y;      /* where the front's face begins */
+	double fx0, fx1;     /* the floor's writing, across */
+	double head_y, head_h;
+	double rows_y, row_h;
+	int rows;
+	double foot_y;
+	double scan_x, scan_y, scan_w, scan_h;     /* 探 */
+	double tab_w;        /* a row's 忘 / 除 tab */
+	/* the slip */
+	double sl_x, sl_y, sl_w, sl_h;
+	double ok_x, ok_y, ok_w, ok_h, no_x;
+};
+
+static void cab_layout(double w, double h, struct cab_lay *l)
+{
+	l->w = w;
+	l->h = h;
+	l->ins = w * 0.045;
+	l->wall = fmax(5.0, w * 0.020);
+	l->front_y = h * 0.855;
+	l->fx0 = l->ins + l->wall * 2.4;
+	l->fx1 = w - l->ins - l->wall * 2.4;
+	l->head_y = h * 0.085;
+	l->head_h = fmax(30.0, h * 0.095);
+	l->row_h = fmin(fmax(h * 0.082, 30.0), 50.0);
+	l->rows_y = l->head_y + l->head_h + l->row_h * 0.30;
+	l->foot_y = l->front_y - l->wall * 1.4 - fmax(14.0, l->row_h * 0.45);
+	l->rows = (int)floor((l->foot_y - l->row_h * 0.20 - l->rows_y) / l->row_h);
+	l->rows = l->rows < 1 ? 1 : l->rows;
+	l->scan_h = l->head_h * 0.70;
+	l->scan_w = l->scan_h * 2.7;
+	l->scan_x = l->fx1 - l->scan_w;
+	l->scan_y = l->head_y + (l->head_h - l->scan_h) * 0.45;
+	l->tab_w = l->row_h * 1.05;
+	l->sl_w = (l->fx1 - l->fx0) * 0.92;
+	l->sl_h = fmin(l->row_h * 3.3, h * 0.34);
+	l->sl_x = (w - l->sl_w) * 0.5;
+	l->sl_y = l->foot_y - l->sl_h - l->row_h * 0.15;
+	l->ok_h = l->sl_h * 0.30;
+	l->ok_w = l->ok_h * 2.6;
+	l->ok_y = l->sl_y + l->sl_h - l->ok_h - l->sl_h * 0.12;
+	l->ok_x = l->sl_x + l->sl_w - l->ok_w - l->sl_h * 0.16;
+	l->no_x = l->ok_x - l->ok_w - l->sl_h * 0.10;
+}
+
+int desk_cab_rows_shown(int w, int h)
+{
+	double box[4];
+	if (!desk_cab_box(w, h, DESK_CAB_WIFI, box, NULL)) {
+		return 1;
+	}
+	struct cab_lay l;
+	cab_layout(box[2], box[3], &l);
+	return l.rows;
+}
+
+static bool in_rect(double x, double y, double rx, double ry, double rw, double rh)
+{
+	return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
+int desk_cab_hit(int w, int h, const struct desk_cab_state *st, double px, double py,
+	int *row)
+{
+	double box[4];
+	*row = -1;
+	if (!st || st->which == DESK_CAB_NONE || !desk_cab_box(w, h, st->which, box, NULL)) {
+		return DESK_CAB_HIT_NONE;
+	}
+	struct cab_lay l;
+	cab_layout(box[2], box[3], &l);
+	double x = px - box[0], y = py - box[1];
+	if (!in_rect(x, y, 0, 0, l.w, l.h)) {
+		return DESK_CAB_HIT_NONE;
+	}
+	if (st->slip) {
+		if (in_rect(x, y, l.ok_x, l.ok_y, l.ok_w, l.ok_h)) {
+			return DESK_CAB_HIT_SLIP_OK;
+		}
+		if (in_rect(x, y, l.no_x, l.ok_y, l.ok_w, l.ok_h)) {
+			return DESK_CAB_HIT_SLIP_CANCEL;
+		}
+		if (in_rect(x, y, l.sl_x, l.sl_y, l.sl_w, l.sl_h)) {
+			return DESK_CAB_HIT_SLIP;
+		}
+	}
+	if (y >= l.front_y) {
+		return DESK_CAB_HIT_FRONT;
+	}
+	if (st->which == DESK_CAB_WIFI && st->present
+		&& in_rect(x, y, l.scan_x, l.scan_y, l.scan_w, l.scan_h)) {
+		return DESK_CAB_HIT_RESCAN;
+	}
+	if (!st->slip && x >= l.fx0 && x < l.fx1 && y >= l.rows_y) {
+		int i = (int)floor((y - l.rows_y) / l.row_h);
+		int r = st->top + i;
+		if (i >= 0 && i < l.rows && r >= 0 && r < st->n) {
+			*row = r;
+			if (st->row[r].saved && x >= l.fx1 - l.tab_w) {
+				return DESK_CAB_HIT_FORGET;
+			}
+			return DESK_CAB_HIT_ROW;
+		}
+	}
+	return DESK_CAB_HIT_BODY;
+}
+
+uint64_t desk_cab_key(const struct desk_cab_state *st)
+{
+	uint64_t h = 1469598103934665603ull;
+	if (!st) {
+		return h;
+	}
+	KEY_ADD(h, st->which);
+	KEY_ADD(h, st->n);
+	KEY_ADD(h, st->top);
+	KEY_ADD(h, st->pressed);
+	KEY_ADD(h, st->pressed_row);
+	KEY_ADD(h, st->focus);
+	KEY_ADD(h, st->present);
+	KEY_ADD(h, st->radio);
+	KEY_ADD(h, st->scanning);
+	KEY_ADD(h, st->slip);
+	KEY_ADD(h, st->slip_dots);
+	h = key_mix(h, st->foot, strlen(st->foot));
+	h = key_mix(h, st->slip_for, strlen(st->slip_for));
+	h = key_mix(h, st->row, sizeof st->row[0] * (size_t)(st->n < 0 ? 0 : st->n));
+	return h;
+}
+
+/* ---- the things drawn on and in it ---- */
+
+#define CAB_INK 0.075, 0.062, 0.052          /* sumi on washi */
+#define CAB_GOLD 0.835, 0.676, 0.330         /* chinkin: gold laid into a cut */
+#define CAB_SHU 0.700, 0.105, 0.070          /* vermilion: the seal, and the key's caret */
+
+/* A name cut into lacquer and filled with gold: the cut's shadow, the gold, and the lamp
+ * catching its lower lip. */
+static void cab_chinkin(cairo_t *cr, const char *s, double x, double y, double size, int align,
+	double lit)
+{
+	show_text_as(cr, DESK_FONT_PRINT, s, x, y + size * 0.045, size, true, 0.0, 0.0, 0.0, 0.55,
+		align);
+	show_text_as(cr, DESK_FONT_PRINT, s, x, y, size, true, CAB_GOLD, 0.55 + 0.40 * lit, align);
+	show_text_as(cr, DESK_FONT_PRINT, s, x, y - size * 0.02, size, true, 1.0, 0.93, 0.70,
+		0.10 * lit, align);
+}
+
+/* the seal of a thing in use: 接, cut out of a square of cinnabar paste */
+static void cab_hanko(cairo_t *cr, double cx, double cy, double s, uint32_t seed)
+{
+	double tilt = ((double)(seed % 1000) / 1000.0 - 0.5) * 0.12;
+	cairo_save(cr);
+	cairo_translate(cr, cx, cy);
+	cairo_rotate(cr, tilt);
+	desk_rounded(cr, -s / 2, -s / 2, s, s, s * 0.12);
+	cairo_set_source_rgba(cr, CAB_SHU, 0.88);
+	cairo_fill(cr);
+	show_text_fit_as(cr, DESK_FONT_DISPLAY, "\xE6\x8E\xA5", 0.0, s * 0.31, s * 0.76, true,
+		0.95, 0.91, 0.84, 0.96, 0, s * 0.86);
+	cairo_new_path(cr);
+	uint32_t r = seed | 1u;
+	for (int i = 0; i < 14; i++) {
+		double px = (ronin_unit(&r) - 0.5) * s * 0.9, py = (ronin_unit(&r) - 0.5) * s * 0.9;
+		cairo_arc(cr, px, py, 0.3 + ronin_unit(&r) * 0.7, 0, 2 * M_PI);
+		cairo_set_source_rgba(cr, 0.95, 0.91, 0.84, 0.45);
+		cairo_fill(cr);
+	}
+	cairo_restore(cr);
+}
+
+/* signal: four upright strokes of the brush, as tall as the network is strong; the ones it
+ * has not earned are left as the faintest dry touch */
+static void cab_bars(cairo_t *cr, double x, double base, double rh, int bars, uint32_t seed)
+{
+	uint32_t r = seed | 1u;
+	for (int i = 0; i < 4; i++) {
+		double bw = rh * 0.085, gap = rh * 0.075;
+		double hh = rh * (0.20 + 0.12 * i);
+		double bx = x + i * (bw + gap);
+		double lean = (ronin_unit(&r) - 0.5) * bw * 0.5;
+		cairo_new_path(cr);
+		cairo_move_to(cr, bx, base);
+		cairo_curve_to(cr, bx - bw * 0.1, base - hh * 0.5, bx + lean, base - hh * 0.8,
+			bx + lean + bw * 0.15, base - hh);
+		cairo_line_to(cr, bx + lean + bw * 0.95, base - hh * 0.97);
+		cairo_curve_to(cr, bx + bw * 1.05 + lean, base - hh * 0.6, bx + bw * 1.1, base - hh * 0.3,
+			bx + bw, base);
+		cairo_close_path(cr);
+		cairo_set_source_rgba(cr, CAB_INK, i < bars ? 0.88 : 0.13);
+		cairo_fill(cr);
+	}
+}
+
+/* a small iron padlock, for a network that asks for a key */
+static void cab_lock(cairo_t *cr, double cx, double cy, double s)
+{
+	cairo_save(cr);
+	cairo_set_line_width(cr, s * 0.13);
+	cairo_set_source_rgba(cr, CAB_INK, 0.62);
+	cairo_new_path(cr);
+	cairo_arc(cr, cx, cy - s * 0.10, s * 0.24, M_PI, 0);
+	cairo_line_to(cr, cx + s * 0.24, cy + s * 0.05);
+	cairo_move_to(cr, cx - s * 0.24, cy + s * 0.05);
+	cairo_line_to(cr, cx - s * 0.24, cy - s * 0.10);
+	cairo_stroke(cr);
+	desk_rounded(cr, cx - s * 0.36, cy + s * 0.02, s * 0.72, s * 0.52, s * 0.08);
+	cairo_fill(cr);
+	cairo_arc(cr, cx, cy + s * 0.24, s * 0.07, 0, 2 * M_PI);
+	cairo_set_source_rgba(cr, 0.90, 0.86, 0.77, 0.9);
+	cairo_fill(cr);
+	cairo_restore(cr);
+}
+
+/* what kind of thing a Bluetooth device is, drawn in a few strokes of ink */
+static void cab_icon(cairo_t *cr, int icon, double cx, double cy, double s)
+{
+	cairo_save(cr);
+	cairo_set_source_rgba(cr, CAB_INK, 0.80);
+	cairo_set_line_width(cr, fmax(1.2, s * 0.085));
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	cairo_new_path(cr);
+	switch (icon) {
+	case 1: /* headphones */
+		cairo_arc(cr, cx, cy + s * 0.05, s * 0.36, M_PI, 2 * M_PI);
+		cairo_stroke(cr);
+		desk_rounded(cr, cx - s * 0.45, cy, s * 0.20, s * 0.34, s * 0.06);
+		cairo_fill(cr);
+		desk_rounded(cr, cx + s * 0.25, cy, s * 0.20, s * 0.34, s * 0.06);
+		cairo_fill(cr);
+		break;
+	case 2: /* speaker */
+		desk_rounded(cr, cx - s * 0.30, cy - s * 0.42, s * 0.60, s * 0.84, s * 0.08);
+		cairo_stroke(cr);
+		cairo_arc(cr, cx, cy + s * 0.12, s * 0.17, 0, 2 * M_PI);
+		cairo_stroke(cr);
+		cairo_arc(cr, cx, cy - s * 0.22, s * 0.06, 0, 2 * M_PI);
+		cairo_fill(cr);
+		break;
+	case 3: /* phone */
+		desk_rounded(cr, cx - s * 0.22, cy - s * 0.42, s * 0.44, s * 0.84, s * 0.08);
+		cairo_stroke(cr);
+		cairo_move_to(cr, cx - s * 0.06, cy + s * 0.30);
+		cairo_line_to(cr, cx + s * 0.06, cy + s * 0.30);
+		cairo_stroke(cr);
+		break;
+	case 4: /* computer */
+		cairo_rectangle(cr, cx - s * 0.40, cy - s * 0.34, s * 0.80, s * 0.50);
+		cairo_stroke(cr);
+		cairo_move_to(cr, cx - s * 0.48, cy + s * 0.32);
+		cairo_line_to(cr, cx + s * 0.48, cy + s * 0.32);
+		cairo_stroke(cr);
+		break;
+	case 5: /* keyboard */
+		desk_rounded(cr, cx - s * 0.48, cy - s * 0.24, s * 0.96, s * 0.48, s * 0.06);
+		cairo_stroke(cr);
+		for (int j = 0; j < 2; j++) {
+			for (int i = 0; i < 5; i++) {
+				cairo_rectangle(cr, cx - s * 0.36 + i * s * 0.17, cy - s * 0.12 + j * s * 0.15,
+					s * 0.07, s * 0.06);
+			}
+		}
+		cairo_fill(cr);
+		break;
+	case 6: /* mouse */
+		cairo_save(cr);
+		cairo_translate(cr, cx, cy);
+		cairo_scale(cr, 0.68, 1.0);
+		cairo_arc(cr, 0, 0, s * 0.42, 0, 2 * M_PI);
+		cairo_restore(cr);
+		cairo_stroke(cr);
+		cairo_move_to(cr, cx, cy - s * 0.42);
+		cairo_line_to(cr, cx, cy - s * 0.10);
+		cairo_stroke(cr);
+		break;
+	case 7: /* gamepad */
+		desk_rounded(cr, cx - s * 0.48, cy - s * 0.22, s * 0.96, s * 0.44, s * 0.20);
+		cairo_stroke(cr);
+		cairo_move_to(cr, cx - s * 0.30, cy);
+		cairo_line_to(cr, cx - s * 0.14, cy);
+		cairo_move_to(cr, cx - s * 0.22, cy - s * 0.08);
+		cairo_line_to(cr, cx - s * 0.22, cy + s * 0.08);
+		cairo_stroke(cr);
+		cairo_arc(cr, cx + s * 0.24, cy, s * 0.05, 0, 2 * M_PI);
+		cairo_fill(cr);
+		break;
+	case 8: /* watch */
+		cairo_arc(cr, cx, cy, s * 0.24, 0, 2 * M_PI);
+		cairo_stroke(cr);
+		cairo_rectangle(cr, cx - s * 0.14, cy - s * 0.48, s * 0.28, s * 0.20);
+		cairo_rectangle(cr, cx - s * 0.14, cy + s * 0.28, s * 0.28, s * 0.20);
+		cairo_fill(cr);
+		break;
+	default: /* the rune it is named for: Harald's initials, bound */
+		cairo_move_to(cr, cx - s * 0.20, cy - s * 0.20);
+		cairo_line_to(cr, cx + s * 0.20, cy + s * 0.20);
+		cairo_line_to(cr, cx, cy + s * 0.40);
+		cairo_line_to(cr, cx, cy - s * 0.40);
+		cairo_line_to(cr, cx + s * 0.20, cy - s * 0.20);
+		cairo_line_to(cr, cx - s * 0.20, cy + s * 0.20);
+		cairo_stroke(cr);
+		break;
+	}
+	cairo_restore(cr);
+}
+
+/* how much is left in a device's battery: a cell outlined in ink, filled as far as it goes */
+static void cab_battery(cairo_t *cr, double x, double cy, double rh, int pct)
+{
+	double bw = rh * 0.62, bh = rh * 0.30;
+	cairo_save(cr);
+	cairo_set_source_rgba(cr, CAB_INK, 0.70);
+	cairo_set_line_width(cr, fmax(1.0, rh * 0.035));
+	cairo_rectangle(cr, x, cy - bh * 0.5, bw, bh);
+	cairo_stroke(cr);
+	cairo_rectangle(cr, x + bw, cy - bh * 0.22, bw * 0.08, bh * 0.44);
+	cairo_fill(cr);
+	double f = clampf(pct / 100.0, 0.0, 1.0);
+	cairo_rectangle(cr, x + bw * 0.08, cy - bh * 0.30, (bw * 0.84) * f, bh * 0.60);
+	if (pct <= 15) {
+		cairo_set_source_rgba(cr, CAB_SHU, 0.85);
+	}
+	cairo_fill(cr);
+	char t[16];
+	snprintf(t, sizeof t, "%d%%", pct);
+	show_text_as(cr, DESK_FONT_PRINT, t, x + bw * 1.22, cy + rh * 0.11, rh * 0.30, false,
+		CAB_INK, 0.62, -1);
+	cairo_restore(cr);
+}
+
+/* a little lacquer tab with a word cut in it: 忘 forget, 除 remove, 探 look again */
+static void cab_tab(cairo_t *cr, double x, double y, double w, double h, const char *kanji,
+	const char *word, bool down)
+{
+	double sink = down ? h * 0.06 : 0.0;
+	cairo_save(cr);
+	if (!down) {
+		desk_rounded(cr, x + 1.0, y + 2.0, w, h, h * 0.16);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.22);
+		cairo_fill(cr);
+	}
+	desk_rounded(cr, x, y + sink, w, h, h * 0.16);
+	cairo_pattern_t *g = cairo_pattern_create_linear(0, y, 0, y + h);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, down ? 0.06 : 0.11, 0.045, 0.035);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.035, 0.024, 0.020);
+	cairo_set_source(cr, g);
+	cairo_fill(cr);
+	cairo_pattern_destroy(g);
+	bool wide = word && *word && w > h * 1.6;
+	double kx = wide ? x + h * 0.52 : x + w * 0.5;
+	cab_chinkin(cr, kanji, kx, y + sink + h * 0.70, h * 0.56, 0, down ? 0.4 : 0.8);
+	if (wide) {
+		show_text_fit_as(cr, DESK_FONT_ENGRAVE, word, x + h * 0.98, y + sink + h * 0.63,
+			h * 0.30, true, CAB_GOLD, 0.70, -1, w - h * 1.10);
+	}
+	cairo_restore(cr);
+}
+
+/* negoro over a shape already in the path: vermilion, the black coming up through the
+ * arrises and wherever hands rub, lit from above */
+static void cab_negoro(cairo_t *cr, double x, double y, double w, double h, double lit,
+	uint32_t seed)
+{
+	cairo_save(cr);
+	cairo_clip_preserve(cr);
+	cairo_pattern_t *g = cairo_pattern_create_linear(0, y, 0, y + h);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.30 * lit + 0.05, 0.052 * lit + 0.010,
+		0.030 * lit + 0.008);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.20 * lit + 0.03, 0.034 * lit + 0.008,
+		0.020 * lit + 0.006);
+	cairo_set_source(cr, g);
+	cairo_fill_preserve(cr);
+	cairo_pattern_destroy(g);
+	/* rubbed through along the edges */
+	cairo_set_line_width(cr, fmax(2.0, fmin(w, h) * 0.10));
+	cairo_set_source_rgba(cr, 0.03, 0.018, 0.014, 0.42);
+	cairo_stroke_preserve(cr);
+	cairo_new_path(cr);
+	uint32_t r = seed | 1u;
+	for (int i = 0; i < 7; i++) {
+		double px = x + ronin_unit(&r) * w, py = y + ronin_unit(&r) * h;
+		double rad = fmin(w, h) * (0.05 + 0.10 * ronin_unit(&r));
+		cairo_pattern_t *b = cairo_pattern_create_radial(px, py, 0, px, py, rad);
+		cairo_pattern_add_color_stop_rgba(b, 0.0, 0.03, 0.018, 0.014, 0.40);
+		cairo_pattern_add_color_stop_rgba(b, 1.0, 0.03, 0.018, 0.014, 0.0);
+		cairo_set_source(cr, b);
+		cairo_rectangle(cr, px - rad, py - rad, rad * 2, rad * 2);
+		cairo_fill(cr);
+		cairo_pattern_destroy(b);
+	}
+	/* the gloss of the coat, a soft band where the lamp is caught */
+	cairo_pattern_t *s = cairo_pattern_create_linear(0, y, 0, y + h);
+	cairo_pattern_add_color_stop_rgba(s, 0.00, 1.0, 0.86, 0.72, 0.0);
+	cairo_pattern_add_color_stop_rgba(s, 0.18, 1.0, 0.86, 0.72, 0.10 * lit);
+	cairo_pattern_add_color_stop_rgba(s, 0.40, 1.0, 0.86, 0.72, 0.0);
+	cairo_set_source(cr, s);
+	cairo_rectangle(cr, x, y, w, h);
+	cairo_fill(cr);
+	cairo_pattern_destroy(s);
+	cairo_restore(cr);
+}
+
+/* the warabite: a brass bail curled at its ends like a young bracken frond, hanging from two
+ * eyes on a round plate (zagane) */
+static void cab_pull(cairo_t *cr, double cx, double cy, double s, double lift)
+{
+	cairo_save(cr);
+	/* the plate */
+	cairo_arc(cr, cx, cy, s * 0.46, 0, 2 * M_PI);
+	cairo_pattern_t *g = cairo_pattern_create_radial(cx - s * 0.15, cy - s * 0.2, 0, cx, cy,
+		s * 0.5);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.86, 0.70, 0.36);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.40, 0.28, 0.11);
+	cairo_set_source(cr, g);
+	cairo_fill_preserve(cr);
+	cairo_pattern_destroy(g);
+	cairo_set_line_width(cr, fmax(0.8, s * 0.04));
+	cairo_set_source_rgba(cr, 0.18, 0.11, 0.04, 0.8);
+	cairo_stroke(cr);
+	/* the bail: lifted towards you (lift 1) when the drawer is being pulled */
+	double drop = s * (0.40 - 0.22 * lift);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	for (int pass = 0; pass < 2; pass++) {
+		cairo_new_path(cr);
+		double o = pass ? 0.0 : s * 0.06;
+		cairo_move_to(cr, cx - s * 0.34, cy - s * 0.05 + o);
+		cairo_curve_to(cr, cx - s * 0.40, cy + drop + o, cx + s * 0.40, cy + drop + o,
+			cx + s * 0.34, cy - s * 0.05 + o);
+		/* the curls */
+		cairo_move_to(cr, cx - s * 0.34, cy - s * 0.05 + o);
+		cairo_arc_negative(cr, cx - s * 0.27, cy - s * 0.10 + o, s * 0.08, M_PI, M_PI * 0.1);
+		cairo_move_to(cr, cx + s * 0.34, cy - s * 0.05 + o);
+		cairo_arc(cr, cx + s * 0.27, cy - s * 0.10 + o, s * 0.08, 0, M_PI * 0.9);
+		cairo_set_line_width(cr, s * 0.11);
+		if (pass) {
+			cairo_set_source_rgb(cr, 0.80, 0.63, 0.30);
+		} else {
+			cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.40);
+		}
+		cairo_stroke(cr);
+	}
+	cairo_restore(cr);
+}
+
+/* an iron corner, bent over the front's corner (sx, sy: which way the corner points) */
+static void cab_corner(cairo_t *cr, double x, double y, double s, int sx, int sy)
+{
+	cairo_save(cr);
+	cairo_new_path(cr);
+	cairo_move_to(cr, x, y);
+	cairo_line_to(cr, x - sx * s, y);
+	cairo_line_to(cr, x - sx * s, y - sy * s * 0.30);
+	cairo_line_to(cr, x - sx * s * 0.30, y - sy * s * 0.30);
+	cairo_line_to(cr, x - sx * s * 0.30, y - sy * s);
+	cairo_line_to(cr, x, y - sy * s);
+	cairo_close_path(cr);
+	cairo_set_source_rgb(cr, 0.10, 0.095, 0.09);
+	cairo_fill_preserve(cr);
+	cairo_set_line_width(cr, 0.8);
+	cairo_set_source_rgba(cr, 0.42, 0.40, 0.37, 0.55);
+	cairo_stroke(cr);
+	cairo_arc(cr, x - sx * s * 0.15, y - sy * s * 0.15, fmax(0.8, s * 0.07), 0, 2 * M_PI);
+	cairo_set_source_rgba(cr, 0.55, 0.52, 0.48, 0.8);
+	cairo_fill(cr);
+	cairo_restore(cr);
+}
+
+/* A front, as a flat rectangle (the drawer's own, out; or one in the plinth, mapped onto its
+ * quad by the caller). */
+static void cab_front_face(cairo_t *cr, double w, double h, int which, double lit, bool down,
+	double lift)
+{
+	cairo_new_path(cr);
+	cairo_rectangle(cr, 0, 0, w, h);
+	cab_negoro(cr, 0, 0, w, h, lit, which == DESK_CAB_WIFI ? 0x5157u : 0x9a7u);
+	double c = fmin(h * 0.46, w * 0.08);
+	cab_corner(cr, 0, 0, c, -1, -1);
+	cab_corner(cr, w, 0, c, 1, -1);
+	cab_corner(cr, w, h, c, 1, 1);
+	cab_corner(cr, 0, h, c, -1, 1);
+	cab_pull(cr, w * 0.5, h * 0.42 + (down ? h * 0.03 : 0.0), h * 0.62, lift);
+	cab_chinkin(cr, CAB_NAME[which], w * 0.5 - h * 0.62, h * 0.66, h * 0.40, 1, lit);
+	show_text_as(cr, DESK_FONT_ENGRAVE, which == DESK_CAB_WIFI ? "WI-FI" : "BLUETOOTH",
+		w * 0.5 + h * 0.62, h * 0.60, h * 0.20, true, CAB_GOLD, 0.30 + 0.40 * lit, -1);
+}
+
+void desk_draw_cab_fronts(cairo_t *cr, int w, int h, int out_which, double out, int pressed)
+{
+	struct cc_view v;
+	if (!cab_view(w, h, &v)) {
+		return;
+	}
+	struct lamp_px lamp_was = lamp_view(w, h);
+	for (int k = DESK_CAB_WIFI; k <= DESK_CAB_BT; k++) {
+		double qx[4], qy[4];
+		if (!cab_front_quad(&v, k, qx, qy)) {
+			continue;
+		}
+		vec3 p[4];
+		cab_front_pts(&v, k, p);
+		double shine;
+		double lit = 0.45 + 0.75 * cc_view_lit(&v, vmul(vadd(p[0], p[2]), 0.5), v3(0, 0, 1),
+			&shine);
+		/* the front's own frame: its top edge across, its left edge down */
+		double fw = hypot(qx[1] - qx[0], qy[1] - qy[0]);
+		double fh = hypot(qx[3] - qx[0], qy[3] - qy[0]);
+		if (fw < 8.0 || fh < 3.0) {
+			continue;
+		}
+		cairo_save(cr);
+		if (k == out_which && out > 0.001) {
+			/* gone: the dark of the slot it came out of */
+			cairo_new_path(cr);
+			for (int i = 0; i < 4; i++) {
+				(i ? cairo_line_to : cairo_move_to)(cr, qx[i], qy[i]);
+			}
+			cairo_close_path(cr);
+			cairo_pattern_t *g = cairo_pattern_create_linear(0, qy[0], 0, qy[3]);
+			cairo_pattern_add_color_stop_rgb(g, 0.0, 0.004, 0.003, 0.003);
+			cairo_pattern_add_color_stop_rgb(g, 1.0, 0.030, 0.020, 0.016);
+			cairo_set_source(cr, g);
+			cairo_fill(cr);
+			cairo_pattern_destroy(g);
+			cairo_restore(cr);
+			continue;
+		}
+		cairo_matrix_t m;
+		cairo_matrix_init(&m, (qx[1] - qx[0]) / fw, (qy[1] - qy[0]) / fw,
+			(qx[3] - qx[0]) / fh, (qy[3] - qy[0]) / fh, qx[0], qy[0]);
+		cairo_transform(cr, &m);
+		/* sunk a hair into the plinth while it is pressed */
+		if (pressed == k) {
+			cairo_translate(cr, 0, fh * 0.04);
+		}
+		cab_front_face(cr, fw, fh, k, lit, pressed == k, 0.0);
+		cairo_restore(cr);
+	}
+	g_light = lamp_was;
+}
+
+/* the drawer, out: drawn at 0,0 into its box */
+void desk_draw_cab(cairo_t *cr, int w, int h, const struct desk_cab_state *st)
+{
+	double box[4];
+	if (!st || st->which == DESK_CAB_NONE || !desk_cab_box(w, h, st->which, box, NULL)) {
+		return;
+	}
+	struct cab_lay l;
+	cab_layout(box[2], box[3], &l);
+	double W = l.w, H = l.h;
+	bool wifi = st->which == DESK_CAB_WIFI;
+	uint32_t seed = wifi ? 0x51f1u : 0xb7u;
+	cairo_save(cr);
+
+	/* its shadow on what it lies over: the lamp is high at the right */
+	cairo_new_path(cr);
+	desk_rounded(cr, -W * 0.01, H * 0.06, W * 1.02, H * 0.97, W * 0.02);
+	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.28);
+	cairo_fill(cr);
+	cairo_new_path(cr);
+	desk_rounded(cr, -W * 0.004, H * 0.03, W * 1.008, H * 0.985, W * 0.015);
+	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.30);
+	cairo_fill(cr);
+
+	/* the box: the back narrower than the front, as a drawer at your knee is seen */
+	cairo_new_path(cr);
+	cairo_move_to(cr, l.ins, 0);
+	cairo_line_to(cr, W - l.ins, 0);
+	cairo_line_to(cr, W, l.front_y);
+	cairo_line_to(cr, 0, l.front_y);
+	cairo_close_path(cr);
+	cab_negoro(cr, 0, 0, W, l.front_y, 0.95, seed);
+	/* the inside of the back, in shadow, and of the sides */
+	cairo_new_path(cr);
+	cairo_move_to(cr, l.ins + l.wall, l.wall * 0.7);
+	cairo_line_to(cr, W - l.ins - l.wall, l.wall * 0.7);
+	cairo_line_to(cr, W - l.wall, l.front_y - l.wall * 0.6);
+	cairo_line_to(cr, l.wall, l.front_y - l.wall * 0.6);
+	cairo_close_path(cr);
+	cairo_set_source_rgb(cr, 0.030, 0.018, 0.014);
+	cairo_fill(cr);
+
+	/* the washi lining the floor */
+	double fl_t = l.wall * 0.7 + H * 0.045;
+	double fl_b = l.front_y - l.wall * 0.6;
+	double lx0 = l.ins + l.wall * 1.35, lx1 = W - l.ins - l.wall * 1.35;
+	double bx0 = l.wall * 1.25, bx1 = W - l.wall * 1.25;
+	cairo_new_path(cr);
+	cairo_move_to(cr, lx0, fl_t);
+	cairo_line_to(cr, lx1, fl_t);
+	cairo_line_to(cr, bx1, fl_b);
+	cairo_line_to(cr, bx0, fl_b);
+	cairo_close_path(cr);
+	cairo_save(cr);
+	cairo_clip_preserve(cr);
+	cairo_pattern_t *pg = cairo_pattern_create_linear(0, fl_t, 0, fl_b);
+	cairo_pattern_add_color_stop_rgb(pg, 0.0, 0.70, 0.655, 0.575);
+	cairo_pattern_add_color_stop_rgb(pg, 0.12, 0.885, 0.845, 0.760);
+	cairo_pattern_add_color_stop_rgb(pg, 1.0, 0.905, 0.868, 0.790);
+	cairo_set_source(cr, pg);
+	cairo_fill(cr);
+	cairo_pattern_destroy(pg);
+	washi_fibres(cr, 0, fl_t, W, fl_b - fl_t, seed, 0.55, 900);
+	/* the walls' shadow on the paper */
+	cairo_pattern_t *ws = cairo_pattern_create_linear(bx0, 0, bx0 + W * 0.06, 0);
+	cairo_pattern_add_color_stop_rgba(ws, 0.0, 0.10, 0.06, 0.03, 0.26);
+	cairo_pattern_add_color_stop_rgba(ws, 1.0, 0.10, 0.06, 0.03, 0.0);
+	cairo_set_source(cr, ws);
+	cairo_paint(cr);
+	cairo_pattern_destroy(ws);
+	cairo_pattern_t *wt = cairo_pattern_create_linear(0, fl_t, 0, fl_t + H * 0.05);
+	cairo_pattern_add_color_stop_rgba(wt, 0.0, 0.10, 0.06, 0.03, 0.30);
+	cairo_pattern_add_color_stop_rgba(wt, 1.0, 0.10, 0.06, 0.03, 0.0);
+	cairo_set_source(cr, wt);
+	cairo_paint(cr);
+	cairo_pattern_destroy(wt);
+	cairo_restore(cr);
+
+	/* ---- the head: its name, and (Wi-Fi) 探, to look round again ---- */
+	double hb = l.head_y + l.head_h * 0.72;
+	show_text_as(cr, DESK_FONT_PRINT, CAB_NAME[st->which], l.fx0, hb, l.head_h * 0.62, true,
+		CAB_INK, 0.92, -1);
+	cairo_save(cr);
+	desk_font_select(cr, DESK_FONT_PRINT, CAB_NAME[st->which], true, false);
+	cairo_set_font_size(cr, l.head_h * 0.62);
+	cairo_text_extents_t te;
+	cairo_text_extents(cr, CAB_NAME[st->which], &te);
+	cairo_restore(cr);
+	show_text_as(cr, DESK_FONT_PRINT, wifi ? TR("Wi-Fi networks") : TR("Bluetooth devices"),
+		l.fx0 + te.x_advance + l.head_h * 0.30, hb, l.head_h * 0.30, false, CAB_INK, 0.58, -1);
+	if (wifi && st->present) {
+		cab_tab(cr, l.scan_x, l.scan_y, l.scan_w, l.scan_h, "\xE6\x8E\xA2" /* 探 */,
+			st->scanning ? TR("looking") : TR("rescan"), st->pressed == DESK_CAB_HIT_RESCAN);
+	} else if (!wifi && st->present && st->radio) {
+		show_text_as(cr, DESK_FONT_PRINT, st->scanning ? TR("looking round") : "",
+			l.fx1, hb, l.head_h * 0.30, false, CAB_INK, 0.50, 1);
+	}
+	sumi_rule(cr, l.fx0, l.fx1, l.head_y + l.head_h + l.row_h * 0.05, fmax(1.2, H * 0.004),
+		seed, CAB_INK, 0.55);
+
+	/* ---- what it holds ---- */
+	const char *empty = NULL;
+	if (!st->present) {
+		empty = wifi ? TR("NetworkManager is not answering") : TR("No Bluetooth here");
+	} else if (!st->radio) {
+		empty = wifi ? TR("Wi-Fi is off: throw the lever on the panel")
+			: TR("Bluetooth is off: throw the lever on the panel");
+	} else if (st->n == 0) {
+		empty = st->scanning ? TR("Looking round") : wifi ? TR("No networks in reach")
+			: TR("Nothing nearby to pair");
+	}
+	if (empty) {
+		show_text_fit_as(cr, DESK_FONT_PRINT, empty, W * 0.5, l.rows_y + l.row_h * 1.4,
+			l.row_h * 0.40, false, CAB_INK, 0.70, 0, l.fx1 - l.fx0);
+		if (!st->present) {
+			show_text_fit_as(cr, DESK_FONT_PRINT, TR("Right-click the front for full settings"),
+				W * 0.5, l.rows_y + l.row_h * 2.2, l.row_h * 0.30, false, CAB_INK, 0.50, 0,
+				l.fx1 - l.fx0);
+		}
+	}
+	for (int i = 0; !empty && i < l.rows && st->top + i < st->n; i++) {
+		int r = st->top + i;
+		const struct desk_cab_row *row = &st->row[r];
+		double y0 = l.rows_y + i * l.row_h, rh = l.row_h;
+		bool down = st->pressed == DESK_CAB_HIT_ROW && st->pressed_row == r;
+		double sink = down ? 1.0 : 0.0;
+		uint32_t rs = ronin_seed(row->name);
+		if (down) {
+			/* pressed into the paper */
+			cairo_rectangle(cr, l.fx0 - rh * 0.15, y0 + 1, l.fx1 - l.fx0 + rh * 0.3, rh - 2);
+			cairo_set_source_rgba(cr, 0.30, 0.20, 0.10, 0.10);
+			cairo_fill(cr);
+		}
+		double base = y0 + rh * 0.66 + sink;
+		double x = l.fx0;
+		if (st->focus == r) {
+			/* where the keys are: a small vermilion mark in the margin */
+			cairo_arc(cr, x - rh * 0.20, y0 + rh * 0.5 + sink, rh * 0.06, 0, 2 * M_PI);
+			cairo_set_source_rgba(cr, CAB_SHU, 0.9);
+			cairo_fill(cr);
+		}
+		if (wifi) {
+			cab_bars(cr, x, base + rh * 0.04, rh, row->bars, rs);
+			x += rh * 0.75;
+		} else {
+			cab_icon(cr, row->icon, x + rh * 0.30, y0 + rh * 0.48 + sink, rh * 0.58);
+			x += rh * 0.75;
+		}
+		double right = l.fx1 - (row->saved ? l.tab_w + rh * 0.25 : 0.0);
+		double seal_x = right - rh * 0.42;
+		double name_max = seal_x - rh * 0.55 - x;
+		if (!wifi && row->battery >= 0) {
+			name_max -= rh * 1.7;
+		}
+		if (wifi && row->secured) {
+			name_max -= rh * 0.55;
+		}
+		cairo_save(cr);
+		desk_font_select(cr, DESK_FONT_PRINT, row->name, row->on, false);
+		cairo_set_font_size(cr, rh * 0.42);
+		cairo_text_extents_t ne;
+		cairo_text_extents(cr, row->name, &ne);
+		cairo_restore(cr);
+		double nw = fmin(ne.x_advance, name_max);
+		show_text_fit_to(cr, DESK_FONT_PRINT, row->name, x, base, rh * 0.42, row->on, CAB_INK,
+			row->busy ? 0.55 : 0.92, -1, name_max, 0.6);
+		double after = x + nw + rh * 0.30;
+		if (wifi && row->secured) {
+			cab_lock(cr, after + rh * 0.12, y0 + rh * 0.42 + sink, rh * 0.42);
+			after += rh * 0.55;
+		}
+		if (!wifi && row->battery >= 0) {
+			cab_battery(cr, after, y0 + rh * 0.48 + sink, rh, row->battery);
+		}
+		if (row->on && !row->busy) {
+			cab_hanko(cr, seal_x, y0 + rh * 0.50 + sink, rh * 0.62, rs);
+		} else if (row->note[0]) {
+			if (row->passkey) {
+				show_text_as(cr, DESK_FONT_PRINT, row->note, seal_x + rh * 0.30, base,
+					rh * 0.44, true, CAB_SHU, 0.95, 1);
+			} else {
+				show_text_as(cr, DESK_FONT_PRINT, row->note, seal_x + rh * 0.30, base,
+					rh * 0.30, false, CAB_INK, row->busy ? 0.75 : 0.50, 1);
+			}
+		}
+		if (row->saved) {
+			bool fd = st->pressed == DESK_CAB_HIT_FORGET && st->pressed_row == r;
+			cab_tab(cr, l.fx1 - l.tab_w, y0 + rh * 0.16, l.tab_w, rh * 0.68,
+				wifi ? "\xE5\xBF\x98" /* 忘 */ : "\xE9\x99\xA4" /* 除 */, NULL, fd);
+		}
+		/* a faint ruled line between, as on a ledger page */
+		cairo_rectangle(cr, l.fx0, y0 + rh - 0.5, l.fx1 - l.fx0, 0.8);
+		cairo_set_source_rgba(cr, 0.40, 0.30, 0.20, 0.10);
+		cairo_fill(cr);
+	}
+	if (!empty && st->n > l.rows) {
+		/* more than shows: how far down, as a thread down the right margin */
+		double run = l.rows * l.row_h;
+		double frac = (double)l.rows / st->n;
+		double at = (double)st->top / st->n;
+		cairo_rectangle(cr, l.fx1 + l.wall * 0.8, l.rows_y + run * at, 2.0, run * frac);
+		cairo_set_source_rgba(cr, CAB_INK, 0.35);
+		cairo_fill(cr);
+	}
+	/* the foot: what it last said */
+	const char *foot = st->foot[0] ? st->foot : NULL;
+	if (!foot && !empty && st->n) {
+		foot = wifi ? TR("Press a network to join it; 忘 forgets a saved one")
+			: TR("Press a device to pair, connect or let go; 除 removes it");
+	}
+	if (foot) {
+		show_text_fit_as(cr, DESK_FONT_PRINT, foot, W * 0.5, l.foot_y + l.row_h * 0.30,
+			fmax(11.0, l.row_h * 0.28), false, st->foot[0] ? 0.55 : 0.075,
+			st->foot[0] ? 0.10 : 0.062, st->foot[0] ? 0.07 : 0.052, st->foot[0] ? 0.92 : 0.50,
+			0, l.fx1 - l.fx0);
+	}
+
+	/* ---- the slip a key is written on ---- */
+	if (st->slip) {
+		double sx = l.sl_x, sy = l.sl_y, sw = l.sl_w, sh = l.sl_h;
+		desk_rounded(cr, sx + 2, sy + 4, sw, sh, sh * 0.06);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.35);
+		cairo_fill(cr);
+		desk_rounded(cr, sx, sy, sw, sh, sh * 0.06);
+		cairo_pattern_t *sg = cairo_pattern_create_linear(0, sy, 0, sy + sh);
+		cairo_pattern_add_color_stop_rgb(sg, 0.0, 0.050, 0.034, 0.028);
+		cairo_pattern_add_color_stop_rgb(sg, 0.3, 0.020, 0.013, 0.011);
+		cairo_pattern_add_color_stop_rgb(sg, 1.0, 0.012, 0.008, 0.007);
+		cairo_set_source(cr, sg);
+		cairo_fill_preserve(cr);
+		cairo_pattern_destroy(sg);
+		cairo_set_line_width(cr, 1.2);
+		cairo_set_source_rgba(cr, CAB_GOLD, 0.55);
+		cairo_stroke(cr);
+		double pad = sh * 0.16;
+		cab_chinkin(cr, "\xE5\x90\x88\xE8\xA8\x80\xE8\x91\x89" /* 合言葉 */, sx + pad,
+			sy + pad + sh * 0.20, sh * 0.20, -1, 0.9);
+		char about[128];
+		snprintf(about, sizeof about, TR("the key to %s"), st->slip_for);
+		show_text_fit_as(cr, DESK_FONT_PRINT, about, sx + pad + sh * 0.78, sy + pad + sh * 0.17,
+			sh * 0.13, false, CAB_GOLD, 0.75, -1, sw - pad * 2 - sh * 0.78);
+		/* the field: a groove, the dots in gold, the caret in vermilion */
+		double gx = sx + pad, gy = sy + sh * 0.44, gw = sw - pad * 2, gh = sh * 0.20;
+		cairo_rectangle(cr, gx, gy, gw, gh);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.55);
+		cairo_fill(cr);
+		int dots = st->slip_dots < 40 ? st->slip_dots : 40;
+		double dr = gh * 0.14, step = dr * 3.0, dx = gx + gh * 0.4;
+		for (int i = 0; i < dots && dx + dr < gx + gw - gh * 0.4; i++, dx += step) {
+			cairo_arc(cr, dx, gy + gh * 0.5, dr, 0, 2 * M_PI);
+			cairo_set_source_rgba(cr, CAB_GOLD, 0.92);
+			cairo_fill(cr);
+		}
+		cairo_rectangle(cr, dx - dr * 0.4, gy + gh * 0.18, 1.6, gh * 0.64);
+		cairo_set_source_rgba(cr, CAB_SHU, 0.95);
+		cairo_fill(cr);
+		cab_tab(cr, l.no_x, l.ok_y, l.ok_w, l.ok_h, "\xE6\xAD\xA2" /* 止 */, TR("cancel"),
+			st->pressed == DESK_CAB_HIT_SLIP_CANCEL);
+		cab_tab(cr, l.ok_x, l.ok_y, l.ok_w, l.ok_h, "\xE7\xB9\x8B" /* 繋 */, TR("join"),
+			st->pressed == DESK_CAB_HIT_SLIP_OK);
+	}
+
+	/* ---- the front, nearest you ---- */
+	cairo_save(cr);
+	cairo_translate(cr, 0, l.front_y);
+	cab_front_face(cr, W, H - l.front_y, st->which, 0.95, st->pressed == DESK_CAB_HIT_FRONT,
+		1.0);
+	cairo_restore(cr);
+	cairo_restore(cr);
+}
+/* ==== end rr/console drawers ==== */
 
 /* ---- the tray: slips tucked under the Control Panel ---------------
  *

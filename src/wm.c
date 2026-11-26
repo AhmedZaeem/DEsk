@@ -30,6 +30,8 @@
 #include "session.h"
 #include "lock.h"
 #include "orient.h"
+#include "netman.h"   /* rr/console */
+#include "bluez.h"    /* rr/console */
 #include "camera.h"
 #include "cards.h"
 #include "occasion.h"
@@ -1640,6 +1642,24 @@ struct desk_server {
 	int cc_live_w, cc_live_h;
 	struct wlr_scene_tree *layer_console;
 	struct wlr_scene_buffer *cc_dim;
+	/* ---- rr/console: the levers' throw, and the two drawers in the plinth ----
+	 * A lever goes over in CC_LEVER_S with a settle at the end of its throw (cc_lever_at). A
+	 * drawer comes out to you along one curve, and the slot it left stays dark; what is in it
+	 * is netman.c's and bluez.c's, copied in as it changes (cab_fill). */
+	double cc_lever[2], cc_lever_from[2], cc_lever_start[2];
+	bool cc_lever_moving[2];
+	struct desk_cab_state cab;
+	int cab_to;                     /* the drawer asked for: DESK_CAB_*, 0 none */
+	double cab_from, cab_start, cab_dur;
+	bool cab_moving;
+	double cab_press_until;         /* the press shown till then */
+	int cab_front_pressed;          /* a front sunk, while its press shows */
+	char cab_path[DESK_CAB_ROWS][96];   /* Bluetooth: each row's device */
+	char cab_psk[128];              /* the key being typed on the slip; wiped once used */
+	int cab_psk_len;
+	struct desk_sprite cab_sprite, cab_fronts;
+	unsigned cab_nm_serial, cab_bz_serial;
+	/* ---- end rr/console ---- */
 
 	/* Turning to the post box. The same kind of look as the console: 0 at
 	 * the desk, 1 in front of the box with its door down. */
@@ -8948,6 +8968,9 @@ static void console_state(const struct desk_server *server,
 	/* the tube's word: two seconds, and gone in half another */
 	st->screens_word = server->screens_said_at > 0.0
 		? clampf_d((2.6 - (monotonic_sec() - server->screens_said_at)) / 0.5, 0.0, 1.0) : 0.0;
+	/* rr/console: where each lever is in its throw */
+	st->lever[0] = server->cc_lever[0];
+	st->lever[1] = server->cc_lever[1];
 }
 
 struct cc_piece_args {
@@ -9039,6 +9062,13 @@ static int cc_paint_order(int k)
 	}
 	return order[k];
 }
+
+/* rr/console (below) */
+static bool cc_lever_step(struct desk_server *server, int k, double now);
+static bool cab_step(struct desk_server *server, double now);
+static void cab_paint(struct desk_server *server, unsigned room);
+static void cab_put_away(struct desk_server *server);
+static bool cab_press(struct desk_server *server, uint32_t button);
 
 static void paint_console_body(struct desk_server *server)
 {
@@ -9164,6 +9194,7 @@ static void paint_console_body(struct desk_server *server)
 		if (more) {
 			server_schedule_frames(server);
 		}
+		cab_paint(server, room);   /* rr/console */
 	}
 	if (server->cc_live) {
 		wlr_scene_node_set_enabled(&server->cc_live->node, have_view);
@@ -9212,6 +9243,11 @@ static void console_toggle(struct desk_server *server)
 	 * found: lid down, key out. Nobody wants to come back to the desk
 	 * and find it standing open. */
 	console_power_reset(server);
+	/* rr/console: a drawer left out is put back, and the levers stand where they are thrown */
+	cab_put_away(server);
+	server->cc_lever[0] = server->cc_wifi ? 1.0 : 0.0;
+	server->cc_lever[1] = server->cc_bt ? 1.0 : 0.0;
+	server->cc_lever_moving[0] = server->cc_lever_moving[1] = false;
 	double now = monotonic_sec();
 	double cur = server->cc_t;
 	server->cc_from = cur;
@@ -9549,6 +9585,10 @@ static int console_live_cb(void *data)
 	if (server->cc_push >= 0 && now - server->cc_push_at > CC_PUSH_DOWN_S + CC_PUSH_UP_S) {
 		server->cc_push = -1;
 	}
+	/* rr/console: the levers in their throw, and a drawer on its runners */
+	bool cab_going = cab_step(server, now);
+	bool levers = cc_lever_step(server, 0, now);
+	levers = cc_lever_step(server, 1, now) || levers;
 	if (server->cc_then >= 0 && now >= server->cc_then_at) {
 		int then = server->cc_then;
 		server->cc_then = -1;
@@ -9591,6 +9631,7 @@ static int console_live_cb(void *data)
 		wl_event_source_timer_update(server->cc_timer,
 			console_dying(server) || server->cc_ant_moving || server->cc_push >= 0
 			|| server->cc_then >= 0 || server->cc_guard_moving || server->cc_key_moving
+			|| cab_going || levers
 			? 16 : cc_live_ms());
 	}
 	return 0;
@@ -9895,6 +9936,800 @@ static void console_open_settings(struct desk_server *server, int which)
 		console_toggle(server);
 	}
 }
+
+/* ==== rr/console: the levers' throw, and the two drawers in the plinth =================
+ *
+ * A lever goes over in CC_LEVER_S: out of its detent fast and slowing (it is the spring that
+ * throws it), a hair past where it comes to rest, and back -- the settle -- in the last fifth.
+ * The one motion; nothing fades.
+ *
+ * A drawer comes out to you in CAB_OUT_S and goes back in CAB_IN_S, along one curve: quick
+ * off the runners and easing to a stop, no overshoot. Its list is netman.c's or bluez.c's,
+ * copied in whenever they say it has changed (cab_fill). */
+
+#define CC_LEVER_S 0.18
+#define CAB_OUT_S 0.34
+#define CAB_IN_S 0.24
+#define CAB_PRESS_S 0.14
+
+static void hand_button(struct desk_server *server, uint32_t button, bool down, uint32_t time);
+static void process_cursor_motion(struct desk_server *server, uint32_t time);
+static void json_str(FILE *f, const char *s);
+
+/* wiped so that the compiler cannot decide nobody reads it after */
+static void cab_bzero(void *p, size_t n)
+{
+	volatile unsigned char *q = p;
+	while (n--) {
+		*q++ = 0;
+	}
+}
+
+static double cc_lever_ease(double u)
+{
+	if (u >= 1.0) {
+		return 1.0;
+	}
+	if (u < 0.80) {
+		double t = u / 0.80;
+		return (1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)) * 1.035;
+	}
+	double t = (u - 0.80) / 0.20;
+	return 1.035 - 0.035 * t * t * (3.0 - 2.0 * t);
+}
+
+/* how far over lever k is now, and whether it has come to rest */
+static bool cc_lever_step(struct desk_server *server, int k, double now)
+{
+	double to = (k == 0 ? server->cc_wifi : server->cc_bt) ? 1.0 : 0.0;
+	if (!server->cc_lever_moving[k]) {
+		if (fabs(server->cc_lever[k] - to) < 1e-6) {
+			return false;
+		}
+		/* thrown -- by a hand, or by AIRPLANE dropping both */
+		server->cc_lever_from[k] = server->cc_lever[k];
+		server->cc_lever_start[k] = now;
+		server->cc_lever_moving[k] = true;
+	}
+	double u = clampf_d((now - server->cc_lever_start[k]) / CC_LEVER_S, 0.0, 1.0);
+	double from = server->cc_lever_from[k];
+	server->cc_lever[k] = from + (to - from) * cc_lever_ease(u);
+	if (u >= 1.0) {
+		server->cc_lever[k] = to;
+		server->cc_lever_moving[k] = false;
+	}
+	return true;
+}
+
+static bool cab_out(const struct desk_server *server)
+{
+	return server->cab.which != DESK_CAB_NONE && server->cab_to == server->cab.which
+		&& server->cab.out > 0.999 && !server->cab_moving;
+}
+
+static void cab_wipe_key(struct desk_server *server)
+{
+	cab_bzero(server->cab_psk, sizeof server->cab_psk);
+	server->cab_psk_len = 0;
+	server->cab.slip_dots = 0;
+}
+
+static void cab_slip_shut(struct desk_server *server)
+{
+	cab_wipe_key(server);
+	server->cab.slip = false;
+	server->cab.slip_for[0] = '\0';
+}
+
+static int cab_bars(int strength)
+{
+	return strength >= 75 ? 4 : strength >= 50 ? 3 : strength >= 30 ? 2 : strength >= 10 ? 1 : 0;
+}
+
+/* the list in the drawer, from what NetworkManager or BlueZ last said */
+static void cab_fill(struct desk_server *server)
+{
+	struct desk_cab_state *c = &server->cab;
+	int keep_focus = c->focus;
+	char focus_name[64] = "";
+	if (keep_focus >= 0 && keep_focus < c->n) {
+		snprintf(focus_name, sizeof focus_name, "%s", c->row[keep_focus].name);
+	}
+	c->n = 0;
+	c->present = false;
+	c->scanning = false;
+	if (c->which == DESK_CAB_WIFI) {
+		static struct nm_state st;
+		c->radio = server->cc_wifi != 0;
+		if (netman_snapshot(&st)) {
+			server->cab_nm_serial = st.serial;
+			c->present = st.present && st.have_wifi;
+			c->radio = c->radio && st.enabled;
+			c->scanning = st.scanning;
+			snprintf(c->foot, sizeof c->foot, "%s", st.said);
+			for (int i = 0; i < st.n && c->n < DESK_CAB_ROWS; i++) {
+				struct desk_cab_row *r = &c->row[c->n++];
+				memset(r, 0, sizeof *r);
+				snprintf(r->name, sizeof r->name, "%s", st.ap[i].ssid);
+				r->bars = cab_bars(st.ap[i].strength);
+				r->battery = -1;
+				r->secured = st.ap[i].secured;
+				r->on = st.ap[i].active;
+				r->saved = st.ap[i].saved;
+				r->busy = st.joining[0] && !strcmp(st.ap[i].ssid, st.joining);
+				if (r->busy) {
+					r->busy = true;
+					snprintf(r->note, sizeof r->note, "%s", TR("joining"));
+				} else if (r->saved && !r->on) {
+					snprintf(r->note, sizeof r->note, "%s", TR("saved"));
+				}
+			}
+		} else {
+			snprintf(c->foot, sizeof c->foot, "%s", TR("asking NetworkManager"));
+		}
+	} else if (c->which == DESK_CAB_BT) {
+		static struct bz_state st;
+		c->radio = server->cc_bt != 0;
+		if (bluez_snapshot(&st)) {
+			server->cab_bz_serial = st.serial;
+			c->present = st.present;
+			c->radio = c->radio && st.powered;
+			c->scanning = st.discovering;
+			snprintf(c->foot, sizeof c->foot, "%s", st.said);
+			for (int i = 0; i < st.n && c->n < DESK_CAB_ROWS; i++) {
+				struct desk_cab_row *r = &c->row[c->n];
+				memset(r, 0, sizeof *r);
+				snprintf(server->cab_path[c->n], sizeof server->cab_path[c->n], "%s",
+					st.dev[i].path);
+				c->n++;
+				snprintf(r->name, sizeof r->name, "%s", st.dev[i].name);
+				r->bars = -1;
+				r->icon = st.dev[i].icon;
+				r->battery = st.dev[i].battery;
+				r->on = st.dev[i].connected;
+				r->saved = st.dev[i].paired;
+				r->busy = st.dev[i].busy;
+				if (st.dev[i].show_passkey) {
+					snprintf(r->note, sizeof r->note, "%06u", st.dev[i].passkey);
+					r->passkey = true;
+				} else if (r->busy) {
+					snprintf(r->note, sizeof r->note, "%s", r->saved ? TR("connecting")
+						: TR("pairing"));
+				} else if (r->saved && !r->on) {
+					snprintf(r->note, sizeof r->note, "%s", TR("paired"));
+				}
+			}
+		} else {
+			snprintf(c->foot, sizeof c->foot, "%s", TR("asking BlueZ"));
+		}
+	}
+	/* the keys stay on the same name as the list moves under them */
+	c->focus = -1;
+	for (int i = 0; focus_name[0] && i < c->n; i++) {
+		if (!strcmp(c->row[i].name, focus_name)) {
+			c->focus = i;
+		}
+	}
+	int shown = desk_cab_rows_shown(server->desk_w, server->desk_h);
+	int most = c->n - shown;
+	c->top = c->top > most ? most : c->top;
+	c->top = c->top < 0 ? 0 : c->top;
+}
+
+static void paint_console(struct desk_server *server);
+
+/* netman.c or bluez.c has a new picture */
+static void cab_changed(void *data)
+{
+	struct desk_server *server = data;
+	if (server->cab.which == DESK_CAB_NONE) {
+		return;
+	}
+	cab_fill(server);
+	if (console_up(server)) {
+		paint_console(server);
+		server_schedule_frames(server);
+	}
+}
+
+static void cab_watch(int which, bool on)
+{
+	if (which == DESK_CAB_WIFI) {
+		netman_watch(on);
+	} else if (which == DESK_CAB_BT) {
+		bluez_watch(on);
+	}
+}
+
+/* The drawer `which` out (or back in, which == 0). Another one out goes back first, at
+ * once: there is only one pair of hands. */
+static void cab_pull(struct desk_server *server, int which)
+{
+	struct desk_cab_state *c = &server->cab;
+	if (which != DESK_CAB_NONE && c->which != DESK_CAB_NONE && c->which != which) {
+		cab_watch(c->which, false);
+		cab_slip_shut(server);
+		c->out = 0.0;
+		c->which = DESK_CAB_NONE;
+		server->cab_moving = false;
+	}
+	if (which == DESK_CAB_NONE) {
+		if (c->which == DESK_CAB_NONE || server->cab_to == DESK_CAB_NONE) {
+			return;
+		}
+		cab_slip_shut(server);
+		cab_watch(c->which, false);
+		server->cab_to = DESK_CAB_NONE;
+		server->cab_dur = CAB_IN_S;
+		snd_at(server, DESK_SND_CC_LID_DOWN_STOP, server->cursor->x, 0.35);
+	} else {
+		if (server->cab_to == which) {
+			return;
+		}
+		c->which = which;
+		server->cab_to = which;
+		server->cab_dur = CAB_OUT_S;
+		c->top = 0;
+		c->focus = -1;
+		c->pressed = 0;
+		cab_fill(server);
+		cab_watch(which, true);
+		snd_at(server, DESK_SND_CC_LID_UP_STOP, server->cursor->x, 0.35);
+		wlr_log(WLR_INFO, "console: the %s drawer out", which == DESK_CAB_WIFI ? "Wi-Fi"
+			: "Bluetooth");
+	}
+	server->cab_from = c->out;
+	server->cab_start = monotonic_sec();
+	server->cab_moving = true;
+	console_live(server, true);
+	paint_console(server);
+	server_schedule_frames(server);
+}
+
+/* put away at once, as the set is turned from */
+static void cab_put_away(struct desk_server *server)
+{
+	if (server->cab.which != DESK_CAB_NONE) {
+		cab_watch(server->cab.which, false);
+	}
+	cab_slip_shut(server);
+	server->cab.which = DESK_CAB_NONE;
+	server->cab.out = 0.0;
+	server->cab_to = DESK_CAB_NONE;
+	server->cab_moving = false;
+	server->cab.pressed = 0;
+	server->cab_front_pressed = 0;
+}
+
+static bool cab_step(struct desk_server *server, double now)
+{
+	bool moving = false;
+	if (server->cab_moving) {
+		double u = clampf_d((now - server->cab_start) / server->cab_dur, 0.0, 1.0);
+		double to = server->cab_to != DESK_CAB_NONE ? 1.0 : 0.0;
+		/* out: off the runners quick and slowing to a stop; in: pushed home */
+		double e = to > 0.5 ? 1.0 - pow(1.0 - u, 3.2) : u * u * (3.0 - 2.0 * u);
+		server->cab.out = server->cab_from + (to - server->cab_from) * e;
+		if (u >= 1.0) {
+			server->cab.out = to;
+			server->cab_moving = false;
+			if (to < 0.5) {
+				server->cab.which = DESK_CAB_NONE;
+			}
+		}
+		moving = true;
+	}
+	if ((server->cab.pressed || server->cab_front_pressed) && now >= server->cab_press_until) {
+		server->cab.pressed = 0;
+		server->cab_front_pressed = 0;
+		moving = true;
+	}
+	return moving || server->cab.pressed || server->cab_front_pressed;
+}
+
+static void cab_pressed(struct desk_server *server, int part, int row)
+{
+	server->cab.pressed = part;
+	server->cab.pressed_row = row;
+	server->cab_press_until = monotonic_sec() + CAB_PRESS_S;
+	console_live(server, true);
+}
+
+static void cab_join(struct desk_server *server, const char *ssid, const char *psk)
+{
+	int r = netman_connect(ssid, psk);
+	switch (r) {
+	case NETMAN_NEEDS_KEY:
+		cab_wipe_key(server);
+		server->cab.slip = true;
+		snprintf(server->cab.slip_for, sizeof server->cab.slip_for, "%s", ssid);
+		break;
+	case NETMAN_NO_ENTERPRISE:
+		snprintf(server->cab.foot, sizeof server->cab.foot, "%s",
+			TR("This network needs full settings (right-click the front)"));
+		break;
+	case NETMAN_UNKNOWN:
+		snprintf(server->cab.foot, sizeof server->cab.foot, "%s", TR("That network has gone"));
+		break;
+	default:
+		cab_slip_shut(server);
+		for (int i = 0; i < server->cab.n; i++) {
+			if (!strcmp(server->cab.row[i].name, ssid)) {
+				server->cab.row[i].busy = true;
+				snprintf(server->cab.row[i].note, sizeof server->cab.row[i].note, "%s",
+					TR("joining"));
+			}
+		}
+		break;
+	}
+}
+
+static void cab_slip_submit(struct desk_server *server)
+{
+	if (!server->cab.slip || server->cab_psk_len == 0) {
+		return;
+	}
+	char ssid[64];
+	snprintf(ssid, sizeof ssid, "%s", server->cab.slip_for);
+	server->cab_psk[server->cab_psk_len] = '\0';
+	cab_join(server, ssid, server->cab_psk);
+	cab_slip_shut(server);
+}
+
+/* a row pressed, or a tab on it */
+static void cab_act(struct desk_server *server, int part, int row)
+{
+	struct desk_cab_state *c = &server->cab;
+	bool wifi = c->which == DESK_CAB_WIFI;
+	switch (part) {
+	case DESK_CAB_HIT_ROW:
+		if (row < 0 || row >= c->n || c->row[row].busy) {
+			return;
+		}
+		c->focus = row;
+		if (wifi) {
+			if (c->row[row].on) {
+				snprintf(c->foot, sizeof c->foot, "%s", TR("Joined; 忘 forgets it"));
+			} else {
+				cab_join(server, c->row[row].name, NULL);
+			}
+		} else {
+			bluez_activate(server->cab_path[row]);
+			c->row[row].busy = true;
+		}
+		break;
+	case DESK_CAB_HIT_FORGET:
+		if (row < 0 || row >= c->n) {
+			return;
+		}
+		if (wifi) {
+			netman_forget(c->row[row].name);
+		} else {
+			bluez_remove(server->cab_path[row]);
+		}
+		break;
+	case DESK_CAB_HIT_RESCAN:
+		netman_rescan();
+		c->scanning = true;
+		break;
+	case DESK_CAB_HIT_FRONT:
+		cab_pull(server, DESK_CAB_NONE);
+		return;
+	case DESK_CAB_HIT_SLIP_OK:
+		cab_slip_submit(server);
+		break;
+	case DESK_CAB_HIT_SLIP_CANCEL:
+		cab_slip_shut(server);
+		break;
+	default:
+		return;
+	}
+	snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.45);
+}
+
+/* A press on the console with a drawer out, or on a front: true when it was the drawers'. */
+static bool cab_press(struct desk_server *server, uint32_t button)
+{
+	int w = server->desk_w, h = server->desk_h;
+	double px = server->cursor->x, py = server->cursor->y;
+	if (server->cab.which != DESK_CAB_NONE && server->cab_to != DESK_CAB_NONE) {
+		if (!cab_out(server)) {
+			return true;   /* on its way: let it land */
+		}
+		int row;
+		int part = desk_cab_hit(w, h, &server->cab, px, py, &row);
+		if (part != DESK_CAB_HIT_NONE) {
+			if (button == BTN_RIGHT) {
+				console_open_settings(server, server->cab.which == DESK_CAB_WIFI
+					? DESK_CC_WIFI : DESK_CC_BT);
+				return true;
+			}
+			if (button != BTN_LEFT || part == DESK_CAB_HIT_BODY || part == DESK_CAB_HIT_SLIP) {
+				return true;
+			}
+			cab_pressed(server, part, row);
+			cab_act(server, part, row);
+			paint_console(server);
+			server_schedule_frames(server);
+			return true;
+		}
+		/* off it: it goes back in (a front pressed instead pulls that one) */
+		int front = desk_cab_front_hit(w, h, px, py);
+		if (front == DESK_CAB_NONE || front == server->cab.which || button != BTN_LEFT) {
+			cab_pull(server, DESK_CAB_NONE);
+			return true;
+		}
+	}
+	int front = desk_cab_front_hit(w, h, px, py);
+	if (front == DESK_CAB_NONE) {
+		return false;
+	}
+	if (button == BTN_RIGHT) {
+		/* the program that does it in full, where there is one */
+		console_open_settings(server, front == DESK_CAB_WIFI ? DESK_CC_WIFI : DESK_CC_BT);
+		return true;
+	}
+	if (button == BTN_LEFT) {
+		server->cab_front_pressed = front;
+		server->cab_press_until = monotonic_sec() + CAB_PRESS_S;
+		cab_pull(server, front);
+	}
+	return true;
+}
+
+static bool cab_has_keys(struct desk_server *server)
+{
+	return console_up(server) && cab_out(server);
+}
+
+static void cab_scroll(struct desk_server *server, int by)
+{
+	struct desk_cab_state *c = &server->cab;
+	int shown = desk_cab_rows_shown(server->desk_w, server->desk_h);
+	int top = c->top + by, most = c->n - shown;
+	top = top > most ? most : top;
+	top = top < 0 ? 0 : top;
+	if (top != c->top) {
+		c->top = top;
+		paint_console(server);
+		server_schedule_frames(server);
+	}
+}
+
+static void cab_key(struct desk_server *server, struct xkb_state *xkb, uint32_t keycode,
+	uint32_t sym, uint32_t mods, bool released)
+{
+	if (released) {
+		return;
+	}
+	struct desk_cab_state *c = &server->cab;
+	if (c->slip) {
+		char utf8[8] = "";
+		xkb_state_key_get_utf8(xkb, keycode + 8, utf8, sizeof utf8);
+		switch (sym) {
+		case XKB_KEY_Return:
+		case XKB_KEY_KP_Enter:
+			cab_pressed(server, DESK_CAB_HIT_SLIP_OK, -1);
+			cab_slip_submit(server);
+			break;
+		case XKB_KEY_Escape:
+			cab_slip_shut(server);
+			break;
+		case XKB_KEY_BackSpace:
+			if (server->cab_psk_len > 0) {
+				server->cab_psk_len = utf8_prev(server->cab_psk, server->cab_psk_len);
+				server->cab_psk[server->cab_psk_len] = '\0';
+				c->slip_dots = c->slip_dots > 0 ? c->slip_dots - 1 : 0;
+			}
+			break;
+		default:
+			if ((mods & WLR_MODIFIER_CTRL) && (sym == XKB_KEY_u || sym == XKB_KEY_U)) {
+				cab_wipe_key(server);
+				break;
+			}
+			if ((unsigned char)utf8[0] < 0x20 || utf8[0] == 0x7f
+				|| (mods & (WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT | WLR_MODIFIER_LOGO))) {
+				return;
+			}
+			size_t n = strlen(utf8);
+			/* WPA's passphrase is 8..63 characters */
+			if (server->cab_psk_len + (int)n < 64) {
+				memcpy(server->cab_psk + server->cab_psk_len, utf8, n);
+				server->cab_psk_len += (int)n;
+				server->cab_psk[server->cab_psk_len] = '\0';
+				c->slip_dots++;
+			}
+			cab_bzero(utf8, sizeof utf8);
+			break;
+		}
+	} else {
+		switch (sym) {
+		case XKB_KEY_Escape:
+			cab_pull(server, DESK_CAB_NONE);
+			return;
+		case XKB_KEY_Down:
+		case XKB_KEY_Up: {
+			int f = c->focus < 0 ? (sym == XKB_KEY_Down ? 0 : c->n - 1)
+				: c->focus + (sym == XKB_KEY_Down ? 1 : -1);
+			f = f >= c->n ? c->n - 1 : f;
+			f = f < 0 ? (c->n ? 0 : -1) : f;
+			c->focus = f;
+			int shown = desk_cab_rows_shown(server->desk_w, server->desk_h);
+			if (f >= 0 && f < c->top) {
+				c->top = f;
+			} else if (f >= c->top + shown) {
+				c->top = f - shown + 1;
+			}
+			break;
+		}
+		case XKB_KEY_Return:
+		case XKB_KEY_KP_Enter:
+		case XKB_KEY_space:
+			if (c->focus >= 0) {
+				cab_pressed(server, DESK_CAB_HIT_ROW, c->focus);
+				cab_act(server, DESK_CAB_HIT_ROW, c->focus);
+			}
+			break;
+		case XKB_KEY_Delete:
+			if (c->focus >= 0 && c->focus < c->n && c->row[c->focus].saved) {
+				cab_pressed(server, DESK_CAB_HIT_FORGET, c->focus);
+				cab_act(server, DESK_CAB_HIT_FORGET, c->focus);
+			}
+			break;
+		case XKB_KEY_F5:
+			if (c->which == DESK_CAB_WIFI) {
+				cab_pressed(server, DESK_CAB_HIT_RESCAN, -1);
+				cab_act(server, DESK_CAB_HIT_RESCAN, -1);
+			}
+			break;
+		default:
+			return;
+		}
+	}
+	paint_console(server);
+	server_schedule_frames(server);
+}
+
+static bool cab_wheel(struct desk_server *server, struct wlr_pointer_axis_event *event)
+{
+	if (!cab_out(server) || event->orientation != WL_POINTER_AXIS_VERTICAL_SCROLL) {
+		return false;
+	}
+	int row;
+	if (desk_cab_hit(server->desk_w, server->desk_h, &server->cab, server->cursor->x,
+			server->cursor->y, &row) == DESK_CAB_HIT_NONE) {
+		return false;
+	}
+	cab_scroll(server, event->delta > 0 ? 1 : event->delta < 0 ? -1 : 0);
+	return true;
+}
+
+/* The drawers drawn: the fronts in the plinth, and the one out, coming to you along the line
+ * from its slot -- drawn once as it lies out, and only moved and scaled while it travels. */
+struct cab_paint_args {
+	const struct desk_cab_state *st;
+	int out_which, pressed;
+	double out;
+};
+
+static void cab_fronts_draw(cairo_t *cr, int w, int h, void *data)
+{
+	const struct cab_paint_args *a = data;
+	desk_draw_cab_fronts(cr, w, h, a->out_which, a->out, a->pressed);
+}
+
+static void cab_drawer_draw(cairo_t *cr, int w, int h, void *data)
+{
+	const struct cab_paint_args *a = data;
+	double box[4];
+	if (!desk_cab_box(w, h, a->st->which, box, NULL)) {
+		return;
+	}
+	cairo_translate(cr, box[0], box[1]);
+	desk_draw_cab(cr, w, h, a->st);
+}
+
+static void cab_paint(struct desk_server *server, unsigned room)
+{
+	int w = server->desk_w, h = server->desk_h;
+	struct desk_cab_state *c = &server->cab;
+	struct cab_paint_args a = { c, c->which, server->cab_front_pressed, c->out };
+	/* the fronts */
+	uint64_t fk = 0x51ed27u;
+	fk = fk * 1099511628211ull ^ (uint64_t)(c->out > 0.001 ? c->which : 0);
+	fk = fk * 1099511628211ull ^ (uint64_t)server->cab_front_pressed;
+	fk = fk * 1099511628211ull ^ (uint64_t)room;
+	fk = fk * 1099511628211ull ^ (uint64_t)w * 65537u ^ (uint64_t)h;
+	if (!server->cab_fronts.drawn || server->cab_fronts.key != fk) {
+		server->cab_fronts.key = fk;
+		sprite_paint(server, &server->cab_fronts, server->cc_live, NULL, cab_fronts_draw, &a);
+	}
+	/* the drawer */
+	double box[4], slot[4];
+	if (c->which == DESK_CAB_NONE || c->out <= 0.001 || !desk_cab_box(w, h, c->which, box, slot)) {
+		if (server->cab_sprite.node) {
+			wlr_scene_node_set_enabled(&server->cab_sprite.node->node, false);
+		}
+		return;
+	}
+	uint64_t dk = desk_cab_key(c) ^ ((uint64_t)room << 32) ^ ((uint64_t)w * 131u + (uint64_t)h);
+	if (!server->cab_sprite.drawn || server->cab_sprite.key != dk) {
+		server->cab_sprite.key = dk;
+		sprite_paint(server, &server->cab_sprite, server->cc_live, box, cab_drawer_draw, &a);
+	}
+	struct desk_sprite *sp = &server->cab_sprite;
+	if (!sp->node || !sp->drawn) {
+		return;
+	}
+	/* where it is on its way: the box drawn out from the slot, in proportion */
+	double e = clampf_d(c->out, 0.0, 1.0);
+	double k = (slot[2] + (box[2] - slot[2]) * e) / box[2];
+	double x0 = slot[0] + (box[0] - slot[0]) * e;
+	double y0 = slot[1] + (box[1] - slot[1]) * e;
+	int X = (int)lround(x0 + (sp->x - box[0]) * k);
+	int Y = (int)lround(y0 + (sp->y - box[1]) * k);
+	int DW = (int)lround(sp->dw * k), DH = (int)lround(sp->dh * k);
+	wlr_scene_node_set_position(&sp->node->node, X, Y);
+	wlr_scene_buffer_set_dest_size(sp->node, DW > 1 ? DW : 1, DH > 1 ? DH : 1);
+	wlr_scene_node_raise_to_top(&sp->node->node);
+	wlr_scene_node_set_enabled(&sp->node->node, true);
+}
+
+/* desk-ctl do cabinet ...: the drawers driven for the tests, as a hand would drive them.
+ *   cabinet click X Y [right]   the pointer there, and a button pressed and let go
+ *   cabinet wifi | bt | shut    a drawer pulled out, or put back
+ *   cabinet type TEXT           typed on the slip, as keys would type it
+ *   cabinet enter | escape      those two keys */
+static bool cab_ctl(struct desk_server *server, const char *cmd)
+{
+	char verb[16] = "";
+	int used = 0;
+	if (sscanf(cmd, "%15s %n", verb, &used) < 1) {
+		return false;
+	}
+	const char *rest = cmd + used;
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	uint32_t ms = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+	if (!strcmp(verb, "click")) {
+		double x, y;
+		char which[8] = "";
+		if (sscanf(rest, "%lf %lf %7s", &x, &y, which) < 2) {
+			return false;
+		}
+		wlr_cursor_warp(server->cursor, NULL, x, y);
+		process_cursor_motion(server, ms);
+		uint32_t b = !strcmp(which, "right") ? BTN_RIGHT : BTN_LEFT;
+		hand_button(server, b, true, ms);
+		hand_button(server, b, false, ms + 1);
+		return true;
+	}
+	if (!console_up(server)) {
+		return false;
+	}
+	if (!strcmp(verb, "wifi") || !strcmp(verb, "bt")) {
+		cab_pull(server, !strcmp(verb, "wifi") ? DESK_CAB_WIFI : DESK_CAB_BT);
+		return true;
+	}
+	if (!strcmp(verb, "shut")) {
+		cab_pull(server, DESK_CAB_NONE);
+		return true;
+	}
+	if (!cab_out(server)) {
+		return false;
+	}
+	if (!strcmp(verb, "type") && server->cab.slip) {
+		for (const char *p = rest; *p && server->cab_psk_len < 63; p++) {
+			server->cab_psk[server->cab_psk_len++] = *p;
+			server->cab.slip_dots++;
+		}
+		server->cab_psk[server->cab_psk_len] = '\0';
+	} else if (!strcmp(verb, "enter") && server->cab.slip) {
+		cab_slip_submit(server);
+	} else if (!strcmp(verb, "escape")) {
+		if (server->cab.slip) {
+			cab_slip_shut(server);
+		} else {
+			cab_pull(server, DESK_CAB_NONE);
+		}
+	} else {
+		return false;
+	}
+	paint_console(server);
+	server_schedule_frames(server);
+	return true;
+}
+
+/* for desk-ctl query: the drawer and what is in it, with where on the screen each row is */
+static void cab_query(struct desk_server *server, FILE *f)
+{
+	const struct desk_cab_state *c = &server->cab;
+	int w = server->desk_w, h = server->desk_h;
+	fprintf(f, ",\"cabinet\":{\"drawer\":\"%s\",\"out\":%.3f,\"present\":%s,\"radio\":%s,"
+		"\"slip\":%s,\"dots\":%d,\"foot\":",
+		c->which == DESK_CAB_WIFI ? "wifi" : c->which == DESK_CAB_BT ? "bt" : "",
+		c->out, c->present ? "true" : "false", c->radio ? "true" : "false",
+		c->slip ? "true" : "false", c->slip_dots);
+	json_str(f, c->foot);
+	double box[4], slot[4];
+	fprintf(f, ",\"fronts\":[");
+	for (int k = DESK_CAB_WIFI; k <= DESK_CAB_BT; k++) {
+		if (desk_cab_box(w, h, k, box, slot)) {
+			fprintf(f, "%s{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d}", k > 1 ? "," : "",
+				(int)slot[0], (int)slot[1], (int)slot[2], (int)slot[3]);
+		}
+	}
+	fprintf(f, "],\"rows\":[");
+	bool have = c->which != DESK_CAB_NONE && desk_cab_box(w, h, c->which, box, slot);
+	for (int i = 0; i < c->n; i++) {
+		const struct desk_cab_row *r = &c->row[i];
+		fprintf(f, "%s{\"name\":", i ? "," : "");
+		json_str(f, r->name);
+		fprintf(f, ",\"on\":%s,\"saved\":%s,\"secured\":%s,\"busy\":%s,\"bars\":%d,"
+			"\"battery\":%d,\"note\":", r->on ? "true" : "false", r->saved ? "true" : "false",
+			r->secured ? "true" : "false", r->busy ? "true" : "false", r->bars, r->battery);
+		json_str(f, r->note);
+		/* the middle of the row, and of its tab, on the screen, while it is in sight */
+		int shown = desk_cab_rows_shown(w, h);
+		if (have && i >= c->top && i < c->top + shown) {
+			double cx = -1, cy = -1, tx = -1;
+			for (int y = (int)box[1]; y < (int)(box[1] + box[3]) && cy < 0; y += 2) {
+				for (int x = (int)(box[0] + box[2] * 0.3); x < (int)(box[0] + box[2] * 0.4);
+						x += 4) {
+					int row;
+					if (desk_cab_hit(w, h, c, x, y, &row) == DESK_CAB_HIT_ROW && row == i) {
+						cx = x;
+						cy = y + 6;
+						break;
+					}
+				}
+			}
+			for (int x = (int)(box[0] + box[2]) - 1; cy >= 0 && x > box[0]; x -= 2) {
+				int row;
+				if (desk_cab_hit(w, h, c, x, cy, &row) == DESK_CAB_HIT_FORGET && row == i) {
+					tx = x - 6;
+					break;
+				}
+			}
+			fprintf(f, ",\"x\":%d,\"y\":%d,\"tab_x\":%d", (int)cx, (int)cy, (int)tx);
+		}
+		fprintf(f, "}");
+	}
+	fprintf(f, "]");
+	if (have && c->slip) {
+		/* the slip's 繋 tab */
+		for (int y = (int)(box[1] + box[3]) - 1; y > box[1]; y -= 2) {
+			bool found = false;
+			for (int x = (int)(box[0] + box[2]) - 1; x > box[0]; x -= 3) {
+				int row;
+				if (desk_cab_hit(w, h, c, x, y, &row) == DESK_CAB_HIT_SLIP_OK) {
+					fprintf(f, ",\"join\":{\"x\":%d,\"y\":%d}", x - 8, y - 4);
+					found = true;
+					break;
+				}
+			}
+			if (found) {
+				break;
+			}
+		}
+	}
+	fprintf(f, "}");
+}
+
+static void cab_start(struct desk_server *server)
+{
+	struct wl_event_loop *loop = wl_display_get_event_loop(server->wl_display);
+	bool nm = netman_start(loop, cab_changed, server);
+	bool bz = bluez_start(loop, cab_changed, server);
+	server->cab.focus = -1;
+	server->cc_lever[0] = server->cc_wifi ? 1.0 : 0.0;
+	server->cc_lever[1] = server->cc_bt ? 1.0 : 0.0;
+	wlr_log(WLR_INFO, "console: the drawers ask %s and %s%s",
+		nm ? "NetworkManager" : "(no bus for NetworkManager)",
+		bz ? "BlueZ" : "(no bus for BlueZ)",
+		getenv("DESK_SYSTEM_BUS_ADDRESS") ? ", on DESK_SYSTEM_BUS_ADDRESS's bus" : "");
+}
+/* ==== end rr/console ==== */
 
 static void console_drag(struct desk_server *server)
 {
@@ -24314,6 +25149,10 @@ static bool tile_do(struct desk_server *server, const struct tile_action *a, cha
 	case TILE_ACT_FOCUS:
 		ok = at_desk && tile_focus_dir(server, a->dir);
 		break;
+	case TILE_ACT_CABINET:
+		/* rr/console: the drawers, driven for the tests */
+		ok = cab_ctl(server, a->cmd);
+		break;
 	case TILE_ACT_POINTER: {
 		/* as a mouse would take it there: warped, and the motion seen */
 		wlr_cursor_warp(server->cursor, NULL, a->num, a->num2);
@@ -24560,7 +25399,9 @@ static void ctl_query(struct desk_server *server, FILE *f)
 			v == front ? "true" : "false", v->tile_seq);
 		first = false;
 	}
-	fprintf(f, "]}\n");
+	fprintf(f, "]");
+	cab_query(server, f);   /* rr/console */
+	fprintf(f, "}\n");
 }
 
 static void ctl_conn_end(struct ctl_conn *c)
@@ -30831,6 +31672,12 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 			event->state == WL_KEYBOARD_KEY_STATE_RELEASED);
 		return;
 	}
+	if (cab_has_keys(server)) {
+		/* rr/console: a drawer out: its list, or the slip a key is typed on */
+		cab_key(server, keyboard->wlr_keyboard->xkb_state, event->keycode, sym0, modifiers,
+			event->state == WL_KEYBOARD_KEY_STATE_RELEASED);
+		return;
+	}
 	if (memo_has_keys(server)) {
 		/* the memo pad in your hand: what is typed is written on it */
 		memo_key(server, keyboard->wlr_keyboard->xkb_state, event->keycode,
@@ -32022,13 +32869,8 @@ static void process_cursor_motion(struct desk_server *server, uint32_t time)
 		if (server->cc_t < 0.9995) {
 			return;
 		}
-		int hv = desk_console_hit_lid(server->desk_w, server->desk_h,
-			server->cursor->x, server->cursor->y, server->cc_guard);
-		if (hv != server->cc_hover) {
-			server->cc_hover = hv;
-			paint_console(server);
-			server_schedule_frames(server);
-		}
+		/* rr/console: nothing on the cabinet changes as the pointer passes over it, so
+		 * nothing is painted for it */
 		return;
 	}
 	if (shelf_up(server)) {
@@ -32464,6 +33306,9 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 	if (console_up(server)) {
 		if (server->cc_t < 0.9995) {
 			return;   /* mid move: let it land first */
+		}
+		if (cab_press(server, event->button)) {
+			return;   /* rr/console: a drawer, or its front in the plinth */
 		}
 		int which = desk_console_hit_lid(server->desk_w, server->desk_h,
 			server->cursor->x, server->cursor->y, server->cc_guard);
@@ -35766,6 +36611,9 @@ static void pointer_axis(struct desk_server *server, struct wlr_pointer_axis_eve
 	/* Scrolling over an open binder turns the block over. A wheel notch
 	 * (DESK_NOTCH) buys one sheet; a device that sends a stream of small
 	 * ones banks them until it has a notch's worth. */
+	if (console_up(server) && cab_wheel(server, event)) {
+		return;   /* rr/console: down the drawer's list */
+	}
 	if (console_up(server)) {
 		/* A wheel over a knob turns it. It is the one gesture on the set
 		 * that is not a hand on the control itself, and it is allowed
@@ -38918,6 +39766,7 @@ int main(int argc, char **argv)
 	desk_lock_watch(loop, lock_cb, unlock_cb, &server);
 	/* and the way the machine is held, for a tablet's screen (orient_said) */
 	server.orient_want = -1;
+	cab_start(&server);   /* rr/console: the drawers' NetworkManager and BlueZ */
 	if (!desk_orient_watch(loop, orient_said, &server) && getenv("DESK_ORIENT_FAKE")) {
 		/* (the lab: no accelerometer, a way of holding it said in seconds from now) */
 		server.orient_fake = wl_event_loop_add_timer(loop, orient_fake_cb, &server);

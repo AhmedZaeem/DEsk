@@ -115,6 +115,7 @@ enum tile_act {
 	TILE_ACT_SCREEN,         /* the keys and pointer to the screen that way */
 	TILE_ACT_TO_SCREEN,      /* the front sheet to the screen that way, into the stack shown there */
 	TILE_ACT_POINTER,        /* the pointer to X Y on the layout, as a mouse would take it (for tests) */
+	TILE_ACT_CABINET,        /* rr/console: the Control Panel's drawers, driven (for tests) */
 	TILE_ACT_COUNT,
 };
 

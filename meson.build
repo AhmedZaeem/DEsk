@@ -320,6 +320,19 @@ if sdbus.found()
   wm_deps += sdbus
 endif
 
+# ---- Red Ronin rr/console: the Control Panel's Wi-Fi and Bluetooth drawers ----
+# NetworkManager and BlueZ on the system bus (each a thread of its own); without libsystemd
+# the drawers say there is nothing to ask. desk-mock-netbt stands in for both on a private
+# bus in tests/redronin/headless.sh, and is not installed.
+wm_sources += ['src/netman.c', 'src/bluez.c']
+if sdbus.found()
+  executable('desk-mock-netbt', 'tests/redronin/mock-netbt.c',
+    dependencies: sdbus,
+    install: false,
+  )
+endif
+# ---- end rr/console ----
+
 executable('desk',
   wm_sources,
   c_args: wm_args,

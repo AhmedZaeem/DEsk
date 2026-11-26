@@ -776,6 +776,19 @@ hit3 cc_button(vec3 q, float ring, float cap, float dome, float base, int mat)
 	return hmin3(h, hit3(d, mat));
 }
 
+/* rr/console: the tansu's kanagu (draw.c cc_kanagu) */
+float cc_kanagu(vec3 q)
+{
+	const float hw = RM_CC_CHEEK * 0.5 + 0.015, leg = 0.30, t = 0.022, r = 0.012;
+	float d = sd_round_box(q - vec3(0.0, RM_CC_PY1 - leg, RM_CC_PZ0 + 0.012), vec3(hw, leg, t), r);
+	d = min(d, sd_round_box(q - vec3(0.0, RM_CC_PY1 + 0.012, RM_CC_PZ0 - leg), vec3(hw, t, leg), r));
+	d = min(d, sd_round_box(q - vec3(0.0, RM_CC_PLINTH + leg, RM_CC_PZ0 + 0.012), vec3(hw, leg, t),
+		r));
+	d = min(d, sd_round_box(q - vec3(0.0, RM_CC_TY1 - leg, RM_CC_PZ1 + 0.012), vec3(hw, leg, t), r));
+	d = min(d, sd_round_box(q - vec3(0.0, RM_CC_TY1 + 0.012, RM_CC_PZ1 - leg), vec3(hw, t, leg), r));
+	return d;
+}
+
 hit3 map_console(vec3 p)
 {
 	hit3 h = hit3(1e9, 0);
@@ -828,6 +841,7 @@ hit3 map_console(vec3 p)
 			vec3(RM_CC_CHEEK * 0.5, (RM_CC_PY1 - RM_CC_PLINTH) * 0.5,
 				(RM_CC_PZ1 - RM_CC_PZ0) * 0.5 * -1.0 + 0.0), 0.10);
 		h = hmin3(h, hit3(min(prof, front), MID_CC_CHEEK));
+		h = hmin3(h, hit3(cc_kanagu(q), MID_CC_IRON));   /* rr/console */
 	}
 
 	/* the tube */
@@ -2005,20 +2019,37 @@ mtl icon_material(int id, vec3 pw)
 		m.dust = 1.0;
 		break;
 	}
+	/* ---- rr/console: the Control Panel as a lacquered tansu (draw.c says why) ---- */
 	case MID_CC_STEEL:
 	case MID_CC_PANEL: {
-		float t = room_fbm(w.x * 30.0, (w.y + w.z) * 30.0);
-		float crin = spow(room_noise(w.x * 90.0, (w.y - w.z) * 90.0), 1.6);
-		m.albedo = mix(vec3(0.026, 0.027, 0.030), vec3(0.062, 0.063, 0.069), t);
-		m.albedo *= 0.88 + crin * 0.26;
-		m.rough = (id == MID_CC_PANEL) ? 0.78 : 0.68;
-		m.coat = 0.12;
-		m.coat_rough = 0.40;
-		m.bump_freq = 170.0;
-		m.bump_amp = 0.090;
-		m.dust = 0.65;
+		float t = room_fbm(w.x * 6.0, (w.y + w.z) * 6.0);
+		float lev = room_noise(w.x * 1.6, (w.y + w.z) * 48.0);
+		m.albedo = mix(vec3(0.011, 0.007, 0.006), vec3(0.024, 0.015, 0.011), t);
+		m.albedo *= 0.94 + lev * 0.10;
+		float sc = scratch_at(w.x, w.y * 0.8 + w.z * 0.8, 0.30, 5.0, 0.004, 13.0);
+		m.albedo = mix(m.albedo, vec3(0.074, 0.052, 0.040), sc * 0.22);
+		m.rough = (id == MID_CC_PANEL) ? 0.34 : 0.40;
+		m.coat = (id == MID_CC_PANEL) ? 0.62 : 0.52;
+		m.coat_rough = 0.075 + t * 0.03 + sc * 0.05;
+		m.bump_freq = 22.0;
+		m.bump_amp = 0.012;
+		m.dust = 0.55;
 		break;
 	}
+	case MID_CC_IRON: {
+		float t = room_fbm(w.x * 18.0, (w.y + w.z) * 18.0);
+		float rust = clampf(room_fbm2(w.x * 3.1 + 21.0, (w.y + w.z) * 3.1) * 1.6 - 0.55,
+			0.0, 1.0);
+		m.albedo = mix(vec3(0.120, 0.114, 0.106), vec3(0.205, 0.196, 0.182), t);
+		m.albedo = mix(m.albedo, vec3(0.160, 0.072, 0.034), rust * 0.45);
+		m.rough = clampf(0.30 + t * 0.12 + rust * 0.30, 0.05, 1.0);
+		m.metal = 0.85 * (1.0 - rust * 0.6);
+		m.bump_freq = 60.0;
+		m.bump_amp = 0.050;
+		m.dust = 0.8;
+		break;
+	}
+	/* ---- end rr/console ---- */
 	case MID_CC_BRASS: {
 		float brush = room_noise(w.x * 130.0, (w.y + w.z) * 22.0);
 		float tarn = clampf(room_fbm2(w.x * 4.2 + 9.0, (w.y + w.z) * 4.2) * 1.45 - 0.22, 0.0, 1.0);
@@ -2051,9 +2082,22 @@ mtl icon_material(int id, vec3 pw)
 		m.coat_rough = 0.022;
 		m.dust = 0.30;
 		break;
-	case MID_CC_CHEEK:
-		wood = vec4(w.z, w.y, 0.0, 0.75);
+	case MID_CC_CHEEK: {
+		/* rr/console: negoro */
+		float t = room_fbm(w.x * 5.0, (w.y + w.z) * 5.0);
+		float rub = room_fbm2(w.x * 2.4 + 3.0, (w.y - w.z) * 2.4);
+		float fine = room_noise(w.x * 23.0, (w.y + w.z) * 23.0);
+		float thru = smoothstepf(0.70, 0.86, rub + fine * 0.06);
+		vec3 shu = mix(vec3(0.236, 0.034, 0.018), vec3(0.318, 0.052, 0.027), t);
+		m.albedo = mix(shu, vec3(0.024, 0.015, 0.012), thru);
+		m.rough = 0.40 + thru * 0.14;
+		m.coat = 0.46 * (1.0 - thru * 0.4);
+		m.coat_rough = 0.16 + t * 0.05;
+		m.bump_freq = 26.0;
+		m.bump_amp = 0.016;
+		m.dust = 0.7;
 		break;
+	}
 	case MID_POST_RED: {
 		float t = room_fbm(w.x * 6.0, (w.y + w.z) * 6.0);
 		float orange = room_fbm2(w.x * 1.3 + 12.0, w.y * 1.3);
@@ -2140,9 +2184,6 @@ mtl icon_material(int id, vec3 pw)
 		} else if (id == MID_SHELF_BOARD) {
 			m.albedo *= 0.80;
 			m.coat *= 0.48;
-		} else if (id == MID_CC_CHEEK) {
-			m.albedo *= 0.92;
-			m.coat *= 0.84;
 		}
 	}
 	return m;

@@ -520,7 +520,7 @@ if gtk3.found()
   executable('desk-look',
     ['src/look.c', 'src/lookfile.c', 'src/i18n.c', 'src/fonts.c'],
     include_directories: include_directories('include'),
-    dependencies: [gtk3, fontconfig, cairo],
+    dependencies: [gtk3, fontconfig, cairo, math],
     c_args: ['-DDESK_DATADIR="' + (get_option('prefix') / get_option('datadir')) + '"'],
     install: true,
   )
@@ -551,6 +551,13 @@ test('handwriting', executable('handwriting-test', ['tests/handwriting-test.c', 
   install: false,
 ), timeout: 120)
 # and sheets are laid out, found and bound as they should be (tests/tile-test.c)
+# rr/shelf-perf: the bookcase's speed-ups leave its pixels as they were
+test('shelf', executable('shelf-test', ['tests/shelf-test.c'],
+  include_directories: include_directories('include'),
+  link_with: [draw_lib, sound_lib],
+  dependencies: [cairo, fontconfig, math, threads] + sound_deps,
+  install: false),
+  timeout: 120)
 test('tile', executable('tile-test', ['tests/tile-test.c', 'src/tile.c'],
   include_directories: include_directories('include'),
   dependencies: [xkbcommon, math],

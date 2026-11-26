@@ -37,6 +37,9 @@ const char *desk_font_family_wide(enum desk_font f, const char *text);
 /* cairo_select_font_face with that family. */
 void desk_font_select(cairo_t *cr, enum desk_font f, const char *text, bool bold,
 	bool italic);
+/* rr/shelf-perf: once the face, size and transform are set, the same face
+ * resolved and kept, so cairo finds its letters again (fonts.c) */
+void desk_font_keep(cairo_t *cr);
 
 /* Text set without saying what it is (text NULL) is in the desk's
  * language: wide, if that is one the Latin faces cannot set (i18n.c). */

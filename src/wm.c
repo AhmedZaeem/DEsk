@@ -4744,9 +4744,28 @@ static void hover_tick(struct desk_server *server)
  * the pointer on the shelf, so taking it down does not stop to print them
  * all at once; and, with one open and at rest, the next ones a turn will
  * bring in either way. */
+/* ---- rr/shelf-perf: what is done ahead waits for the hand to rest ----
+ * Printing ahead is a picture drawn whole on the compositor's thread -- a
+ * sheet 5 to 50 ms, the book's pictures for taking it down 100 ms each,
+ * a still of the book 30 -- and done on every frame the pointer went over
+ * the shelf, it was the frame the hand saw stop (2026-11-26: the row of
+ * binders gone over at 40 frames a second). It is done once the hand has
+ * rested a moment, which is when it is wanted next. */
+#define AHEAD_REST_S 0.20
+
+static bool hand_resting(const struct desk_server *server)
+{
+	return real_sec() - server->idle_at >= AHEAD_REST_S;
+}
+/* ---- end rr/shelf-perf ---- */
+
 static void binder_warm_tick(struct desk_server *server)
 {
 	if (server->shelf_t < 0.70) {
+		return;
+	}
+	if (!hand_resting(server)) {
+		/* rr/shelf-perf: the tick of the open shelf asks again */
 		return;
 	}
 	int shelf = server->shelf_binder;
@@ -21568,8 +21587,11 @@ static int tick_cb(void *data)
 		double t0 = monotonic_sec();
 		paint_shelf(server);
 		server_schedule_frames(server);
-		/* the book's stills for the next turn, while it lies still */
-		book_ahead(server);
+		/* the book's stills for the next turn, while it lies still --
+		 * and the hand on it does (rr/shelf-perf) */
+		if (hand_resting(server)) {
+			book_ahead(server);
+		}
 		double ms = (monotonic_sec() - t0) * 1000.0;
 		if (ms > server->tick_worst_ms) {
 			server->tick_worst_ms = ms;
@@ -24183,6 +24205,10 @@ static void launcher_open(struct desk_server *server)
 	}
 }
 
+/* rr/shelf-perf: the test-only click and scroll actions hand these a made-up event */
+static void pointer_button(struct desk_server *server, struct wlr_pointer_button_event *event);
+static void pointer_axis(struct desk_server *server, struct wlr_pointer_axis_event *event);
+
 static bool tile_do(struct desk_server *server, const struct tile_action *a, char *why,
 	size_t whyn)
 {
@@ -24319,10 +24345,43 @@ static bool tile_do(struct desk_server *server, const struct tile_action *a, cha
 		wlr_cursor_warp(server->cursor, NULL, a->num, a->num2);
 		struct timespec ts;
 		clock_gettime(CLOCK_MONOTONIC, &ts);
+		server->idle_at = real_sec();   /* rr/shelf-perf: a hand moving, as input_seen has it */
 		process_cursor_motion(server, (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000));
 		ok = true;
 		break;
 	}
+	/* ---- rr/shelf-perf: test-only, a click and a wheel where the pointer is ---- */
+	case TILE_ACT_CLICK: {
+		struct timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		struct wlr_pointer_button_event ev = {
+			.time_msec = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000),
+			.button = a->arg ? BTN_RIGHT : BTN_LEFT,
+			.state = WL_POINTER_BUTTON_STATE_PRESSED,
+		};
+		pointer_button(server, &ev);
+		ev.state = WL_POINTER_BUTTON_STATE_RELEASED;
+		ev.time_msec += 40;
+		pointer_button(server, &ev);
+		ok = true;
+		break;
+	}
+	case TILE_ACT_SCROLL: {
+		struct timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		struct wlr_pointer_axis_event ev = {
+			.time_msec = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000),
+			.source = WL_POINTER_AXIS_SOURCE_WHEEL,
+			.orientation = WL_POINTER_AXIS_VERTICAL_SCROLL,
+			.relative_direction = WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL,
+			.delta = a->num,
+			.delta_discrete = (int32_t)lround(a->num / 15.0 * 120.0),
+		};
+		pointer_axis(server, &ev);
+		ok = true;
+		break;
+	}
+	/* ---- end rr/shelf-perf ---- */
 	case TILE_ACT_SCREEN: {
 		struct desk_output *fo = ws_focus_out(server);
 		struct wlr_output *nx = fo ? wlr_output_layout_adjacent_output(server->output_layout,
@@ -25328,6 +25387,7 @@ static int lock_open_view(const struct desk_server *server, int from)
  * painter makes them again when it is not (the hour, the weather, the
  * screen, the level). Not while a move is under way: its film is in use. */
 #define LOCK_FILMS_AFTER_S 60.0   /* after the lamp is up, before the door is filmed ahead */
+#define LOCK_FILMS_REST_S 2.0     /* rr/shelf-perf: the hand still that long, unlocked */
 
 static void lock_films(struct desk_server *server)
 {
@@ -25346,6 +25406,17 @@ static void lock_films(struct desk_server *server)
 			|| monotonic_sec() - server->lamp_up_at < LOCK_FILMS_AFTER_S)) {
 		return;
 	}
+	/* ---- rr/shelf-perf: and not while somebody is at work ----
+	 * Asked again for a door that has changed (the hour, the weather, the
+	 * screen), the board is painted and the room it opens on drawn on this
+	 * thread for the film to be made from: 130 to 280 ms in one go on a big
+	 * screen (2026-11-26, the owner's log), a frame of the bookcase that
+	 * stood still while a book was being read. Unlocked, it waits for the
+	 * hand to have rested a while. */
+	if (!locked(server) && real_sec() - server->idle_at < LOCK_FILMS_REST_S) {
+		return;
+	}
+	/* ---- end rr/shelf-perf ---- */
 	if (locked(server) && (server->lock_walk || server->lock_leaving || server->lock_film
 			|| server->lock_phase != LOCK_SHUT || server->lock_check_at > 0.0
 			|| server->lock_fail_at > 0.0)) {
@@ -38495,6 +38566,27 @@ int main(int argc, char **argv)
 		wlr_log(WLR_ERROR, "failed to create renderer");
 		return 1;
 	}
+	/* ---- rr/shelf-perf: the renderer's context left current ----
+	 * wlroots makes its context current for every pass, texture upload and
+	 * texture freed, and puts back what was current before: nothing, so
+	 * each of them ends in an eglMakeCurrent(EGL_NO_CONTEXT). On NVIDIA's
+	 * driver letting go of a context flushes and waits on the GPU -- spun
+	 * on, not slept -- and that wait was half of what the desk's thread did
+	 * with the bookcase open (perf, 2026-11-26: 1801 of 1920 driver samples
+	 * under wlr_egl_restore_context). Left current, what wlroots puts back
+	 * is its own context, which the driver takes as already there. The
+	 * other contexts the desk makes (gpu.c) put back whatever was current,
+	 * so this one again. */
+#ifdef DESK_HAVE_GPU
+	if (wlr_renderer_is_gles2(server.renderer)) {
+		struct wlr_egl *egl = wlr_gles2_renderer_get_egl(server.renderer);
+		if (!eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE,
+				wlr_egl_get_context(egl))) {
+			wlr_log(WLR_INFO, "the renderer's context could not be left current");
+		}
+	}
+#endif
+	/* ---- end rr/shelf-perf ---- */
 	server.soft_render = wlr_renderer_is_pixman(server.renderer);
 	if (server.soft_render) {
 		wlr_log(WLR_INFO, "the screen is put together on the processor (pixman)");

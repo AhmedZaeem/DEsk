@@ -159,6 +159,28 @@ desk-ctl do pointer $((px + pw / 2)) $((py + ph / 2)) >/dev/null; settle
 q | grep -q "\"title\":\"$t\"[^}]*\"focused\":true" && pass "the keys follow the pointer (to $t)" \
 	|| fail "focus did not follow the pointer to $t"
 
+# ---- rr/shelf-perf: the bookcase driven from desk-ctl, the apps book browsed ----
+desk-ctl do click middle >/dev/null 2>&1; [ $? -ne 0 ] && pass "click is left or right only" \
+	|| fail "click middle accepted"
+desk-ctl do scroll sideways >/dev/null 2>&1; [ $? -ne 0 ] && pass "scroll wants how far" \
+	|| fail "scroll sideways accepted"
+desk-ctl do shelf >/dev/null; settle 3
+shot 20-shelf
+# the book of every program stands at the end of the row
+desk-ctl do pointer 1283 278 >/dev/null; settle 1
+desk-ctl do click >/dev/null && pass "a click from desk-ctl" || fail "click refused"
+settle 3
+shot 21-book-open
+for i in 1 2 3; do desk-ctl do scroll 15 >/dev/null || fail "scroll refused"; sleep 0.3; done
+for y in 360 420 480 540 600; do desk-ctl do pointer 520 $y >/dev/null; sleep 0.1; done
+settle 2
+shot 22-book-turned
+desk-ctl do scroll -15 >/dev/null; settle 1
+desk-ctl do shelf >/dev/null; settle 2
+kill -0 "$desk_pid" 2>/dev/null && pass "the desk came through the bookcase" \
+	|| fail "the desk died in the bookcase"
+# ---- end rr/shelf-perf ----
+
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"

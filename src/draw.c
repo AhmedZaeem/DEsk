@@ -12458,6 +12458,7 @@ static void show_text_as(cairo_t *cr, enum desk_font role, const char *s, double
 	cairo_save(cr);
 	desk_font_select(cr, role, s, bold, false);
 	cairo_set_font_size(cr, size);
+	desk_font_keep(cr);   /* rr/shelf-perf */
 	cairo_text_extents_t ext;
 	cairo_text_extents(cr, s, &ext);
 	double tx = x;
@@ -12488,10 +12489,12 @@ static void show_text_fit_to(cairo_t *cr, enum desk_font role, const char *s, do
 	char clean[1024];
 	s = utf8_clean(s, clean, sizeof clean);
 	cairo_save(cr);
-	desk_font_select(cr, role, s, bold, false);
 	double use = size;
 	for (int i = 0; i < 24; i++) {
+		/* rr/shelf-perf: chosen again for each size, and kept (desk_font_keep) */
+		desk_font_select(cr, role, s, bold, false);
 		cairo_set_font_size(cr, use);
+		desk_font_keep(cr);
 		cairo_text_extents_t ext;
 		cairo_text_extents(cr, s, &ext);
 		if (ext.width <= max_w || use < size * least) {
@@ -19737,78 +19740,34 @@ static void warp_run_exact(const double *m, double bu, double bv, double bw, int
 	}
 }
 
-/* Lay picture src -- its pixel (0, 0) at x0, y0 of the flat drawing, kx
- * pixels to its unit -- into cr's target through map (flat drawing to
- * cr's user space), faded by alpha. Each pixel of the target looks back
- * through the map into the picture and takes it there, bilinearly; past
- * its edge the picture is clear, which gives its edges their softness. */
-static void warp_paint(cairo_t *cr, cairo_surface_t *src, double x0, double y0, double kx,
-	const struct hmat *map, double alpha)
+/* ---- rr/shelf-perf: the warp's rows, shared out ------------------------
+ *
+ * Each row of the target looks back into the picture by itself, so the
+ * rows are handed out a band at a time to helpers as well as the thread
+ * that asked (2026-11-26: laying the book held open into the view was a
+ * third of drawing it, 25 ms of the 80, and two thirds of each frame of a
+ * leaf going over). Which thread does a row changes nothing in it. */
+struct warp_job {
+	const double *m;
+	int x_0, x_1, y_0, y_1;
+	const unsigned char *sp;
+	int ss, iw, ih;
+	unsigned ka;
+	unsigned char *dp;
+	int ds;
+	bool exact;
+	atomic_int next;
+};
+
+static void warp_rows(const struct warp_job *j, int ya, int yb)
 {
-	cairo_surface_t *dst = cairo_get_target(cr);
-	if (cairo_surface_get_type(dst) != CAIRO_SURFACE_TYPE_IMAGE
-		|| cairo_image_surface_get_format(dst) != CAIRO_FORMAT_ARGB32
-		|| cairo_image_surface_get_format(src) != CAIRO_FORMAT_ARGB32 || alpha <= 0.0) {
-		return;
-	}
-	int iw = cairo_image_surface_get_width(src), ih = cairo_image_surface_get_height(src);
-	int dw = cairo_image_surface_get_width(dst), dh = cairo_image_surface_get_height(dst);
-	/* picture pixels -> flat drawing -> user space -> device: one map */
-	cairo_matrix_t u2d;
-	cairo_get_matrix(cr, &u2d);
-	double dxo, dyo;
-	cairo_surface_get_device_offset(dst, &dxo, &dyo);
-	struct hmat pic = { { 1.0 / kx, 0.0, x0, 0.0, 1.0 / kx, y0, 0.0, 0.0, 1.0 } };
-	struct hmat dev = { { u2d.xx, u2d.xy, u2d.x0 + dxo, u2d.yx, u2d.yy, u2d.y0 + dyo,
-		0.0, 0.0, 1.0 } };
-	struct hmat t1, all;
-	for (int r = 0; r < 3; r++) {
-		for (int c = 0; c < 3; c++) {
-			t1.m[r * 3 + c] = map->m[r * 3] * pic.m[c] + map->m[r * 3 + 1] * pic.m[3 + c]
-				+ map->m[r * 3 + 2] * pic.m[6 + c];
-		}
-	}
-	for (int r = 0; r < 3; r++) {
-		for (int c = 0; c < 3; c++) {
-			all.m[r * 3 + c] = dev.m[r * 3] * t1.m[c] + dev.m[r * 3 + 1] * t1.m[3 + c]
-				+ dev.m[r * 3 + 2] * t1.m[6 + c];
-		}
-	}
-	struct hmat inv;
-	if (!hmat_invert(&all, &inv)) {
-		return;
-	}
-	/* where the picture lands, to the pixel */
-	double bx0 = 1e30, by0 = 1e30, bx1 = -1e30, by1 = -1e30;
-	const double cu[4] = { 0, iw, iw, 0 }, cv[4] = { 0, 0, ih, ih };
-	for (int i = 0; i < 4; i++) {
-		double X, Y;
-		hmat_apply(&all, cu[i], cv[i], &X, &Y);
-		bx0 = fmin(bx0, X);
-		by0 = fmin(by0, Y);
-		bx1 = fmax(bx1, X);
-		by1 = fmax(by1, Y);
-	}
-	int x_0 = (int)floor(bx0) - 1, y_0 = (int)floor(by0) - 1;
-	int x_1 = (int)ceil(bx1) + 1, y_1 = (int)ceil(by1) + 1;
-	x_0 = x_0 < 0 ? 0 : x_0;
-	y_0 = y_0 < 0 ? 0 : y_0;
-	x_1 = x_1 > dw ? dw : x_1;
-	y_1 = y_1 > dh ? dh : y_1;
-	if (x_1 <= x_0 || y_1 <= y_0) {
-		return;
-	}
-	cairo_surface_flush(dst);
-	cairo_surface_flush(src);
-	const unsigned char *sp = cairo_image_surface_get_data(src);
-	unsigned char *dp = cairo_image_surface_get_data(dst);
-	int ss = cairo_image_surface_get_stride(src), ds = cairo_image_surface_get_stride(dst);
-	unsigned ka = (unsigned)lround(clampf(alpha, 0.0, 1.0) * 256.0);
-	const double *m = inv.m;
-	/* DESK_WARP_EXACT: every pixel worked out on its own, as it was, to
-	 * hold the stepped one against */
-	bool exact = getenv("DESK_WARP_EXACT") != NULL;
-	for (int y = y_0; y < y_1; y++) {
+	const double *m = j->m;
+	const int x_0 = j->x_0, x_1 = j->x_1, iw = j->iw, ih = j->ih, ss = j->ss, ds = j->ds;
+	const unsigned char *sp = j->sp;
+	unsigned char *dp = j->dp;
+	const unsigned ka = j->ka;
+	const bool exact = j->exact;
+	for (int y = ya; y < yb; y++) {
 		uint32_t *row = (uint32_t *)(dp + (size_t)y * ds);
 		double Y = y + 0.5;
 		/* Along a row each of u, v and w goes in a straight line, so where
@@ -19878,6 +19837,196 @@ static void warp_paint(cairo_t *cr, cairo_surface_t *src, double x0, double y0, 
 			}
 		}
 	}
+}
+
+#define WARP_BAND 16
+#define WARP_HELPERS_MAX 6
+
+static struct {
+	pthread_once_t once;
+	pthread_mutex_t m;     /* what follows */
+	pthread_mutex_t use;   /* one warp shared out at a time */
+	pthread_cond_t go, done;
+	struct warp_job *job;
+	unsigned gen;
+	int helpers, joined, busy;
+} g_warp = { PTHREAD_ONCE_INIT, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
+	PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, NULL, 0, 0, 0, 0 };
+
+/* bands of the job's rows, until there are none left */
+static void warp_take(struct warp_job *j)
+{
+	int rows = j->y_1 - j->y_0;
+	for (;;) {
+		int y = atomic_fetch_add(&j->next, WARP_BAND);
+		if (y >= rows) {
+			return;
+		}
+		int yb = j->y_0 + y + WARP_BAND;
+		warp_rows(j, j->y_0 + y, yb < j->y_1 ? yb : j->y_1);
+	}
+}
+
+static void *warp_helper(void *arg)
+{
+	(void)arg;
+	unsigned seen = 0;
+	pthread_mutex_lock(&g_warp.m);
+	for (;;) {
+		while (g_warp.gen == seen) {
+			pthread_cond_wait(&g_warp.go, &g_warp.m);
+		}
+		seen = g_warp.gen;
+		struct warp_job *j = g_warp.job;
+		g_warp.joined++;
+		g_warp.busy++;
+		pthread_mutex_unlock(&g_warp.m);
+		warp_take(j);
+		pthread_mutex_lock(&g_warp.m);
+		g_warp.busy--;
+		if (g_warp.joined == g_warp.helpers && g_warp.busy == 0) {
+			pthread_cond_broadcast(&g_warp.done);
+		}
+	}
+	return NULL;
+}
+
+/* as many helpers as there are processors to spare, up to six;
+ * DESK_WARP_THREADS says how many (0: none) */
+static void warp_pool_start(void)
+{
+	long n = sysconf(_SC_NPROCESSORS_ONLN) - 1;
+	const char *e = getenv("DESK_WARP_THREADS");
+	if (e && *e) {
+		n = strtol(e, NULL, 10);
+	}
+	n = n < 0 ? 0 : n > WARP_HELPERS_MAX ? WARP_HELPERS_MAX : n;
+	int up = 0;
+	for (long i = 0; i < n; i++) {
+		pthread_attr_t at;
+		pthread_attr_init(&at);
+		pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+		pthread_attr_setstacksize(&at, 256 * 1024);
+		pthread_t th;
+		/* helpers hear nothing of the desk's signals */
+		sigset_t all, was;
+		sigfillset(&all);
+		pthread_sigmask(SIG_SETMASK, &all, &was);
+		if (pthread_create(&th, &at, warp_helper, NULL) == 0) {
+			up++;
+		}
+		pthread_sigmask(SIG_SETMASK, &was, NULL);
+		pthread_attr_destroy(&at);
+	}
+	pthread_mutex_lock(&g_warp.m);
+	g_warp.helpers = up;
+	pthread_mutex_unlock(&g_warp.m);
+}
+
+static void warp_run(struct warp_job *j)
+{
+	long px = (long)(j->x_1 - j->x_0) * (j->y_1 - j->y_0);
+	atomic_init(&j->next, 0);
+	if (px < 65536) {
+		warp_rows(j, j->y_0, j->y_1);
+		return;
+	}
+	pthread_once(&g_warp.once, warp_pool_start);
+	/* a warp already shared out (from another thread): this one alone */
+	if (g_warp.helpers <= 0 || pthread_mutex_trylock(&g_warp.use) != 0) {
+		warp_rows(j, j->y_0, j->y_1);
+		return;
+	}
+	pthread_mutex_lock(&g_warp.m);
+	g_warp.job = j;
+	g_warp.joined = 0;
+	g_warp.gen++;
+	pthread_cond_broadcast(&g_warp.go);
+	pthread_mutex_unlock(&g_warp.m);
+	warp_take(j);
+	/* every helper has seen this one before it is let go */
+	pthread_mutex_lock(&g_warp.m);
+	while (g_warp.joined < g_warp.helpers || g_warp.busy > 0) {
+		pthread_cond_wait(&g_warp.done, &g_warp.m);
+	}
+	g_warp.job = NULL;
+	pthread_mutex_unlock(&g_warp.m);
+	pthread_mutex_unlock(&g_warp.use);
+}
+/* ---- end rr/shelf-perf ---- */
+
+/* Lay picture src -- its pixel (0, 0) at x0, y0 of the flat drawing, kx
+ * pixels to its unit -- into cr's target through map (flat drawing to
+ * cr's user space), faded by alpha. Each pixel of the target looks back
+ * through the map into the picture and takes it there, bilinearly; past
+ * its edge the picture is clear, which gives its edges their softness. */
+static void warp_paint(cairo_t *cr, cairo_surface_t *src, double x0, double y0, double kx,
+	const struct hmat *map, double alpha)
+{
+	cairo_surface_t *dst = cairo_get_target(cr);
+	if (cairo_surface_get_type(dst) != CAIRO_SURFACE_TYPE_IMAGE
+		|| cairo_image_surface_get_format(dst) != CAIRO_FORMAT_ARGB32
+		|| cairo_image_surface_get_format(src) != CAIRO_FORMAT_ARGB32 || alpha <= 0.0) {
+		return;
+	}
+	int iw = cairo_image_surface_get_width(src), ih = cairo_image_surface_get_height(src);
+	int dw = cairo_image_surface_get_width(dst), dh = cairo_image_surface_get_height(dst);
+	/* picture pixels -> flat drawing -> user space -> device: one map */
+	cairo_matrix_t u2d;
+	cairo_get_matrix(cr, &u2d);
+	double dxo, dyo;
+	cairo_surface_get_device_offset(dst, &dxo, &dyo);
+	struct hmat pic = { { 1.0 / kx, 0.0, x0, 0.0, 1.0 / kx, y0, 0.0, 0.0, 1.0 } };
+	struct hmat dev = { { u2d.xx, u2d.xy, u2d.x0 + dxo, u2d.yx, u2d.yy, u2d.y0 + dyo,
+		0.0, 0.0, 1.0 } };
+	struct hmat t1, all;
+	for (int r = 0; r < 3; r++) {
+		for (int c = 0; c < 3; c++) {
+			t1.m[r * 3 + c] = map->m[r * 3] * pic.m[c] + map->m[r * 3 + 1] * pic.m[3 + c]
+				+ map->m[r * 3 + 2] * pic.m[6 + c];
+		}
+	}
+	for (int r = 0; r < 3; r++) {
+		for (int c = 0; c < 3; c++) {
+			all.m[r * 3 + c] = dev.m[r * 3] * t1.m[c] + dev.m[r * 3 + 1] * t1.m[3 + c]
+				+ dev.m[r * 3 + 2] * t1.m[6 + c];
+		}
+	}
+	struct hmat inv;
+	if (!hmat_invert(&all, &inv)) {
+		return;
+	}
+	/* where the picture lands, to the pixel */
+	double bx0 = 1e30, by0 = 1e30, bx1 = -1e30, by1 = -1e30;
+	const double cu[4] = { 0, iw, iw, 0 }, cv[4] = { 0, 0, ih, ih };
+	for (int i = 0; i < 4; i++) {
+		double X, Y;
+		hmat_apply(&all, cu[i], cv[i], &X, &Y);
+		bx0 = fmin(bx0, X);
+		by0 = fmin(by0, Y);
+		bx1 = fmax(bx1, X);
+		by1 = fmax(by1, Y);
+	}
+	int x_0 = (int)floor(bx0) - 1, y_0 = (int)floor(by0) - 1;
+	int x_1 = (int)ceil(bx1) + 1, y_1 = (int)ceil(by1) + 1;
+	x_0 = x_0 < 0 ? 0 : x_0;
+	y_0 = y_0 < 0 ? 0 : y_0;
+	x_1 = x_1 > dw ? dw : x_1;
+	y_1 = y_1 > dh ? dh : y_1;
+	if (x_1 <= x_0 || y_1 <= y_0) {
+		return;
+	}
+	cairo_surface_flush(dst);
+	cairo_surface_flush(src);
+	const unsigned char *sp = cairo_image_surface_get_data(src);
+	unsigned char *dp = cairo_image_surface_get_data(dst);
+	int ss = cairo_image_surface_get_stride(src), ds = cairo_image_surface_get_stride(dst);
+	unsigned ka = (unsigned)lround(clampf(alpha, 0.0, 1.0) * 256.0);
+	/* DESK_WARP_EXACT: every pixel worked out on its own, as it was, to
+	 * hold the stepped one against */
+	struct warp_job job = { inv.m, x_0, x_1, y_0, y_1, sp, ss, iw, ih, ka, dp, ds,
+		getenv("DESK_WARP_EXACT") != NULL, 0 };
+	warp_run(&job);   /* rr/shelf-perf: shared out */
 	cairo_surface_mark_dirty_rectangle(dst, x_0, y_0, x_1 - x_0, y_1 - y_0);
 }
 
@@ -19938,8 +20087,19 @@ static void held_board_edges(cairo_t *cr, const struct turn3 *t, double x, doubl
 /* A face held up, x, y, w by h of its flat drawing, in the lamps' light:
  * darker or lighter as it is turned from square to them, and its foot a
  * little darker than its head. */
+/* rr/shelf-perf: which of its two fills (1 the shade, 2 the shine), so
+ * each can be kept by itself (held_face_light_kept) */
+static void held_face_light_parts(cairo_t *cr, const struct turn3 *t, double x, double y,
+	double w, double h, double foot, int parts);
+
 static void held_face_light(cairo_t *cr, const struct turn3 *t, double x, double y, double w,
 	double h, double foot)
+{
+	held_face_light_parts(cr, t, x, y, w, h, foot, 3);
+}
+
+static void held_face_light_parts(cairo_t *cr, const struct turn3 *t, double x, double y,
+	double w, double h, double foot, int parts)
 {
 	double lit = turn3_lit(t, 0.0, 0.0, -1.0, HELD_LIGHT_X, HELD_LIGHT_Y, HELD_LIGHT_Z);
 	double lit0 = fmax(-HELD_LIGHT_Z / sqrt(HELD_LIGHT_X * HELD_LIGHT_X
@@ -19962,15 +20122,123 @@ static void held_face_light(cairo_t *cr, const struct turn3 *t, double x, double
 	cairo_pattern_add_color_stop_rgba(gr, 0.0, 0.0, 0.0, 0.0, a0);
 	cairo_pattern_add_color_stop_rgba(gr, 1.0, 0.0, 0.0, 0.0, a1);
 	cairo_set_source(cr, gr);
-	cairo_fill_preserve(cr);
+	if (parts & 1) {
+		cairo_fill_preserve(cr);
+	}
 	cairo_pattern_destroy(gr);
-	if (dark < 0.0) {
+	if (dark < 0.0 && (parts & 2)) {
 		cairo_set_source_rgba(cr, 1.0, 0.97, 0.90, -dark * 0.20);
 		cairo_fill(cr);
 	}
 	cairo_new_path(cr);
 	cairo_restore(cr);
 }
+
+/* ---- rr/shelf-perf: the held book's light, kept --------------------------
+ *
+ * The book held open is lit the same way whatever is on its pages: the
+ * same quad, the same gradient, through the same transform onto a target
+ * the same size. Filled with a gradient a pixel at a time, it was a third
+ * of each still of the book (2026-11-26: 25 ms of 80 at 1920x1080). So it
+ * is filled once onto clear, at the target's own pixels, and laid over
+ * after that: the gradient's colour at a pixel, cut by the quad's edge
+ * there, over what is under; a face turned towards the lamp has its shine
+ * kept the same way and laid over that. Inside the quad it is the same
+ * sum the fill does and the same pixels; on its edge, where a pixel is
+ * only partly in it, cairo rounds the two ways differently -- at 1920x1080
+ * five pixels of the two million, by 4 in 255 at most (tests/shelf-test.c
+ * holds it to that). Not through a clip, or onto a target moved by a
+ * device offset; those are filled as before. */
+static struct {
+	pthread_mutex_t lock;
+	cairo_surface_t *s[2];   /* the shade, and the shine (or none) */
+	cairo_matrix_t m;
+	int dw, dh;
+	struct turn3 t;
+	double r[5];
+} g_held_light = { PTHREAD_MUTEX_INITIALIZER, { NULL, NULL }, { 0, 0, 0, 0, 0, 0 }, 0, 0,
+	{ 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } };
+
+static bool held_light_whole_target(cairo_t *cr, int dw, int dh)
+{
+	cairo_rectangle_list_t *rl = cairo_copy_clip_rectangle_list(cr);
+	bool whole = false;
+	if (rl->status == CAIRO_STATUS_SUCCESS && rl->num_rectangles == 1) {
+		double x0 = rl->rectangles[0].x, y0 = rl->rectangles[0].y;
+		double x1 = x0 + rl->rectangles[0].width, y1 = y0 + rl->rectangles[0].height;
+		cairo_user_to_device(cr, &x0, &y0);
+		cairo_user_to_device(cr, &x1, &y1);
+		whole = fmin(x0, x1) <= 0.0 && fmin(y0, y1) <= 0.0 && fmax(x0, x1) >= dw
+			&& fmax(y0, y1) >= dh;
+	}
+	cairo_rectangle_list_destroy(rl);
+	return whole;
+}
+
+static void held_face_light_kept(cairo_t *cr, const struct turn3 *t, double x, double y,
+	double w, double h, double foot)
+{
+	cairo_surface_t *dst = cairo_get_target(cr);
+	bool image = cairo_surface_get_type(dst) == CAIRO_SURFACE_TYPE_IMAGE;
+	double dxo = 0.0, dyo = 0.0;
+	if (image) {
+		cairo_surface_get_device_offset(dst, &dxo, &dyo);
+	}
+	int dw = image ? cairo_image_surface_get_width(dst) : 0;
+	int dh = image ? cairo_image_surface_get_height(dst) : 0;
+	/* DESK_HELD_LIGHT=fill: filled every time, as it was, to hold the kept
+	 * one against */
+	const char *how = getenv("DESK_HELD_LIGHT");
+	if (!image || dxo != 0.0 || dyo != 0.0 || (how && !strcmp(how, "fill"))
+		|| cairo_image_surface_get_format(dst) != CAIRO_FORMAT_ARGB32
+		|| (long)dw * dh < 65536 || cairo_get_operator(cr) != CAIRO_OPERATOR_OVER
+		|| !held_light_whole_target(cr, dw, dh)
+		|| pthread_mutex_trylock(&g_held_light.lock) != 0) {
+		held_face_light(cr, t, x, y, w, h, foot);
+		return;
+	}
+	cairo_matrix_t m;
+	cairo_get_matrix(cr, &m);
+	double r[5] = { x, y, w, h, foot };
+	if (!g_held_light.s[0] || g_held_light.dw != dw || g_held_light.dh != dh
+		|| memcmp(&g_held_light.m, &m, sizeof m) != 0
+		|| memcmp(&g_held_light.t, t, sizeof *t) != 0
+		|| memcmp(g_held_light.r, r, sizeof r) != 0) {
+		for (int i = 0; i < 2; i++) {
+			if (g_held_light.s[i]) {
+				cairo_surface_destroy(g_held_light.s[i]);
+				g_held_light.s[i] = NULL;
+			}
+		}
+		double lit = turn3_lit(t, 0.0, 0.0, -1.0, HELD_LIGHT_X, HELD_LIGHT_Y, HELD_LIGHT_Z);
+		double lit0 = fmax(-HELD_LIGHT_Z / sqrt(HELD_LIGHT_X * HELD_LIGHT_X
+			+ HELD_LIGHT_Y * HELD_LIGHT_Y + HELD_LIGHT_Z * HELD_LIGHT_Z), 1e-3);
+		bool shine = clampf(1.0 - lit / lit0, -0.6, 0.6) < 0.0;
+		for (int i = 0; i < (shine ? 2 : 1); i++) {
+			cairo_surface_t *ls = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, dw, dh);
+			cairo_t *lc = cairo_create(ls);
+			cairo_set_matrix(lc, &m);
+			held_face_light_parts(lc, t, x, y, w, h, foot, 1 << i);
+			cairo_destroy(lc);
+			cairo_surface_flush(ls);
+			g_held_light.s[i] = ls;
+		}
+		g_held_light.dw = dw;
+		g_held_light.dh = dh;
+		g_held_light.m = m;
+		g_held_light.t = *t;
+		memcpy(g_held_light.r, r, sizeof r);
+	}
+	cairo_save(cr);
+	cairo_identity_matrix(cr);
+	for (int i = 0; i < 2 && g_held_light.s[i]; i++) {
+		cairo_set_source_surface(cr, g_held_light.s[i], 0.0, 0.0);
+		cairo_paint(cr);
+	}
+	cairo_restore(cr);
+	pthread_mutex_unlock(&g_held_light.lock);
+}
+/* ---- end rr/shelf-perf ---- */
 
 /* ---- taken off the shelf and opened ----
  *
@@ -22246,6 +22514,7 @@ static void book_font_as(cairo_t *cr, const char *family, double size, bool bold
 	cairo_select_font_face(cr, family, italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
 		bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
 	cairo_set_font_size(cr, size);
+	desk_font_keep(cr);   /* rr/shelf-perf */
 }
 
 static void book_font(cairo_t *cr, double size, bool bold, bool italic)
@@ -23640,7 +23909,7 @@ static void book_draw(cairo_t *cr, int w, int h, const struct desk_book_look *lk
 		if (turn3_hmat(&t, box[0], box[1], box[2], box[3], &map)) {
 			warp_paint(cr, img, box[0], box[1], k, &map, 1.0);
 		}
-		held_face_light(cr, &t, g.bx, g.by, g.bw, g.bh, 0.06);
+		held_face_light_kept(cr, &t, g.bx, g.by, g.bw, g.bh, 0.06);   /* rr/shelf-perf */
 		cairo_surface_destroy(img);
 	}
 	g_light = lamp_was;

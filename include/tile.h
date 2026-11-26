@@ -115,6 +115,10 @@ enum tile_act {
 	TILE_ACT_SCREEN,         /* the keys and pointer to the screen that way */
 	TILE_ACT_TO_SCREEN,      /* the front sheet to the screen that way, into the stack shown there */
 	TILE_ACT_POINTER,        /* the pointer to X Y on the layout, as a mouse would take it (for tests) */
+	/* ---- rr/shelf-perf: test-only, to drive the bookcase from desk-ctl ---- */
+	TILE_ACT_CLICK,          /* a click where the pointer is: "click" (left) or "click right" (for tests) */
+	TILE_ACT_SCROLL,         /* a turn of the wheel where the pointer is: "scroll 15" down, "scroll -15" up (for tests) */
+	/* ---- end rr/shelf-perf ---- */
 	TILE_ACT_COUNT,
 };
 

@@ -1,9 +1,10 @@
 /* DEsk by day, for GTK 4 and libadwaita: paper, ink and brass.
  *
- * The desk's colours (../colours/paper.css) and how they are drawn
- * (desk.css). GTK 4's own theme takes it from gtk.css; it is also what a
+ * The desk's colours (../colours/paper.css), how they are drawn (desk.css)
+ * and what GTK 4's own theme says more particularly (particular.css). GTK 4's own theme takes it from gtk.css; it is also what a
  * user imports into their own ~/.config/gtk-4.0/gtk.css for libadwaita's
  * programs (README) -- ink.css next to it is the same at night. */
 
 @import url("../colours/paper.css");
 @import url("desk.css");
+@import url("particular.css");

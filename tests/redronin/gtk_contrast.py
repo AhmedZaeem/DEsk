@@ -17,10 +17,8 @@ A thing with a fill and an edge (a|b) passes on the better of the two.
 A translucent colour is laid over the surface it sits on before measuring.
 Both palettes must define the same names (one set of rules draws both).
 
-Ink, the night variant, has to pass everything. Paper is the day look as
-it was before ink existed and is kept pixel for pixel, so the pairs it
-already failed are listed in PAPER_KNOWN and reported, not failed; any
-other paper failure fails the run.
+Both variants have to pass everything (KNOWN would list a pair that may
+fall short; it is empty).
 
 Usage: tests/redronin/gtk_contrast.py [-v]     exit 0 = all pass
 """
@@ -125,27 +123,9 @@ PAIRS = [
 
 MINIMUM = {"text": 4.5, "ui": 3.0, "info": 0.0}
 
-# paper's pairs that fell short before ink existed (the day look is kept
-# exactly; see the module's docstring)
-PAPER_KNOWN = {
-    ("theme_selected_fg_color", "theme_selected_bg_color"),
-    ("theme_unfocused_selected_fg_color", "theme_unfocused_selected_bg_color"),
-    ("warning_color", "theme_bg_color"),
-    ("success_color", "theme_bg_color"),
-    ("desk_knob_bottom|desk_knob_border", "desk_switch_bg"),
-    ("desk_on_brass", "desk_brass_top"),
-    ("desk_on_brass", "desk_brass_mid"),
-    ("desk_on_brass", "desk_brass"),
-    ("desk_on_brass", "desk_brass_hover_top"),
-    ("desk_on_shu", "desk_shu_top over desk_shu_bg"),
-    ("desk_on_error", "desk_error_bg"),
-    ("accent_fg_color", "accent_bg_color"),
-    ("warning_fg_color", "warning_bg_color"),
-    ("desk_entry_border", "theme_base_color"),
-    ("desk_check_border", "theme_bg_color"),
-    ("desk_scroll", "theme_base_color"),
-    ("desk_scroll", "theme_bg_color"),
-}
+# pairs a variant may fall short on, reported but not failed: none. (Paper
+# fell short on 17 before its brass was aged and its edges deepened.)
+KNOWN = set()
 
 # At night brass and shu are drawn from the names GTK knows, so that a user's
 # stylesheet that recolours the accent or destructive buttons recolours them
@@ -266,7 +246,7 @@ def main():
                 status = "info"
             elif r >= need:
                 status = "ok"
-            elif variant == "paper" and (fg, bg) in PAPER_KNOWN:
+            elif (fg, bg) in KNOWN:
                 status = "known"
             else:
                 status = "FAIL"

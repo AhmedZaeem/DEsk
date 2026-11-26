@@ -6,7 +6,7 @@
  * which would otherwise be its neutral grey -- the one cold thing on the
  * desk). GTK 4's own theme takes it from gtk-dark.css; a user who prefers
  * dark can import it into their own ~/.config/gtk-4.0/gtk.css instead of
- * paper.css (README). */
+ * paper.css (README), which is drawn the same way by day. */
 
 @import url("../colours/ink.css");
 @import url("desk.css");

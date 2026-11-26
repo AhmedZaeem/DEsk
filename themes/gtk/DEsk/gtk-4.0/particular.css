@@ -5,11 +5,11 @@
  * desk.css's, in its own grey and blue; without these, a popover, or any
  * window that is not the one in front -- most windows on a desk, most of
  * the time -- would fall back to it. Here are the same things, said as
- * particularly, in the desk's named colours.
+ * particularly, in the desk's named colours. (By day a popover is now the
+ * desk's cream, #f8f2e5, where it was GTK's white.)
  *
- * ink.css imports it after desk.css. Only names, so it would serve paper as
- * well; paper.css does not import it yet, because the day look is kept
- * pixel for pixel as it was. */
+ * paper.css and ink.css import it after desk.css; only names, so it serves
+ * day and night alike. */
 
 /* ---- popovers and menus: lacquer raised towards the lamp ---- */
 
@@ -182,7 +182,7 @@ infobar > revealer > box button,
 infobar:backdrop > revealer > box button,
 infobar > revealer > box button:backdrop {
 	background-color: @desk_button_bottom;
-	background-image: linear-gradient(to bottom, @desk_sheen, transparent);
+	background-image: linear-gradient(to bottom, @desk_sheen, alpha(@desk_sheen, 0));
 	border-color: @desk_button_border;
 	color: @theme_fg_color;
 	box-shadow: inset 0 1px @desk_button_gleam, 0 1px @desk_button_drop;

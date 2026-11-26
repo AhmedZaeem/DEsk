@@ -12,3 +12,8 @@
 @import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained.css");
 @import url("../colours/paper.css");
 @import url("desk.css");
+@import url("particular.css");
+
+/* Adwaita marks the chosen notebook tab in its blue: brass, as GTK 4's
+ * tabs are (the same selectors, so the same file). */
+@import url("../gtk-4.0/tabs.css");

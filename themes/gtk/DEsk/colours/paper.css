@@ -15,7 +15,7 @@
 @define-color theme_text_color #2b2116;
 @define-color theme_bg_color #efe6d3;
 @define-color theme_base_color #fbf7ee;
-@define-color theme_selected_bg_color #a8783a;
+@define-color theme_selected_bg_color #8a6230;
 @define-color theme_selected_fg_color #fffaf0;
 @define-color insensitive_bg_color #ebe2cf;
 @define-color insensitive_fg_color #9a8b72;
@@ -24,16 +24,16 @@
 @define-color theme_unfocused_text_color #2b2116;
 @define-color theme_unfocused_bg_color #efe6d3;
 @define-color theme_unfocused_base_color #fbf7ee;
-@define-color theme_unfocused_selected_bg_color #b8956a;
+@define-color theme_unfocused_selected_bg_color #8d6c43;
 @define-color theme_unfocused_selected_fg_color #fffaf0;
 @define-color unfocused_insensitive_color #9a8b72;
 @define-color borders #c4ad86;
 @define-color unfocused_borders #cdb994;
-@define-color warning_color #b9731c;
+@define-color warning_color #905a16;
 @define-color error_color #b23a2a;
-@define-color success_color #3f7a4a;
+@define-color success_color #3b7145;
 
-@define-color accent_bg_color #a8783a;
+@define-color accent_bg_color #8a6230;
 @define-color accent_fg_color #fffaf0;
 @define-color accent_color #85592a;
 @define-color destructive_bg_color #a33826;
@@ -41,7 +41,7 @@
 @define-color destructive_color #b23a2a;
 @define-color success_bg_color #3f7a4a;
 @define-color success_fg_color #fffaf0;
-@define-color warning_bg_color #b9731c;
+@define-color warning_bg_color #a16418;
 @define-color warning_fg_color #fffaf0;
 @define-color error_bg_color #b23a2a;
 @define-color error_fg_color #fffaf0;
@@ -120,13 +120,14 @@
 @define-color desk_flat_checked_bottom #d9c393;
 @define-color desk_flat_checked_border #a1855a;
 
-/* brass, for what is chosen or on */
-@define-color desk_brass_top #c99b54;
-@define-color desk_brass_mid #b4823e;
-@define-color desk_brass #a8783a;
-@define-color desk_brass_border #85592a;
-@define-color desk_brass_hover_top #d4a760;
-@define-color desk_brass_hover_border #754d22;
+/* brass, for what is chosen or on: aged a little darker than polished
+ * brass, so the paper-white written on it reads at 4.5:1 */
+@define-color desk_brass_top #936b2f;
+@define-color desk_brass_mid #8b642c;
+@define-color desk_brass #8a6230;
+@define-color desk_brass_border #6e4a1f;
+@define-color desk_brass_hover_top #936b2f;
+@define-color desk_brass_hover_border #5f3f1a;
 @define-color desk_brass_fill_top #d1a660;
 @define-color desk_on_brass #fffaf0;
 @define-color desk_brass_engrave rgba(90, 55, 15, 0.4);
@@ -134,14 +135,14 @@
 
 /* vermilion (shu), for what cannot be taken back */
 @define-color desk_shu_bg #a33826;
-@define-color desk_shu_top #c8553f;
+@define-color desk_shu_top #c04d37;
 @define-color desk_shu_bottom #a33826;
 @define-color desk_shu_border #7d2617;
 @define-color desk_on_shu #fffaf0;
 @define-color desk_on_error #fffaf0;
 
 /* what is written in */
-@define-color desk_entry_border #b8a07a;
+@define-color desk_entry_border #9b7f53;
 @define-color desk_well_shade rgba(80, 55, 25, 0.12);
 
 /* menus, what pops up, tooltips */
@@ -161,15 +162,15 @@
 @define-color desk_overview_fg #2e2318;
 
 /* scroll bars, switches, ticks, bars and sliders */
-@define-color desk_scroll #a88d63;
+@define-color desk_scroll #997f56;
 @define-color desk_scroll_hover #8f7148;
 @define-color desk_switch_bg #ddcfb2;
 @define-color desk_knob_top #fbf6ea;
 @define-color desk_knob_bottom #e8dabd;
-@define-color desk_knob_border #96784a;
+@define-color desk_knob_border #8b6f44;
 @define-color desk_check_top #fdf9f0;
 @define-color desk_check_bottom #ece0c6;
-@define-color desk_check_border #a1855a;
+@define-color desk_check_border #9a7f56;
 @define-color desk_trough_bg #e1d5bb;
 @define-color desk_trough_border #bfa67c;
 @define-color desk_slider_top #fbf5e7;
@@ -178,4 +179,4 @@
 /* the bars that bring news */
 @define-color desk_info_bg #e9dcbc;
 @define-color desk_warn_bg #e9c98a;
-@define-color desk_error_bg #c8553f;
+@define-color desk_error_bg #c04d37;

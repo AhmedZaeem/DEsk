@@ -7,9 +7,8 @@
  * are the same things, said as particularly, in the desk's named colours
  * (the unfocused ones where GTK has them).
  *
- * gtk-dark.css imports it after desk.css. Only names, so it would serve
- * paper as well; gtk.css does not import it yet, because the day look is
- * kept pixel for pixel as it was. */
+ * gtk.css and gtk-dark.css import it after desk.css; only names, so it
+ * serves paper and ink alike. */
 
 /* ---- the paper, unfocused ---- */
 
@@ -273,7 +272,7 @@ infobar.info button, infobar.question button, infobar.warning button, infobar.er
 infobar.info button:backdrop, infobar.question button:backdrop,
 infobar.warning button:backdrop, infobar.error button:backdrop {
 	background-color: @desk_button_bottom;
-	background-image: linear-gradient(to bottom, @desk_sheen, transparent);
+	background-image: linear-gradient(to bottom, @desk_sheen, alpha(@desk_sheen, 0));
 	border-color: @desk_button_border;
 	color: @theme_fg_color;
 	text-shadow: 0 1px @desk_emboss;

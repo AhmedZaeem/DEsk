@@ -257,9 +257,9 @@ matter: that is a **thing**, one file of its own. See [THINGS.md](THINGS.md).
   and `colours/ink.css` (night, `gtk-dark.css`), drawn by `gtk-3.0/desk.css`
   (on Adwaita) and `gtk-4.0/desk.css`; `particular.css` beside each says
   again, as particularly, what the base theme says more particularly than
-  `desk.css` (unfocused windows, popovers, news-bar buttons; at night only
-  for now). Only named colours in the rules. Check them with
-  `tests/redronin/gtk_contrast.py`.
+  `desk.css` (unfocused windows, popovers, news-bar buttons). Only named
+  colours in the rules. Check them with `tests/redronin/gtk_contrast.py`:
+  every text pair of both variants must reach WCAG AA.
 - Both are installed into DEsk's own dconf layer, so they never change
   another desktop's look.
 

@@ -59,6 +59,21 @@ button:link > label:backdrop {
 	color: @desk_bar_backdrop_fg;
 }
 
+/* ---- a header bar's toggles (an open menu button among them): pressed
+ * into the wood like a flat button that is on, not the base theme's flat
+ * grey under the desk's label (a user's stylesheet that gives header
+ * buttons a light label of their own keeps it on a dark piece) ---- */
+
+headerbar button.toggle:checked,
+headerbar stackswitcher button:checked,
+.titlebar:not(headerbar) button.toggle:checked,
+.titlebar:not(headerbar) stackswitcher button:checked {
+	background-image: linear-gradient(to bottom, @desk_flat_checked_top, @desk_flat_checked_bottom);
+	border-color: @desk_flat_checked_border;
+	color: @theme_fg_color;
+	box-shadow: inset 0 1px 2px @desk_press;
+}
+
 /* ---- buttons, unfocused: the same pieces, the lamp still on them ---- */
 
 button:backdrop {

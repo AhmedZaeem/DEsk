@@ -11,6 +11,7 @@ extern const struct desk_thing desk_thing_calc;
 extern const struct desk_thing desk_thing_keyboard;
 extern const struct desk_thing desk_thing_mat;
 extern const struct desk_thing desk_thing_clipboard;
+extern const struct desk_thing desk_thing_lessons;   /* Red Ronin: the dojo's lessons */
 
 const struct desk_thing *const desk_things[] = {
 	&desk_thing_phone,
@@ -19,5 +20,6 @@ const struct desk_thing *const desk_things[] = {
 	&desk_thing_keyboard,
 	&desk_thing_mat,
 	&desk_thing_clipboard,
+	&desk_thing_lessons,
 	NULL,
 };

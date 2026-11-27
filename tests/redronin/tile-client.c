@@ -8,7 +8,9 @@
  * takes the first one off the screen (a null buffer) and, on the next
  * SIGUSR2, puts the very same xdg_toplevel back up, as tray programs and
  * some clients do on minimise. SIGTERM ends it. Nothing else: no input, no
- * decorations asked for. */
+ * decorations asked for -- unless a second word, "ssd", asks the desk for its
+ * own frame (xdg-decoration, server side), as foot does: the sheet's heading
+ * is then the desk's, to be double clicked. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -23,6 +25,10 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
+#include "xdg-decoration-unstable-v1-client-protocol.h"
+
+static struct zxdg_decoration_manager_v1 *deco_mgr;
+static bool want_ssd;
 
 struct win {
 	struct wl_surface *surface;
@@ -165,6 +171,8 @@ static void reg_global(void *data, struct wl_registry *r, uint32_t name, const c
 	} else if (!strcmp(iface, xdg_wm_base_interface.name)) {
 		wm_base = wl_registry_bind(r, name, &xdg_wm_base_interface, version < 5 ? version : 5);
 		xdg_wm_base_add_listener(wm_base, &base_listener, NULL);
+	} else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name)) {
+		deco_mgr = wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
 	}
 }
 
@@ -189,12 +197,18 @@ static void win_up(struct win *v, const char *title, struct win *parent)
 	if (parent) {
 		xdg_toplevel_set_parent(v->top, parent->top);
 	}
+	if (want_ssd && deco_mgr) {
+		struct zxdg_toplevel_decoration_v1 *dd =
+			zxdg_decoration_manager_v1_get_toplevel_decoration(deco_mgr, v->top);
+		zxdg_toplevel_decoration_v1_set_mode(dd, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+	}
 	wl_surface_commit(v->surface);
 }
 
 int main(int argc, char **argv)
 {
 	const char *title = argc > 1 ? argv[1] : "tileclient";
+	want_ssd = argc > 2 && !strcmp(argv[2], "ssd");
 	struct wl_display *d = wl_display_connect(NULL);
 	if (!d) {
 		fprintf(stderr, "rr-tile-client: no Wayland display\n");

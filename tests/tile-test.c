@@ -368,6 +368,112 @@ static void test_rr_tiling(void)
 }
 /* ---- end rr/tiling ---- */
 
+/* ---- rr/tiling, the second set: masters, the master's side, the new
+ * actions and keys, double clicks ---- */
+static void test_rr_tiling2(void)
+{
+	struct tile_box area = { 0, 0, 1200, 800 }, out[8];
+	struct tile_shape sh = { 2, false, false };
+	tile_arrange_shape(TILE_LAYOUT_MASTER, area, 4, 0.5, 0, 0, &sh, out);
+	CHECK(out[0].x == 0 && out[1].x == 0 && out[0].w == 600 && out[0].h == 400
+		&& out[1].y == 400 && out[2].x == 600 && out[3].x == 600,
+		"two masters: %d,%d %dx%d / %d,%d / %d", out[0].x, out[0].y, out[0].w, out[0].h,
+		out[1].x, out[1].y, out[2].x);
+	sh = (struct tile_shape){ 1, false, true };
+	tile_arrange_shape(TILE_LAYOUT_MASTER, area, 3, 0.5, 0, 0, &sh, out);
+	CHECK(out[0].x == 600 && out[1].x == 0 && out[2].x == 0, "orientation right: master %d",
+		out[0].x);
+	sh = (struct tile_shape){ 1, true, true };
+	tile_arrange_shape(TILE_LAYOUT_MASTER, area, 3, 0.5, 0, 0, &sh, out);
+	CHECK(out[0].y == 400 && out[0].w == 1200 && out[1].y == 0, "orientation bottom: %d,%d %d",
+		out[0].x, out[0].y, out[0].w);
+	sh = (struct tile_shape){ 5, false, false };
+	tile_arrange_shape(TILE_LAYOUT_MASTER, area, 3, 0.5, 0, 0, &sh, out);
+	CHECK(out[0].w == 1200 && out[2].w == 1200 && out[2].y > out[1].y, "all masters");
+	sh = (struct tile_shape){ 2, false, false };
+	tile_arrange_shape(TILE_LAYOUT_CENTERED, area, 5, 0.4, 0, 0, &sh, out);
+	CHECK(out[0].x == out[1].x && out[0].x > 0 && out[2].x > out[0].x && out[3].x < out[0].x,
+		"centered, two masters in the middle");
+	CHECK(tile_ratio_next_preset(0.55) > 0.66 && tile_ratio_next_preset(0.7) < 0.34
+		&& tile_ratio_next_preset(1.0 / 3.0) == 0.5, "ratio presets");
+	struct tile_action a;
+	char err[200];
+	static const struct { const char *s; enum tile_act act; int arg; } P[] = {
+		{ "moveintogroup l", TILE_ACT_INTO_GROUP, 0 },
+		{ "moveoutofgroup", TILE_ACT_OUT_OF_GROUP, 0 },
+		{ "moveoutofgroup left", TILE_ACT_OUT_OF_GROUP, 1 },
+		{ "lockgroups lock", TILE_ACT_LOCK_GROUPS, 1 },
+		{ "lockactivegroup", TILE_ACT_LOCK_GROUP, -1 },
+		{ "lockactivegroup unlock", TILE_ACT_LOCK_GROUP, 0 },
+		{ "addmaster", TILE_ACT_MASTERS, 1 },
+		{ "layoutmsg removemaster", TILE_ACT_MASTERS, -1 },
+		{ "layoutmsg orientationnext", TILE_ACT_ORIENT, TILE_ORIENT_NEXT },
+		{ "layoutmsg orientationright", TILE_ACT_ORIENT, TILE_ORIENT_RIGHT },
+		{ "orientation top", TILE_ACT_ORIENT, TILE_ORIENT_TOP },
+		{ "ratio cycle", TILE_ACT_RATIO, 1 },
+		{ "fakefullscreen", TILE_ACT_FAKEFULL, 0 },
+		{ "fullscreen 1", TILE_ACT_MAXIMIZE, 0 },
+		{ "focuscurrentorlast", TILE_ACT_FOCUS_LAST, 0 },
+		{ "focusurgentorlast", TILE_ACT_FOCUS_LAST, 1 },
+		{ "bringactivetotop", TILE_ACT_TO_TOP, 0 },
+		{ "alterzorder top", TILE_ACT_TO_TOP, 0 },
+		{ "balance", TILE_ACT_BALANCE, 0 },
+		{ "layoutmsg rollnext", TILE_ACT_ROTATE, 1 },
+		{ "rotate prev", TILE_ACT_ROTATE, -1 },
+		{ "cycleprev", TILE_ACT_CYCLE, -1 },
+		{ "minimize", TILE_ACT_MINIMIZE, 0 },
+		{ "restorelast", TILE_ACT_RESTORE_LAST, 0 },
+		{ "snap left", TILE_ACT_SNAP, 0 },
+		{ "layoutmsg swapwithmaster", TILE_ACT_PROMOTE, 0 },
+	};
+	for (size_t i = 0; i < sizeof P / sizeof P[0]; i++) {
+		CHECK(tile_action_parse(P[i].s, &a, err, sizeof err) && a.act == P[i].act
+			&& a.arg == P[i].arg, "%s: %s (act %d arg %d)", P[i].s, err, a.act, a.arg);
+	}
+	CHECK(tile_action_parse("layoutmsg mfact exact 0.4", &a, err, sizeof err) && a.abs
+		&& a.num > 0.39 && a.num < 0.41, "mfact exact");
+	CHECK(tile_action_parse("button left click 2", &a, err, sizeof err) && a.count == 2
+		&& a.num == 2.0 && a.arg == TILE_BTN_LEFT, "button left click 2: %s", err);
+	CHECK(!tile_action_parse("button left click 9", &a, err, sizeof err), "click 9 refused");
+	CHECK(!tile_action_parse("lockgroups maybe", &a, err, sizeof err), "lockgroups maybe refused");
+	CHECK(!tile_action_parse("moveintogroup", &a, err, sizeof err), "moveintogroup needs a way");
+	struct tile_rule r;
+	CHECK(tile_rule_parse("app_id:x, maximize", &r, err, sizeof err) && r.fx == TILE_FX_MAXIMIZE,
+		"rule maximize");
+	CHECK(tile_rule_parse("app_id:x, maximize, fullscreen", &r, err, sizeof err)
+		&& r.fx == TILE_FX_FULLSCREEN, "rule fullscreen wins over maximize");
+	struct tile_conf c;
+	tile_conf_defaults(&c);
+	CHECK(c.heading_dc == TILE_DC_NONE && c.float_snap == TILE_SNAP_HALVES,
+		"double click and snapping as DEsk was made");
+	CHECK(tile_conf_key(&c, "heading_double_click", "maximize", err, sizeof err) && !err[0]
+		&& c.heading_dc == TILE_DC_MAXIMIZE, "heading_double_click");
+	tile_conf_key(&c, "heading_double_click", "sideways", err, sizeof err);
+	CHECK(err[0] && c.heading_dc == TILE_DC_MAXIMIZE, "a bad heading_double_click said");
+	CHECK(tile_conf_key(&c, "double_click_ms", "350", err, sizeof err) && c.dc_ms == 350,
+		"double_click_ms");
+	CHECK(tile_conf_key(&c, "double_click_distance", "12", err, sizeof err) && c.dc_dist == 12,
+		"double_click_distance");
+	CHECK(tile_conf_key(&c, "float_snap", "corners", err, sizeof err)
+		&& c.float_snap == TILE_SNAP_CORNERS, "float_snap");
+	tile_binds_redronin(&c);
+	CHECK(c.n_binds < TILE_BINDS_MAX, "room left after the second set (%d)", c.n_binds);
+	uint32_t mods, sym;
+	tile_combo_parse("SUPER+CTRL+Left", &mods, &sym, err, sizeof err);
+	const struct tile_bind *b = tile_bind_find(&c, mods, &sym, 1);
+	CHECK(b && b->action.act == TILE_ACT_SNAP && b->action.dir == TILE_LEFT, "Super+Ctrl+Left snaps");
+	tile_combo_parse("SUPER+CTRL+L", &mods, &sym, err, sizeof err);
+	b = tile_bind_find(&c, mods, &sym, 1);
+	CHECK(b && b->action.act == TILE_ACT_WORKSPACE && b->action.arg == TILE_WS_NEXT,
+		"Super+Ctrl+L still the next stack");
+	char line[200];
+	tile_combo_parse("SUPER+I", &mods, &sym, err, sizeof err);
+	b = tile_bind_find(&c, mods, &sym, 1);
+	CHECK(b && (tile_bind_format(b, line, sizeof line), strstr(line, "addmaster")), "format: %s",
+		b ? line : "none");
+}
+/* ---- end rr/tiling ---- */
+
 int main(void)
 {
 	layouts();
@@ -377,6 +483,7 @@ int main(void)
 	test_hypr_actions();
 	test_turned();
 	test_rr_tiling();   /* rr/tiling */
+	test_rr_tiling2();
 	if (g_failed) {
 		fprintf(stderr, "tile-test: %d failed\n", g_failed);
 		return 1;

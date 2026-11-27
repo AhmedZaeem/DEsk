@@ -370,6 +370,211 @@ h=$(jw holder)
 	&& [ "$(fld "$h" seen)" = true ] && pass "unmapped and mapped again: no group, no tabs left on it" \
 	|| fail "remap: $h"
 kill "$tcpid" 2>/dev/null; wait "$tcpid" 2>/dev/null
+# ---- rr/tiling, the second set: a double click on a heading, the drop
+# shown, snapping a loose sheet, groups moved into and out of, masters, the
+# master's side, ratio presets, the last sheet, minimizing, rules ----
+upto() { i=0; while ! jw "$1" | grep -q . && [ $i -lt 40 ]; do sleep 0.3; i=$((i + 1)); done; }
+head_at() { s=$(jw "$1"); echo "$(( $(fld "$s" x) + $(fld "$s" w) / 2 )) $(( $(fld "$s" y) + 22 ))"; }
+mid_at() { s=$(jw "$1"); echo "$(( $(fld "$s" x) + $(fld "$s" w) / 2 )) $(( $(fld "$s" y) + $(fld "$s" h) / 2 ))"; }
+top() { q | grep -o "\"$1\":[-0-9a-z.\"]*" | head -1 | cut -d: -f2 | tr -d '"'; }
+box_of() { s=$(jw "$1"); echo "$(fld "$s" x),$(fld "$s" y),$(fld "$s" w),$(fld "$s" h)"; }
+near_box() { echo "$1 $2" | awk -F'[ ,]' '{d=0; for(i=1;i<=4;i++){x=$i-$(i+4); d+=(x<0?-x:x)} exit !(d<=8)}'; }
+desk-ctl do workspace 6 >/dev/null; settle 1
+dcpids=""
+for t in dca dcb dcc; do "$tc" $t ssd >/dev/null 2>&1 & dcpids="$dcpids $!"; upto $t; sleep 0.4; done
+settle 3
+a=dca; b=dcb; c=dcc
+# as DEsk was made (no heading_double_click line): a double click takes the sheet, nothing more
+desk-ctl do pointer $(head_at $a) >/dev/null
+desk-ctl do button left click 2 >/dev/null; settle 2
+[ "$(fld "$(jw $a)" maximized)" = false ] && [ "$(top dc_count)" = 0 ] \
+	&& pass "heading_double_click unset: a double click on a heading opens nothing out" \
+	|| fail "double click without the key: $(jw $a)"
+cat >> "$XDG_CONFIG_HOME/desk/shell.conf" <<'CONF'
+heading_double_click = maximize
+float_snap = corners
+rule = title:^dcmax$ , maximize
+rule = title:^dcfull$ , fullscreen
+CONF
+desk-ctl do reload >/dev/null; settle 2
+b0=$(box_of $a)
+desk-ctl do pointer $(head_at $a) >/dev/null
+desk-ctl do button left click 2 >/dev/null; sleep 0.3; shot 18a-dblclick-opening
+settle 2
+s=$(jw $a)
+[ "$(fld "$s" maximized)" = true ] && [ "$(fld "$s" tiled)" = false ] && [ "$(fld "$s" w)" -ge 1590 ] \
+	&& pass "double click on the heading: $a opened out, out of the tiling" || fail "double click maximize: $s"
+shot 18b-dblclick-maximized
+desk-ctl do pointer $(head_at $a) >/dev/null
+desk-ctl do button left click 2 >/dev/null; settle 3
+s=$(jw $a)
+[ "$(fld "$s" maximized)" = false ] && [ "$(fld "$s" tiled)" = true ] && near_box "$(box_of $a)" "$b0" \
+	&& pass "double click again: back into its tile ($b0)" || fail "double click restore: $s (was $b0)"
+shot 18c-dblclick-restored
+n0=$(top dc_count)
+desk-ctl do pointer $(head_at $a) >/dev/null
+desk-ctl do button left click >/dev/null; sleep 0.7; desk-ctl do button left click >/dev/null; settle 2
+[ "$(fld "$(jw $a)" maximized)" = false ] && [ "$(top dc_count)" = "$n0" ] \
+	&& pass "two clicks slower than a double click: nothing" || fail "slow clicks: $(jw $a)"
+desk-ctl do button super+left click 2 >/dev/null; settle 2
+[ "$(fld "$(jw $a)" maximized)" = false ] && [ "$(fld "$(jw $a)" tiled)" = true ] && [ "$(top dc_count)" = "$n0" ] \
+	&& pass "Super held: a double click is Super's, the sheet stays" || fail "super double click: $(jw $a)"
+s=$(jw $a)
+desk-ctl do pointer $(( $(fld "$s" x) + $(fld "$s" w) - 7 )) $(( $(fld "$s" y) + 7 )) >/dev/null
+desk-ctl do button left click 2 >/dev/null; settle 2
+[ "$(fld "$(jw $a)" maximized)" = false ] && [ "$(top dc_count)" = "$n0" ] && jw $a | grep -q . \
+	&& pass "a double click on the corner opens nothing out" || fail "corner double click: $(jw $a)"
+desk-ctl do pointer $(mid_at $a) >/dev/null; settle 1
+
+# Super-dragging a tiled sheet over another: the one it would change places with is shown
+bseq=$(fld "$(jw $b)" seq)
+set -- $(mid_at $a)
+desk-ctl do pointer $1 $2 >/dev/null
+desk-ctl do button super+left down >/dev/null
+desk-ctl do pointer $(($1 + 30)) $(($2 + 30)) >/dev/null; settle 1
+desk-ctl do pointer $(mid_at $b) >/dev/null; settle 1
+[ "$(top drop_target)" = "$bseq" ] && [ "$(fld "$(jw $b)" drop_hl)" = true ] && [ "$(fld "$(jw $c)" drop_hl)" = false ] \
+	&& pass "the drop shown on $b while $a is carried over it" || fail "drop target: $(top drop_target) / $(jw $b)"
+shot 19-drop-target
+desk-ctl do button super+left up >/dev/null; settle 2
+[ "$(fld "$(jw $a)" seq)" = "$bseq" ] && [ "$(top drop_target)" = 0 ] && [ "$(count '"drop_hl":true')" -eq 0 ] \
+	&& pass "let go: they change places, and nothing is shown any more" || fail "after the drop: $(jw $a)"
+
+# a loose sheet carried to a corner: the quarter shown, and laid there
+set -- $(head_at $b)
+desk-ctl do pointer $1 $2 >/dev/null
+desk-ctl do button left down >/dev/null
+desk-ctl do pointer $(($1 - 60)) $(($2 + 40)) >/dev/null; desk-ctl do pointer 300 200 >/dev/null
+desk-ctl do pointer 3 40 >/dev/null; settle 1
+[ "$(top snap_zone)" = 2 ] && pass "carried to the top left corner: the quarter shown" || fail "snap preview: $(top snap_zone)"
+shot 20-snap-preview
+desk-ctl do button left up >/dev/null; settle 2
+s=$(jw $b)
+[ "$(fld "$s" snapped)" = 2 ] && [ "$(fld "$s" x)" -le 2 ] && [ "$(fld "$s" w)" -ge 780 ] && [ "$(fld "$s" w)" -le 820 ] \
+	&& [ "$(top snap_zone)" = 0 ] && pass "let go there: laid on the quarter" || fail "snap drop: $s"
+shot 21-snapped-quarter
+desk-ctl do pointer $(mid_at $b) >/dev/null; settle 1
+desk-ctl do snap left >/dev/null; settle 1; s1=$(fld "$(jw $b)" snapped)
+desk-ctl do snap left >/dev/null; settle 1; s2=$(fld "$(jw $b)" snapped); w2=$(fld "$(jw $b)" w)
+desk-ctl do snap left >/dev/null; settle 1; s3=$(fld "$(jw $b)" snapped); w3=$(fld "$(jw $b)" w)
+[ "$s1" = -1 ] && [ "$s2" = 6 ] && [ "$s3" = 7 ] && [ "$w2" -lt 560 ] && [ "$w3" -gt 1000 ] \
+	&& pass "Super+Ctrl+Left: the half, a third, two thirds" || fail "snap left: $s1 $s2/$w2 $s3/$w3"
+desk-ctl do snap up >/dev/null; settle 2
+[ "$(fld "$(jw $b)" maximized)" = true ] && pass "snap up opens it out" || fail "snap up: $(jw $b)"
+desk-ctl do snap down >/dev/null; settle 2
+[ "$(fld "$(jw $b)" maximized)" = false ] && pass "snap down puts it back" || fail "snap down: $(jw $b)"
+desk-ctl do float >/dev/null; settle 2
+[ "$(fld "$(jw $b)" tiled)" = true ] || fail "$b not tiled again: $(jw $b)"
+
+# groups: into the group that way, locked, and out again
+dir_to() { sa=$(jw "$1"); sb=$(jw "$2"); ax=$(fld "$sa" x); bx=$(fld "$sb" x); ay=$(fld "$sa" y); by=$(fld "$sb" y)
+	if [ "$bx" -lt "$ax" ]; then echo left; elif [ "$bx" -gt "$ax" ]; then echo right
+	elif [ "$by" -lt "$ay" ]; then echo up; else echo down; fi; }
+desk-ctl do layout columns >/dev/null; settle 2
+cx() { s=$(jw "$1"); echo $(( $(fld "$s" x) + $(fld "$s" w) / 2 )); }
+da=$(( $(cx $b) - $(cx $a) )); db=$(( $(cx $c) - $(cx $a) ))
+if [ ${da#-} -le ${db#-} ]; then j=$b; o=$c; else j=$c; o=$b; fi
+desk-ctl do pointer $(mid_at $a) >/dev/null; settle 1
+desk-ctl do togglegroup >/dev/null; settle 1
+g=$(fld "$(jw $a)" group)
+desk-ctl do pointer $(mid_at $j) >/dev/null; settle 1
+d=$(dir_to $j $a)
+desk-ctl do moveintogroup $d >/dev/null; sleep 0.15; shot 22a-moveintogroup-gliding
+settle 2
+[ "$(fld "$(jw $j)" group)" = "$g" ] && [ "$(fld "$(jw $j)" seen)" = true ] && [ "$(fld "$(jw $a)" seen)" = false ] \
+	&& [ "$(fld "$(jw $j)" tiled)" = true ] && pass "moveintogroup $d: $j joins $a's group, seen in its tile" \
+	|| fail "moveintogroup: $(jw $j) / $(jw $a)"
+shot 22b-moveintogroup
+desk-ctl do lockactivegroup lock >/dev/null
+[ "$(fld "$(jw $a)" group_locked)" = true ] && [ "$(fld "$(jw $j)" group_locked)" = true ] \
+	&& pass "lockactivegroup locks the whole group" || fail "lockactivegroup: $(jw $j)"
+desk-ctl do pointer $(mid_at $o) >/dev/null; settle 1
+desk-ctl do moveintogroup $(dir_to $o $j) >/dev/null 2>&1; rc=$?
+[ $rc -ne 0 ] && [ "$(fld "$(jw $o)" group)" = 0 ] && pass "a locked group takes no more (exit $rc)" || fail "locked group joined: $(jw $o)"
+desk-ctl do pointer $(mid_at $j) >/dev/null; settle 1
+desk-ctl do lockactivegroup unlock >/dev/null
+desk-ctl do lockgroups lock >/dev/null
+desk-ctl do pointer $(mid_at $o) >/dev/null; settle 1
+desk-ctl do moveintogroup $(dir_to $o $j) >/dev/null 2>&1; rc=$?
+[ $rc -ne 0 ] && [ "$(top groups_locked)" = true ] && pass "lockgroups: no group takes any (exit $rc)" || fail "lockgroups: $(jw $o)"
+desk-ctl do lockgroups unlock >/dev/null
+desk-ctl do pointer $(mid_at $j) >/dev/null; settle 1
+desk-ctl do moveoutofgroup >/dev/null; sleep 0.15; shot 23a-moveoutofgroup-gliding
+settle 2
+[ "$(fld "$(jw $j)" group)" = 0 ] && [ "$(fld "$(jw $j)" tiled)" = true ] && [ "$(fld "$(jw $a)" seen)" = true ] \
+	&& [ "$(fld "$(jw $a)" tiled)" = true ] && pass "moveoutofgroup: $j a tile of its own, $a seen again" \
+	|| fail "moveoutofgroup: $(jw $j) / $(jw $a)"
+shot 23b-moveoutofgroup
+desk-ctl do pointer $(mid_at $a) >/dev/null; settle 1
+desk-ctl do togglegroup >/dev/null; settle 1
+
+# masters, the master's side, ratio presets, balance, rotating
+desk-ctl do layout master >/dev/null; desk-ctl do addmaster >/dev/null; settle 2
+tx() { q | grep -o '"x":[0-9]*,"y":[0-9]*,"w":[0-9]*,"h":[0-9]*,"tiled":true[^}]*"seq":[0-9]*' \
+	| sed 's/"x":\([0-9]*\).*"seq":\([0-9]*\)/\2 \1/' | sort -n | cut -d' ' -f2 | tr '\n' ' '; }
+[ "$(top masters)" = 2 ] && tx | awk '{exit !($1 == $2 && $3 != $1)}' \
+	&& pass "addmaster: two masters, one over the other" || fail "addmaster: $(top masters)"
+shot 24-two-masters
+desk-ctl do removemaster >/dev/null; settle 1
+desk-ctl do removemaster >/dev/null 2>&1; rc=$?
+[ "$(top masters)" = 1 ] && [ $rc -ne 0 ] && pass "removemaster: down to one, and no fewer" || fail "removemaster: $(top masters) rc $rc"
+desk-ctl do orientation next >/dev/null; settle 1
+[ "$(top orientation)" = top ] && pass "orientation next: the master on top" || fail "orientation: $(top orientation)"
+desk-ctl do layoutmsg orientationright >/dev/null; settle 2
+tx | awk '{exit !($1 > $2 && $1 > $3)}' && [ "$(top orientation)" = right ] && pass "orientation right: the master on the right" || fail "orientation right"
+shot 25-orientation-right
+desk-ctl do orientation left >/dev/null
+desk-ctl do ratio 0.55 >/dev/null
+desk-ctl do ratio cycle >/dev/null; r1=$(top ratio); desk-ctl do ratio cycle >/dev/null; r2=$(top ratio)
+desk-ctl do ratio cycle >/dev/null; r3=$(top ratio)
+[ "$r1" = 0.667 ] && [ "$r2" = 0.333 ] && [ "$r3" = 0.500 ] && pass "ratio cycle: 2/3, 1/3, 1/2" || fail "ratio cycle: $r1 $r2 $r3"
+desk-ctl do ratio 0.7 >/dev/null; desk-ctl do layout dwindle >/dev/null; desk-ctl do balance >/dev/null
+[ "$(top ratio)" = 0.500 ] && pass "balance: dwindle's splits halves" || fail "balance: $(top ratio)"
+desk-ctl do layout master >/dev/null; settle 2
+mt() { q | grep -o '{"title":"[a-z]*"[^}]*"tiled":true[^}]*"seq":[0-9]*' | sed 's/{"title":"\([a-z]*\)".*"seq":\([0-9]*\)/\2 \1/' | sort -n | head -1 | cut -d' ' -f2; }
+m0=$(mt); desk-ctl do rotate next >/dev/null; settle 2; m1=$(mt)
+desk-ctl do layoutmsg rollprev >/dev/null; settle 2; m2=$(mt)
+[ "$m0" != "$m1" ] && [ "$m2" = "$m0" ] && pass "rotate next: $m1 the master; rollprev: $m0 again" || fail "rotate: $m0 $m1 $m2"
+
+# the sheet before; one over the others; told it has the whole screen; fullscreen 1
+f1=$(front); desk-ctl do cycle next >/dev/null; settle 1; f2=$(front)
+desk-ctl do focuscurrentorlast >/dev/null; settle 1; f3=$(front)
+desk-ctl do focuscurrentorlast >/dev/null; settle 1; f4=$(front)
+[ "$f1" != "$f2" ] && [ "$f3" = "$f1" ] && [ "$f4" = "$f2" ] && pass "focuscurrentorlast: $f2 -> $f1 -> $f2" \
+	|| fail "focuscurrentorlast: $f1 $f2 $f3 $f4"
+desk-ctl do bringactivetotop >/dev/null && pass "bringactivetotop" || fail "bringactivetotop"
+f=$(front)
+desk-ctl do fakefullscreen >/dev/null; settle 1
+[ "$(fld "$(jw $f)" fakefull)" = true ] && [ "$(fld "$(jw $f)" tiled)" = true ] && [ "$(fld "$(jw $f)" fullscreen)" = false ] \
+	&& pass "fakefullscreen: told so, kept in its tile" || fail "fakefullscreen: $(jw $f)"
+desk-ctl do fakefullscreen >/dev/null; settle 1
+[ "$(fld "$(jw $f)" fakefull)" = false ] || fail "fakefullscreen off: $(jw $f)"
+desk-ctl do fullscreen 1 >/dev/null; settle 2
+[ "$(fld "$(jw $f)" maximized)" = true ] && [ "$(fld "$(jw $f)" fullscreen)" = false ] \
+	&& pass "fullscreen 1: opened out, the clock still seen" || fail "fullscreen 1: $(jw $f)"
+desk-ctl do maximize >/dev/null; settle 2
+
+# minimized into the scratchpad, and the last brought back
+f=$(front)
+desk-ctl do minimize >/dev/null; settle 2
+s=$(jw $f)
+[ "$(fld "$s" workspace)" = 11 ] && [ "$(fld "$s" minimized)" = true ] && [ "$(fld "$s" hidden)" = true ] \
+	&& pass "minimize: $f put by in the scratchpad" || fail "minimize: $s"
+desk-ctl do restorelast >/dev/null; settle 2
+s=$(jw $f)
+[ "$(fld "$s" workspace)" = 6 ] && [ "$(fld "$s" minimized)" = false ] && [ "$(fld "$s" tiled)" = true ] \
+	&& [ "$(front)" = "$f" ] && pass "restorelast: back on stack 6, tiled, with the keys" || fail "restorelast: $s"
+desk-ctl do restorelast >/dev/null 2>&1; [ $? -ne 0 ] && pass "nothing more to restore" || fail "restorelast twice"
+
+# rules: maximize, fullscreen
+"$tc" dcmax ssd >/dev/null 2>&1 & dcpids="$dcpids $!"; upto dcmax; settle 3
+[ "$(fld "$(jw dcmax)" maximized)" = true ] && pass "rule maximize: opened out as it comes up" || fail "rule maximize: $(jw dcmax)"
+"$tc" dcfull ssd >/dev/null 2>&1 & dcpids="$dcpids $!"; upto dcfull; settle 3
+[ "$(fld "$(jw dcfull)" fullscreen)" = true ] && pass "rule fullscreen: the whole screen" || fail "rule fullscreen: $(jw dcfull)"
+desk-ctl binds | grep -q 'SUPER+CTRL+Left *snap left' && desk-ctl binds | grep -q 'SUPER+CTRL+L *workspace next' \
+	&& desk-ctl binds | grep -q 'SUPER+CTRL+SHIFT+H *moveintogroup left' && pass "the Red Ronin keys for them" \
+	|| fail "binds: $(desk-ctl binds | grep -c .)"
+kill $dcpids 2>/dev/null; wait $dcpids 2>/dev/null
 # ---- end rr/tiling ----
 
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null

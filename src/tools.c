@@ -339,6 +339,7 @@ enum tools_res tools_power_press(struct tools_power_state *s, int idx, double no
 	}
 	s->armed = idx;
 	s->armed_at = now;
+	s->armed_by = TOOLS_BY_POINTER;
 	return TOOLS_REDRAW;
 }
 
@@ -372,8 +373,13 @@ enum tools_res tools_power_key(struct tools_power_state *s, uint32_t sym, double
 		return TOOLS_REDRAW;
 	case XKB_KEY_Return:
 	case XKB_KEY_KP_Enter:
-	case XKB_KEY_space:
-		return tools_power_press(s, s->sel, now, chosen);
+	case XKB_KEY_space: {
+		enum tools_res r = tools_power_press(s, s->sel, now, chosen);
+		if (r == TOOLS_REDRAW && s->armed >= 0) {
+			s->armed_by = TOOLS_BY_ENTER;
+		}
+		return r;
+	}
 	default: {
 		uint32_t lower = sym >= XKB_KEY_A && sym <= XKB_KEY_Z ? sym + 32 : sym;
 		for (int i = 0; i < TOOLS_PW_N; i++) {
@@ -381,7 +387,11 @@ enum tools_res tools_power_key(struct tools_power_state *s, uint32_t sym, double
 				if (s->armed >= 0 && s->armed != i) {
 					s->armed = -1;
 				}
-				return tools_power_press(s, i, now, chosen);
+				enum tools_res r = tools_power_press(s, i, now, chosen);
+				if (r == TOOLS_REDRAW && s->armed >= 0) {
+					s->armed_by = TOOLS_BY_LETTER;
+				}
+				return r;
 			}
 		}
 		return TOOLS_KEEP;
@@ -500,7 +510,15 @@ void tools_power_draw(cairo_t *cr, double pt, const struct tools_power_state *s)
 		snprintf(hint, sizeof hint, "Sealed. %c%s now.", toupper((unsigned char)PW[a].verb[0]),
 			PW[a].verb + 1);
 	} else if (a >= 0) {
-		snprintf(hint, sizeof hint, "Enter again to %s    \xC2\xB7    Esc keeps you here",
+		/* the second press asked for as the first was made */
+		char again[24];
+		if (s->armed_by == TOOLS_BY_LETTER) {
+			snprintf(again, sizeof again, "%s or Enter again", PW[a].key);
+		} else {
+			snprintf(again, sizeof again, "%s",
+				s->armed_by == TOOLS_BY_POINTER ? "Click again" : "Enter again");
+		}
+		snprintf(hint, sizeof hint, "%s to %s    \xC2\xB7    Esc keeps you here", again,
 			PW[a].verb);
 	} else {
 		snprintf(hint, sizeof hint,
@@ -758,6 +776,40 @@ static bool ws_verb(const char *v)
 		|| !strcmp(v, "movetoworkspacesilent");
 }
 
+/* between two ways to the same thing with other mods */
+#define KEYS_APART "  \xC2\xB7  "
+
+/* keys (one or more ways, KEYS_APART between them) with one more way to
+ * the same thing, add: put after the way with the same mods ("Super + H"
+ * and "Super + ←": "Super + H / ←"), or as a way of its own. pre: how much
+ * of add is its mods. False if there is no room. */
+static bool keys_join(char *keys, size_t size, const char *add, size_t pre)
+{
+	size_t kl = strlen(keys), al = strlen(add), gap = strlen(KEYS_APART);
+	for (char *seg = keys; seg; ) {
+		char *end = strstr(seg, KEYS_APART);
+		size_t sl = end ? (size_t)(end - seg) : strlen(seg);
+		const char *plus = memchr(seg + (pre < sl ? pre : sl), '+', sl - (pre < sl ? pre : sl));
+		if (sl > pre && !strncmp(seg, add, pre) && plus == NULL) {
+			size_t more = 3 + al - pre;
+			if (kl + more >= size) {
+				return false;
+			}
+			char *at = seg + sl;
+			memmove(at + more, at, kl - (size_t)(at - keys) + 1);
+			memcpy(at, " / ", 3);
+			memcpy(at + 3, add + pre, al - pre);
+			return true;
+		}
+		seg = end ? end + gap : NULL;
+	}
+	if (kl + gap + al >= size) {
+		return false;
+	}
+	snprintf(keys + kl, size - kl, "%s%s", KEYS_APART, add);
+	return true;
+}
+
 /* the stack a digit key goes to (1..10), or 0 */
 static int digit_ws(const char *key)
 {
@@ -834,20 +886,18 @@ void tools_keys_load(struct tools_keys_state *s, const char *const *lines, int n
 				snprintf(b->keys, sizeof b->keys, "%s", printed);
 				b->group = describe(act, b->what, sizeof b->what);
 				/* the same thing on another key with the same mods (Super+H and
-				 * Super+Left, both "Focus left"): one row, "Super + H / ←" */
+				 * Super+Left, both "Focus left"): one row, "Super + H / ←"; and
+				 * with other mods (Super+Shift+H, Super+Alt+H, both "Move window
+				 * left"): still one row, the two set apart by a dot */
 				const char *cut = strrchr(b->keys, '+');
 				size_t pre = cut ? (size_t)(cut - b->keys) + 2 : 0;
 				bool merged = false;
 				for (int j = 0; j < s->n && !merged; j++) {
 					struct tools_bind *o = &s->b[j];
-					size_t ol = strlen(o->keys);
-					if (o->group == b->group && !strcmp(o->what, b->what)
-						&& !strncmp(o->keys, b->keys, pre)
-						&& (pre == 0 || strchr(o->keys + pre, '+') == NULL)
-						&& ol + 3 + strlen(b->keys + pre) < sizeof o->keys) {
-						snprintf(o->keys + ol, sizeof o->keys - ol, " / %s", b->keys + pre);
-						merged = true;
+					if (o->group != b->group || strcmp(o->what, b->what)) {
+						continue;
 					}
+					merged = keys_join(o->keys, sizeof o->keys, b->keys, pre);
 				}
 				if (merged) {
 					continue;
@@ -956,6 +1006,7 @@ enum tools_res tools_keys_key(struct tools_keys_state *s, uint32_t sym, const ch
 #define KS_COLW 318.0
 #define KS_COLGAP 36.0
 #define KS_ROW 22.0
+#define KS_ROW_MORE 16.0  /* each further way to the same thing, a line of its own */
 #define KS_HEAD 30.0
 #define KS_TOP 64.0     /* the title and the search line, above the columns */
 #define KS_FOOT 34.0
@@ -1004,6 +1055,21 @@ struct ks_item {
 	bool again;    /* a heading carried on from the column before */
 };
 
+/* how many ways a row's keys hold (KEYS_APART between them) */
+static int ks_ways(const char *keys)
+{
+	int n = 1;
+	for (const char *k = keys; (k = strstr(k, KEYS_APART)) != NULL; k += strlen(KEYS_APART)) {
+		n++;
+	}
+	return n;
+}
+
+static double ks_row_h(const struct tools_bind *b)
+{
+	return KS_ROW + (ks_ways(b->keys) - 1) * KS_ROW_MORE;
+}
+
 static int ks_lay(const struct tools_keys_state *s, double colh, struct ks_item *items,
 	int max, int *ni)
 {
@@ -1029,7 +1095,8 @@ static int ks_lay(const struct tools_keys_state *s, double colh, struct ks_item 
 				y += KS_HEAD;
 				head = true;
 			}
-			if (y + KS_ROW > colh) {
+			double rh = ks_row_h(b);
+			if (y + rh > colh) {
 				col++;
 				y = 0.0;
 				if (n < max) {
@@ -1040,7 +1107,7 @@ static int ks_lay(const struct tools_keys_state *s, double colh, struct ks_item 
 			if (n < max) {
 				items[n++] = (struct ks_item){ col, y, i, g, false };
 			}
-			y += KS_ROW;
+			y += rh;
 		}
 	}
 	*ni = n;
@@ -1121,10 +1188,18 @@ void tools_keys_draw(cairo_t *cr, double pt, int w, int h, struct tools_keys_sta
 			continue;
 		}
 		const struct tools_bind *b = &s->b[it->bind];
-		double kw = text_w(cr, b->keys, 12.0 * pt, false);
-		kw = fmin(kw, colw * pt * 0.55);
-		text_at(cr, b->keys, cx + colw * pt, cy + 15.0 * pt, 12.0 * pt, false, p->brass_ink, 1.0,
-			1, colw * pt * 0.55);
+		/* each way to it right-aligned on a line of its own, the first
+		 * level with the words; the words take what the widest leaves */
+		double kw = 0.0, ky = cy + 15.0 * pt;
+		for (const char *k = b->keys; k; ky += KS_ROW_MORE * pt) {
+			const char *end = strstr(k, KEYS_APART);
+			char way[96];
+			snprintf(way, sizeof way, "%.*s", end ? (int)(end - k) : (int)strlen(k), k);
+			kw = fmax(kw, fmin(text_w(cr, way, 12.0 * pt, false), colw * pt * 0.55));
+			text_at(cr, way, cx + colw * pt, ky, 12.0 * pt, false, p->brass_ink, 1.0, 1,
+				colw * pt * 0.55);
+			k = end ? end + strlen(KEYS_APART) : NULL;
+		}
 		text_at(cr, b->what, cx, cy + 15.0 * pt, T_BODY * pt, false, p->sumi, 1.0, -1,
 			colw * pt - kw - 14.0 * pt);
 	}
@@ -1141,7 +1216,10 @@ void tools_keys_draw(cairo_t *cr, double pt, int w, int h, struct tools_keys_sta
 	ink(cr, p->sumi, 0.25);
 	cairo_set_line_width(cr, 1.0);
 	cairo_stroke(cr);
-	text_at(cr, "Type to search        \xE2\x86\x90 \xE2\x86\x92  unroll        Esc  close",
+	/* (with something typed, the first Esc clears it: so it says) */
+	text_at(cr, s->query[0]
+		? "Backspace  edit        \xE2\x86\x90 \xE2\x86\x92  unroll        Esc  clear the search"
+		: "Type to search        \xE2\x86\x90 \xE2\x86\x92  unroll        Esc  close",
 		x0, fy, T_HINT * pt, false, p->brass_ink, 1.0, -1, 0);
 	if (cols > shown) {
 		char pos[64];

@@ -52,6 +52,7 @@ double desk_contrast(const double a[3], const double b[3]);
 #define TOOLS_STAMP_S 0.16
 #define TOOLS_STAMP_FROM 1.18      /* the seal's size as it is brought down */
 #define TOOLS_OSD_HOLD_S 1.40      /* the slip stays this long after the last key */
+#define TOOLS_NOTICE_HOLD_S 3.20   /* ... and a result (where a picture went) this long: it is read */
 #define TOOLS_ARM_S 4.0            /* a destructive choice waits this long for its second press */
 #define TOOLS_FIRE_S 0.26          /* the stamp seen, then it is done */
 double tools_ease_out(double t);   /* exponential out, 0..1 -> 0..1 */
@@ -70,10 +71,12 @@ enum tools_power {
 	TOOLS_PW_LOCK, TOOLS_PW_LOGOUT, TOOLS_PW_SUSPEND, TOOLS_PW_REBOOT, TOOLS_PW_POWEROFF,
 	TOOLS_PW_N,
 };
+enum { TOOLS_BY_POINTER, TOOLS_BY_ENTER, TOOLS_BY_LETTER };
 struct tools_power_state {
 	int sel;              /* the slip chosen, 0..TOOLS_PW_N-1 */
 	int armed;            /* a destructive one pressed once: waiting, or -1 */
 	double armed_at;
+	int armed_by;         /* how: TOOLS_BY_ENTER, _LETTER or _POINTER (its hint) */
 	int stamped;          /* the one being stamped, or -1 */
 	double stamped_at;
 };

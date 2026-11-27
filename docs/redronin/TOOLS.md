@@ -88,6 +88,7 @@ Each element gets one motion, takes 150–250 ms, and never bounces.
 | Hanko | size 118%→100%, 160 ms, at full ink from the first frame | with its tray |
 | Recording seal | opacity, 180 ms | opacity, 140 ms |
 | Quiet slip | opacity, 180 ms, once | 1.4 s after the last key, by opacity. A repeat key only changes its words |
+| Result slip (the snip's *Saved to …*) | the quiet slip's | 3.2 s after it came, by opacity: a folder name is read, not glanced at |
 
 Nothing moves and fades on the same curve, and no two animations drive one
 property. Nothing pulses: the recording seal is lit, not blinking. A
@@ -109,8 +110,10 @@ cancels.
 
 Lock and Suspend happen at once. Log out, Restart and Power off are
 destructive. The first press arms the slip: its border goes vermilion,
-"press again" appears under it, and the tray says *Enter again to
-restart · Esc keeps you here*. A second press of the same slip within
+"press again" appears under it, and the tray asks for the second press
+the way the first was made: *Enter again to restart*, *R or Enter again
+to restart* after the letter, *Click again to restart* after a click,
+each followed by *· Esc keeps you here*. A second press of the same slip within
 4 s stamps the hanko on it, and the action runs about 260 ms later, once
 the stamp has been seen. Moving away disarms the slip. Once the stamp is
 down, nothing can take it back.
@@ -124,8 +127,14 @@ vermilion outline). Around the choice, the screen is shaded. The crop has
 a 1-pt sumi edge and four L-shaped washi corners edged in ink, which you
 drag to adjust. Dragging inside moves the crop. Its size, or the window's
 title, sits on a small slip beside it. Take copies to the clipboard and
-saves to Pictures/Screenshots, then a slip says where the picture went.
-The shutter is the only sound. Escape cancels. Shift+Print still opens
+saves to Pictures/Screenshots. The slip that follows reports what
+`desk-screenshot` actually did, not what it was asked to do. It reads back
+one line through `desk-ctl tool taken`: *Saved to ~/Pictures/Screenshots,
+and copied* (the real folder, with `~` for home, and "and copied" only
+when wl-copy exists), or *Nothing was taken: grim is not installed / the
+Screenshots folder could not be made / the screen could not be read*. In
+this mode desk-screenshot sends no letter of its own, so the result is
+reported once. The shutter is the only sound. Escape cancels. Shift+Print still opens
 DEsk's camera.
 
 ### Recording seal (`desk-ctl tool record`)
@@ -136,6 +145,24 @@ the running time and **Stop**. Clicking anywhere on it stops the
 recording, and Print stops it too. The seal sits above every window,
 fullscreen ones included, so it never disappears during a recording. The
 only thing that covers it is the lock screen.
+
+The seal is for you, not for the film. While any tool lies over the
+recorded area (the seal, a quiet slip, the tray), each recorded frame is
+drawn a second time with the tools layer hidden, into a swapchain of its
+own, and read from there (`rec_read_apart` in src/wm.c). wlroots 0.18
+tracks damage per buffer, so the screen's next frame is still drawn
+correctly. The film never shows the seal, the slip or any other tool. The
+cost is one extra render per recorded frame, and only while something of
+the tools is over the area. If that render fails, the screen's own frame
+is used as before.
+
+`tests/redronin/film-clean.sh FILM X Y W H` checks this: it counts the
+seal's vermilion in the seal's box of the film's last frame. `desk-ctl
+tool state` gives the box while recording (`rec_seal_at`, `rec_box`).
+headless.sh runs it wherever recording works. Checked live at 1920×1080
+and 1366×768: 0 vermilion pixels in the film, 663 on the screen. The
+desk's own clock display still shows its red dot and counter in the film,
+as it always has; that is part of the room, not a tool.
 
 ### Quiet slip (volume, brightness, layout keys)
 
@@ -164,9 +191,13 @@ binds come from the same source as `desk-ctl binds`, the binds in force
 from shell.conf and the defaults, plus the desk's own Alt+Tab and Print.
 Each bind is described in words (*Move window right*, *Super + Shift +
 L*) under its group's kanji: 窓 Windows, 並 Tiling, 段 Workspaces, 面
-Screens, 具 Programs, 系 System. Super+1…0 collapse to one row. Typing
-filters the binds by words or keys, Backspace edits the search, Escape
-clears it and then closes the scroll, ←/→ and PgUp/PgDn move between
+Screens, 具 Programs, 系 System. Super+1…0 collapse to one row. Binds
+that do the same thing are always one row. Other keys with the same
+modifiers are joined by a slash (*Super + H / ←*), and other modifiers by a
+dot (*Super + Shift + H / ←  ·  Super + Alt + H*). Typing filters the
+binds by words or keys, Backspace edits the search, Escape clears it and
+then closes the scroll (with a search typed, the foot says *Esc clear the
+search*), ←/→ and PgUp/PgDn move between
 columns, and Enter closes the scroll.
 
 ### Launcher (Super+D, a tap of Super)
@@ -183,9 +214,10 @@ the prompt 浪 and what you typed.
 key scroll, then every `tool` verb, with one line each. `desk-ctl tool …`
 opens and drives the tools: `power`, `keys`, `snip`, `switcher`,
 `close`, `osd volume|brightness|layout [+1|-1|mute]`, `record [stop]`,
-`key NAME`, `type TEXT` and `state` (JSON: what is open, the power
-tray's choice and arming, the key scroll's groups and matches, the snip's
-area, whether the slip and the seal are up).
+`key NAME`, `type TEXT`, `taken LINE` (desk-screenshot's report, for the
+snip's slip) and `state` (JSON: what is open, the power tray's choice and
+arming, the key scroll's groups and matches, the snip's area, whether the
+slip and the seal are up, and the last notice).
 
 ## Not redrawn
 

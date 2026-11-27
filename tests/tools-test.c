@@ -37,6 +37,8 @@ static const char *const BINDS[] = {
 	"SUPER+Left               focus left",
 	"SUPER+slash              exec desk-ctl tool keys",
 	"SUPER+SHIFT+L            move right",
+	"SUPER+ALT+L              move right",
+	"SUPER+SHIFT+Right        move right",
 	"SUPER+minus              resize -60 0",
 	"SUPER+SHIFT+equal        resize 0 60",
 	"SUPER+W                  tiling toggle",
@@ -144,9 +146,18 @@ int main(int argc, char **argv)
 			CHECK(tools_power_hit(pt, cx, cy) == i, "slip %d at %.0f,%.0f (pt %.0f)", i, cx, cy, pt);
 		}
 	}
+	/* the hint asks for the second press the way the first was made */
+	tools_power_init(&pw);
+	tools_power_key(&pw, XKB_KEY_r, 0.0, &chosen);
+	CHECK(pw.armed == TOOLS_PW_REBOOT && pw.armed_by == TOOLS_BY_LETTER, "R arms by letter");
+	tools_power_init(&pw);
+	pw.sel = TOOLS_PW_POWEROFF;
+	tools_power_key(&pw, XKB_KEY_Return, 0.0, &chosen);
+	CHECK(pw.armed == TOOLS_PW_POWEROFF && pw.armed_by == TOOLS_BY_ENTER, "Enter arms by Enter");
 	tools_power_init(&pw);
 	CHECK(tools_power_press(&pw, TOOLS_PW_LOGOUT, 0.0, &chosen) == TOOLS_REDRAW,
 		"a click on log out arms it");
+	CHECK(pw.armed_by == TOOLS_BY_POINTER, "a click arms by the pointer");
 	CHECK(tools_power_press(&pw, TOOLS_PW_LOGOUT, 0.3, &chosen) == TOOLS_STAMPED,
 		"a second click stamps it");
 
@@ -156,14 +167,14 @@ int main(int argc, char **argv)
 	tools_keys_load(&ks, BINDS, nb);
 	/* ten Super+digit rows are one; the two Shift ones stay two; Super+H and
 	 * Super+Left, both focus left, are one row */
-	CHECK(ks.n == nb - 10, "rows: %d (expected %d)", ks.n, nb - 10);
+	CHECK(ks.n == nb - 12, "rows: %d (expected %d)", ks.n, nb - 12);
 	bool found_scroll = false;
 	for (int i = 0; i < ks.n; i++) {
 		found_scroll |= !strcmp(ks.b[i].what, "Every key (this scroll)")
 			&& ks.b[i].group == TOOLS_G_SYSTEM && !strcmp(ks.b[i].keys, "Super + /");
 	}
 	CHECK(found_scroll, "Super+/ is not named as this scroll, in system");
-	int found_ws = 0, found_focus = 0, found_run = 0;
+	int found_ws = 0, found_focus = 0, found_run = 0, found_move = 0;
 	for (int i = 0; i < ks.n; i++) {
 		const struct tools_bind *b = &ks.b[i];
 		if (!strcmp(b->what, "Go to workspace 1\xE2\x80\x93" "10")) {
@@ -171,6 +182,13 @@ int main(int argc, char **argv)
 		}
 		if (!strcmp(b->what, "Focus left")) {
 			found_focus = b->group == TOOLS_G_WINDOWS && !strcmp(b->keys, "Super + H / \xE2\x86\x90");
+		}
+		if (!strcmp(b->what, "Move window right")) {
+			found_move = !strcmp(b->keys,
+				"Super + Shift + L / \xE2\x86\x92  \xC2\xB7  Super + Alt + L");
+			if (!found_move) {
+				fprintf(stderr, "move row: %s\n", b->keys);
+			}
 		}
 		if (!strcmp(b->what, "Run btop in kitty")) {
 			found_run = b->group == TOOLS_G_PROGRAMS;
@@ -180,6 +198,7 @@ int main(int argc, char **argv)
 	CHECK(found_ws, "the workspace row is not one row");
 	CHECK(found_focus, "Super+H and Super+Left are not one \"Focus left\" row in windows");
 	CHECK(found_run, "kitty -e btop is not described");
+	CHECK(found_move, "move right on Shift+L, Alt+L and Shift+Right is not one row");
 	for (int i = 0; i < ks.n; i++) {
 		if (strstr(ks.b[i].keys, "Esc") && strstr(ks.b[i].what, "Power")) {
 			CHECK(ks.b[i].group == TOOLS_G_SYSTEM, "power is not in system");

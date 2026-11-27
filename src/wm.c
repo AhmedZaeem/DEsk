@@ -24220,6 +24220,7 @@ static struct {
 	struct wlr_scene_buffer *osd;
 	struct tools_osd osd_now;
 	double osd_at, osd_last;               /* came; last asked for */
+	double osd_hold;                       /* how long it stays after that */
 	bool osd_on;
 	/* the seal while recording */
 	struct wlr_scene_buffer *rec;
@@ -24293,6 +24294,46 @@ static void rt_close(struct desk_server *server)
 static bool rt_ours(void)
 {
 	return desk_ronin_style();
+}
+
+/* Whether anything of the tools lies over what is being recorded (the
+ * layout box `in`): the seal, a slip, the tray. The film is then drawn
+ * apart, without them (rec_read_apart), so none of them is ever in it. */
+static bool rt_in_film(struct wlr_box in)
+{
+	if (!g_rt.layer || !g_rt.layer->node.enabled) {
+		return false;
+	}
+	struct wlr_scene_node *n;
+	wl_list_for_each(n, &g_rt.layer->children, link) {
+		if (!n->enabled) {
+			continue;
+		}
+		int x, y, w = 0, h = 0;
+		wlr_scene_node_coords(n, &x, &y);
+		if (n->type == WLR_SCENE_NODE_BUFFER) {
+			struct wlr_scene_buffer *b = wlr_scene_buffer_from_node(n);
+			/* (its wlr_buffer may be let go once uploaded: the size kept) */
+			w = b->dst_width > 0 ? b->dst_width : b->buffer_width;
+			h = b->dst_height > 0 ? b->dst_height : b->buffer_height;
+		} else if (n->type == WLR_SCENE_NODE_RECT) {
+			struct wlr_scene_rect *r = wlr_scene_rect_from_node(n);
+			w = r->width;
+			h = r->height;
+		} else {
+			return true;   /* (a tree: not looked into, taken to be over it) */
+		}
+		struct wlr_box nb = { x, y, w, h }, over;
+		if (w > 0 && h > 0 && wlr_box_intersection(&over, &nb, &in)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void rt_film_hide(bool hide)
+{
+	wlr_scene_node_set_enabled(&g_rt.layer->node, !hide);
 }
 
 static void rt_put(struct wlr_scene_buffer **slot, struct desk_buf *b, int x, int y)
@@ -24658,13 +24699,49 @@ static void rt_snip_take(struct desk_server *server, bool film)
 		server_schedule_frames(server);
 		return;
 	}
-	char cmd[200];
-	snprintf(cmd, sizeof cmd, "sleep 0.18; desk-screenshot --geometry '%d,%d %dx%d'", a.x, a.y,
-		a.width, a.height);
+	/* what came of it said by desk-screenshot itself, back through the
+	 * control socket (tool taken): the slip says only what is so */
+	char cmd[400];
+	snprintf(cmd, sizeof cmd, "sleep 0.18; r=$(DESK_SCREENSHOT_REPORT=1 desk-screenshot "
+		"--geometry '%d,%d %dx%d' | tail -n 1); desk-ctl tool taken \"${r:-failed}\"",
+		a.x, a.y, a.width, a.height);
 	wlr_log(WLR_INFO, "tools: snip: %s", cmd);
 	spawn(cmd);
 	snd_at(server, DESK_SND_SHUTTER, a.x + a.width * 0.5, 0.7);
-	rt_notice("Saved to Pictures \xE2\x80\xBA Screenshots, and copied", 0.6);
+	server_schedule_frames(server);
+}
+
+/* desk-screenshot's line (tool taken): "saved\tcopied|kept\tFILE" or
+ * "failed\tWHY", put on the slip in words -- the folder with home as ~. */
+static void rt_snip_taken(struct desk_server *server, const char *line)
+{
+	char text[160];
+	if (!strncmp(line, "saved\t", 6)) {
+		const char *how = line + 6, *file = strchr(how, '\t');
+		bool copied = !strncmp(how, "copied", 6);
+		char dir[120] = "";
+		if (file) {
+			file++;
+			const char *home = getenv("HOME"), *cut = strrchr(file, '/');
+			size_t hl = home ? strlen(home) : 0;
+			int n = cut ? (int)(cut - file) : (int)strlen(file);
+			if (hl > 1 && !strncmp(file, home, hl) && (file[hl] == '/' || file[hl] == '\0')) {
+				snprintf(dir, sizeof dir, "~%.*s", n - (int)hl, file + hl);
+			} else {
+				snprintf(dir, sizeof dir, "%.*s", n, file);
+			}
+		}
+		snprintf(text, sizeof text, "Saved to %s%s", dir[0] ? dir : "Screenshots",
+			copied ? ", and copied" : "");
+	} else {
+		const char *why = strchr(line, '\t');
+		why = why ? why + 1 : "";
+		snprintf(text, sizeof text, "Nothing was taken: %s",
+			!strcmp(why, "nogrim") ? "grim is not installed"
+			: !strcmp(why, "nodir") ? "the Screenshots folder could not be made"
+			: "the screen could not be read");
+	}
+	rt_notice(text, 0.0);
 	server_schedule_frames(server);
 }
 
@@ -24856,6 +24933,7 @@ static void rt_osd_show(struct desk_server *server, const struct tools_osd *o)
 		wlr_scene_buffer_set_opacity(g_rt.osd, 0.0f);
 	}
 	g_rt.osd_last = now;
+	g_rt.osd_hold = TOOLS_OSD_HOLD_S;
 	server_schedule_frames(server);
 }
 
@@ -25000,10 +25078,11 @@ static void rt_tick(struct desk_server *server)
 			wlr_scene_buffer_set_opacity(g_rt.osd, 0.0f);
 		}
 		g_rt.osd_last = now;
+		g_rt.osd_hold = TOOLS_NOTICE_HOLD_S;
 	}
 	more |= g_rt.notice_due > 0.0;
 	if (g_rt.osd_on && g_rt.osd) {
-		double out = now - (g_rt.osd_last + TOOLS_OSD_HOLD_S);
+		double out = now - (g_rt.osd_last + g_rt.osd_hold);
 		double a = out > 0.0 ? 1.0 - tools_ease_out(out / (TOOLS_OUT_S * 1.6))
 			: tools_ease_out((now - g_rt.osd_at) / TOOLS_IN_S);
 		if (out > TOOLS_OUT_S * 1.6) {
@@ -25335,6 +25414,8 @@ static void ctl_tool(struct desk_server *server, const char *arg, FILE *f)
 			fprintf(f, "error: osd volume [+1|-1|mute] | brightness [+1|-1] | layout\n");
 			return;
 		}
+	} else if (!strcmp(verb, "taken")) {
+		rt_snip_taken(server, rest);
 	} else if (!strcmp(verb, "record")) {
 		if (!strcmp(rest, "stop")) {
 			rec_end(server);
@@ -25383,13 +25464,22 @@ static void ctl_tool(struct desk_server *server, const char *arg, FILE *f)
 			fprintf(f, ",\"mode\":\"%s\",\"area\":[%d,%d,%d,%d]", MODE[g_rt.mode], a.x, a.y,
 				a.width, a.height);
 		}
-		fprintf(f, ",\"osd\":%s,\"recording\":%s,\"rec_seal\":%s,\"switcher\":%d}\n",
+		fprintf(f, ",\"osd\":%s,\"recording\":%s,\"rec_seal\":%s,\"switcher\":%d,\"notice\":",
 			g_rt.osd_on ? "true" : "false", server->rec ? "true" : "false",
 			g_rt.rec ? "true" : "false", server->sw_shown ? server->sw_n : 0);
+		json_str(f, g_rt.notice);
+		if (g_rt.rec) {
+			/* where the seal is (and, for the film check, where it must not be) */
+			fprintf(f, ",\"rec_seal_at\":[%d,%d,%d,%d],\"rec_box\":[%d,%d,%d,%d]",
+				g_rt.rec_on.x, g_rt.rec_on.y, g_rt.rec_on.width, g_rt.rec_on.height,
+				server->rec_box.x, server->rec_box.y, server->rec_box.width,
+				server->rec_box.height);
+		}
+		fputs("}\n", f);
 		return;
 	} else {
 		fprintf(f, "error: tool power|keys|snip|switcher|close|key NAME|type TEXT|"
-			"osd volume|brightness|layout [+1|-1|mute]|record [stop]|state\n");
+			"osd volume|brightness|layout [+1|-1|mute]|record [stop]|taken LINE|state\n");
 		return;
 	}
 	fprintf(f, "ok\n");
@@ -30514,8 +30604,14 @@ static int rec_secs(struct desk_server *server)
 
 /* The screen the film was of, as it was before: the pointer the card's
  * again, and a program's frames free to go straight to it. */
+static struct wlr_swapchain *g_film_sc;   /* rec_read_apart's frames */
+
 static void rec_let_go(struct desk_server *server)
 {
+	if (g_film_sc) {
+		wlr_swapchain_destroy(g_film_sc);
+		g_film_sc = NULL;
+	}
 	if (server->rec_output) {
 		wlr_output_lock_software_cursors(server->rec_output, false);
 		wlr_output_lock_attach_render(server->rec_output, false);
@@ -30727,6 +30823,41 @@ static void rec_read(struct desk_server *server, struct wlr_buffer *buffer, doub
 	desk_rec_frame_done(server->rec, frame, ok);
 }
 
+/* The frame for the film drawn on its own, with the study's tools (the
+ * lit seal, a slip, the tray) out of it: into a swapchain of the film's,
+ * like the screen's, which wlr_scene's damage keeps account of buffer by
+ * buffer -- so the screen's next frame is drawn as right as ever. False if
+ * it could not be, and the screen's own frame is read instead. */
+static bool rec_read_apart(struct desk_server *server, struct wlr_scene_output *so, double now)
+{
+	struct wlr_swapchain *osc = so->output->swapchain;
+	if (!osc) {
+		return false;
+	}
+	if (g_film_sc && (g_film_sc->width != osc->width || g_film_sc->height != osc->height
+			|| g_film_sc->format.format != osc->format.format)) {
+		wlr_swapchain_destroy(g_film_sc);
+		g_film_sc = NULL;
+	}
+	if (!g_film_sc) {
+		g_film_sc = wlr_swapchain_create(server->allocator, osc->width, osc->height, &osc->format);
+		if (!g_film_sc) {
+			return false;
+		}
+	}
+	rt_film_hide(true);
+	struct wlr_output_state st;
+	wlr_output_state_init(&st);
+	struct wlr_scene_output_state_options opts = { .swapchain = g_film_sc };
+	bool ok = wlr_scene_output_build_state(so, &st, &opts) && st.buffer;
+	if (ok) {
+		rec_read(server, st.buffer, now);
+	}
+	wlr_output_state_finish(&st);
+	rt_film_hide(false);
+	return ok;
+}
+
 /* A frame of the screen being recorded, drawn as wlr_scene_output_commit
  * would draw it -- not at all, if nothing on the screen has changed -- and
  * what is recorded read out of it before it goes out. */
@@ -30750,6 +30881,9 @@ static void rec_output_commit(struct desk_server *server, struct wlr_scene_outpu
 	}
 	if (!changed && !read) {
 		return;
+	}
+	if (read && rt_in_film(server->rec_box) && rec_read_apart(server, so, now)) {
+		read = false;
 	}
 	struct wlr_output_state st;
 	wlr_output_state_init(&st);

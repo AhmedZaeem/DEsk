@@ -194,12 +194,35 @@ st | grep -q '"osd":false' && pass "the slip goes by itself" || fail "slip staye
 desk-ctl do snip >/dev/null; settle 1
 st | grep -q '"open":"snip","closing":false,"style":"redronin","mode":"region"' && pass "the snip opens on its washi frame" \
 	|| fail "snip: $(st)"
+# the slip after Take says what desk-screenshot did, not what it was asked
+desk-ctl do snip >/dev/null; settle 1; desk-ctl tool key s >/dev/null; settle 1; desk-ctl tool key Return >/dev/null
+i=0; while ! st | grep -q '"notice":"[A-Z]' && [ $i -lt 30 ]; do sleep 0.2; i=$((i + 1)); done
+if command -v grim >/dev/null 2>&1; then want='"notice":"Saved to ~/'; else want='"notice":"Nothing was taken: grim is not installed"'; fi
+st | grep -q "$want" && pass "the snip's slip reports what was taken ($(st | grep -o '"notice":"[^"]*"'))" \
+	|| fail "snip result: $(st)"
+desk-ctl tool taken "$(printf 'failed\tgrim')" >/dev/null
+st | grep -q '"notice":"Nothing was taken: the screen could not be read"' && pass "a failed picture is said to have failed" \
+	|| fail "failed snip: $(st)"
+# the power tray armed by its letter
+desk-ctl tool power >/dev/null; settle 1; desk-ctl tool key r >/dev/null; settle 1
+st | grep -q '"armed":"reboot"' && pass "R arms restart" || fail "R: $(st)"
 desk-ctl tool key Escape >/dev/null; gone
 if desk-ctl tool record >/dev/null 2>&1 && settle 1 && st | grep -q '"recording":true'; then
 	st | grep -q '"rec_seal":true' && pass "the seal is lit while recording" || fail "recording without the seal: $(st)"
 	shot 24-recording
-	desk-ctl tool record stop >/dev/null; settle 1
+	# the seal is for the screen, not the film: where it sat, in the film's pixels
+	at=$(st | sed -n 's/.*"rec_seal_at":\[\([0-9,]*\)\],"rec_box":\[\([0-9,-]*\)\].*/\1,\2/p')
+	settle 1
+	desk-ctl tool record stop >/dev/null; settle 2
 	st | grep -q '"rec_seal":false' && pass "the seal goes when it stops" || fail "seal stayed: $(st)"
+	film=$(ls -t "$(xdg-user-dir VIDEOS 2>/dev/null || echo "$HOME/Videos")"/Screencasts/*.mp4 "$HOME"/Videos/Screencasts/*.mp4 2>/dev/null | head -n 1)
+	if [ -n "$film" ] && [ -n "$at" ]; then
+		set -- $(echo "$at" | tr , ' ')
+		out=$(sh /work/tests/redronin/film-clean.sh "$film" $(($1 - $5)) $(($2 - $6)) "$3" "$4") \
+			&& pass "the seal is not in the film ($out)" || fail "the seal was recorded: $out"
+	else
+		fail "no film to look at (film='$film' seal='$at')"
+	fi
 else
 	echo "NOTE: the screen cannot be recorded here (no ffmpeg/desk-record): the seal is not checked"
 fi

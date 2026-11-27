@@ -164,6 +164,7 @@ desk-ctl tool WHAT -- the study's tools, opened or driven
   record [stop]             record the screen the pointer is on; stop
   key NAME                  a key to the open tool (Escape, Return, Left ...)
   type TEXT                 letters to the open tool (the key scroll's search)
+  taken LINE                what desk-screenshot said of a snip, put on its slip
   state                     what is open, as JSON
 
 desk-ctl query | binds | reset | logout [--now] | calculator | help

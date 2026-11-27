@@ -638,6 +638,35 @@ s=$(jw $f)
 	&& near_box "$(box_of $f)" "$b0" && pass "four quick clicks on a heading: out and back into its tile" \
 	|| fail "four clicks: dc $n0 -> $(top dc_count), $s (was $b0)"
 
+# while it opens out, a double click in what the program shows is no heading's: it stays open
+f=$(front); n0=$(top dc_count)
+desk-ctl do pointer $(head_at $f) >/dev/null
+desk-ctl do button left click 2 >/dev/null
+desk-ctl do pointer $(mid_at $f) >/dev/null
+desk-ctl do button left click 2 >/dev/null; settle 3
+s=$(jw $f)
+[ "$(fld "$s" maximized)" = true ] && [ "$(top dc_count)" = $((n0 + 1)) ] \
+	&& pass "a double click inside a sheet still opening out is not its heading's: it stays open" \
+	|| fail "content double click mid-unfold: dc $n0 -> $(top dc_count), $s"
+desk-ctl do maximize >/dev/null; settle 2
+# snapped on its way somewhere, and put back: back where it was going, not where it had got to
+desk-ctl do pointer $(mid_at $f) >/dev/null; settle 1
+desk-ctl do float >/dev/null; settle 2
+desk-ctl do snap up >/dev/null; settle 2; ma=$(box_of $f)
+desk-ctl do snap down >/dev/null; settle 2
+desk-ctl do resize -80 -40 >/dev/null; settle 2
+fw=$(fld "$(jw $f)" w); fh=$(fld "$(jw $f)" h)
+want=$(echo "$ma" | awk -F, -v w=$fw -v h=$fh '{printf "%d,%d,%d,%d", $1 + int(($3 - w) / 2), $2 + int(($4 - h) / 2), w, h}')
+g0=$(top glide_turns)
+desk-ctl do center >/dev/null; sleep 0.03; desk-ctl do snap right >/dev/null; settle 2
+g1=$(top glide_turns)
+desk-ctl do snap down >/dev/null; settle 2
+[ "$g1" -gt "$g0" ] && near_box "$(box_of $f)" "$want" \
+	&& pass "snapped on its way to the middle, put back: in the middle ($want)" \
+	|| fail "snap mid-glide put back: turns $g0 -> $g1, $(box_of $f), wanted $want"
+desk-ctl do float >/dev/null; settle 2
+[ "$(fld "$(jw $f)" tiled)" = true ] || fail "$f not tiled again: $(jw $f)"
+
 # layoutmsg swapnext: the sheet in front and the next change places, the rest stay
 sq() { q | grep -o '{"title":"[a-z]*"[^}]*"tiled":true[^}]*"seq":[0-9]*' | sed 's/{"title":"\([a-z]*\)".*"seq":\([0-9]*\)/\2 \1/' | sort -n | cut -d' ' -f2 | tr '\n' ' '; }
 o0=$(sq)

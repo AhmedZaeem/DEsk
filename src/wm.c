@@ -18394,6 +18394,13 @@ static void view_lay_half(struct desk_toplevel *view, int side, struct wlr_outpu
 			}
 			view->maximized = 0;
 			view_set_maximized(view, false);
+		} else if (!view->half && view->sizing && view->sz_glide) {
+			/* rr/tiling: on its way somewhere: what it goes back to is where
+			 * it was going (the glide's end), not where it has got to */
+			view->half_x = view->sz_to.x - l;
+			view->half_y = view->sz_to.y - t;
+			view->half_inner_w = view->sz_to.width;
+			view->half_inner_h = view->sz_to.height;
 		} else if (!view->half) {
 			view->half_x = view->scene_tree->node.x;
 			view->half_y = view->scene_tree->node.y;
@@ -37934,6 +37941,21 @@ static int dc_system_ms(void)
 	return ms;
 }
 
+/* rr/tiling: is x, y on the heading of a sheet opening out or folding back,
+ * as it lay when it set off or as it will lie when it is there? (Mid-way
+ * the picture of it is no box to ask.) */
+static bool ua_heading_at(const struct desk_toplevel *v, double x, double y)
+{
+	const struct wlr_box *b[2] = { &v->ua_from, &v->ua_to };
+	for (int i = 0; i < 2; i++) {
+		double lx = x - b[i]->x, ly = y - b[i]->y;
+		if (b[i]->width > 0 && desk_frame_title_hit(lx, ly, b[i]->width, b[i]->height)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /* A press on a sheet's heading: the second of a double click -- soon after
  * the first, near it, on the same sheet, the left button, Super not held --
  * opens the sheet out or back (heading_double_click = maximize), as the
@@ -38001,10 +38023,17 @@ static void paper_press(struct desk_server *server, struct wlr_pointer_button_ev
 		return;
 	}
 	/* rr/tiling: a sheet opening out or folding back: a click on it is its
-	 * own -- the second of a double click turns it back once it is there --
-	 * and nothing else is begun on it on the way */
+	 * own, not the sheet's under it. One on its heading -- where the heading
+	 * was, or where it is going -- counts toward a double click (the second
+	 * turns it back once it is there); any other press, in what the program
+	 * shows or with Super held, begins nothing on a sheet half way and breaks
+	 * a double click off */
 	if (toplevel && !thing && toplevel->ua_on) {
-		heading_double(server, toplevel, event);
+		if (ua_heading_at(toplevel, server->cursor->x, server->cursor->y)) {
+			heading_double(server, toplevel, event);
+		} else {
+			server->dc_view = NULL;
+		}
 		return;
 	}
 	/* rr/tiling: Super and a button, wherever on the sheet */

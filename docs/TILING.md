@@ -78,7 +78,10 @@ which may land a little further apart. The second click counts within
 pixels of it (6; 24 points for a finger). Asked again while it is still
 opening out or folding back (four quick clicks), it goes the other way once
 it is there; asked while it glides somewhere (a tile, a half), it is turned
-there on its way, as every glide is. It must be the left button on the
+there on its way, as every glide is. While it opens out or folds back, a
+press on it is its own: on its heading (where it was, or where it is going)
+it counts toward a double click; anywhere else, Super held or not, nothing is
+begun on it until it is there. It must be the left button on the
 heading itself: not the corner, an edge, or with Super held (Super and the
 mouse move and size the sheet), and a program that draws its own heading
 does its own double click.

@@ -51,6 +51,9 @@ struct desk_theme {
 	struct desk_rgb lacquer;     /* black urushi (the console's, for the console to read) */
 	struct desk_rgb brass;       /* the plates and the fittings (likewise a hook) */
 	struct desk_rgb glow;        /* an ember: the lock's lit letters */
+	struct desk_rgb led;         /* the clock's lit segments (a red LED as made) */
+	double notes;                /* how much colour the sticky-note pads have: 1 as
+	                              * bought, 0 grey (Sumi's are nearly grey) */
 
 	/* [Desk]: what it is made of, when the theme says (-1 / "": as shell.conf has it) */
 	int wood, stain;             /* enum desk_wood, desk_stain */
@@ -74,6 +77,10 @@ struct desk_theme {
 	int lock_sun;                /* DESK_THEME_REAL or DESK_THEME_SUN_* */
 	int lock_weather;            /* DESK_THEME_REAL or DESK_WX_* (desk.h) */
 	double lock_saturation;      /* 1 as traced, 0 grey */
+	double lock_lamps;           /* the porch lamp and the lantern: 1 as their sensor
+	                              * has them, 0 out (Yuki: the door by the moon) */
+	double lock_moon;            /* the moon, 0 new .. 1 full; DESK_THEME_REAL as it is */
+	bool lock_snow;              /* snow lying at the door, whatever the sky */
 
 	/* [Fuzzel]: RRGGBBAA, as fuzzel has them; empty: made from the palette */
 	char fz_background[10], fz_text[10], fz_match[10], fz_selection[10],

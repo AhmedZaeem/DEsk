@@ -183,6 +183,16 @@ desk-ctl do theme nonesuch >/dev/null 2>&1; [ $? -ne 0 ] && q | grep -q '"theme"
 sed -i 's/^theme = .*/theme = sumi/' "$conf"; settle 3
 q | grep -q '"theme":"sumi"' && pass "shell.conf edited by hand: the desk follows" \
 	|| fail "hand edit: $(q | grep -o '"theme":"[^"]*"')"
+# a theme chosen writes its desk into shell.conf once; Shell Settings'
+# MATERIAL row (desk_wood) goes on working under it after that
+grep -q '^desk_wood = ebony$' "$conf" && pass "a theme chosen writes its wood into shell.conf" \
+	|| fail "theme's wood not written: $(grep '^desk_wood' "$conf")"
+woods=$(grep -c 'the desk is of another wood now' /out/desk.log)
+sed -i 's/^desk_wood = .*/desk_wood = walnut/' "$conf"; settle 3
+grep -q '^desk_wood = walnut$' "$conf" && q | grep -q '"theme":"sumi"' \
+	&& [ "$(grep -c 'the desk is of another wood now' /out/desk.log)" -gt "$woods" ] \
+	&& pass "MATERIAL under a theme: the wood changes, the theme stays" \
+	|| fail "MATERIAL under a theme: $(grep '^desk_wood' "$conf"), $(q | grep -o '"theme":"[^"]*"')"
 sed -i 's/^theme = .*/theme = nonesuch/' "$conf"; settle 3
 q | grep -q '"theme":"ronin-night"' && grep -q 'theme "nonesuch".*Ronin Night' /out/desk.log \
 	&& pass "a theme nobody has is Ronin Night, and the log says so" \

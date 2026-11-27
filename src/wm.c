@@ -1486,11 +1486,13 @@ struct desk_server {
 	int relight;
 	double relight_t0, relight_p, relight_ready_at, relight_chosen;
 	/* a theme's wood being traced with the lamp up (theme_wood_in): the old
-	 * room up meanwhile, a letter on it, and when the new one lands the old
-	 * laid over it and let go (theme_veil, DESK_STORM_LIGHT_S) */
-	bool theme_tracing, theme_veil_armed;
+	 * room laid over the desk as it was (its two sheets: theme_veil) and
+	 * held there, a letter on it if it is traced from nothing, and when the
+	 * new one is in, let go of over DESK_THEME_CHANGE_S (theme_veil_t0 < 0:
+	 * held) */
+	bool theme_tracing;
 	double theme_trace_t0, theme_veil_t0;
-	struct wlr_scene_buffer *theme_veil;
+	struct wlr_scene_buffer *theme_veil[2];
 	int relight_shown;
 	bool relight_counting;   /* the tracer's count is this trace's (it has been seen low) */
 	struct wlr_scene_buffer *lids;
@@ -18644,31 +18646,61 @@ static void overlay_update(struct desk_server *server, bool force)
 	overlay_place(server);
 }
 
-/* A theme's new wood landing (theme_wood_in): the room as it was, laid
- * over the new one and let go of in DESK_STORM_LIGHT_S -- the same time
- * and the same curve as the light, so the wood comes in as the light did
- * and nothing runs on its own clock (theme_tick). */
-static void theme_veil_take(struct desk_server *server, int w, int h)
+/* A theme's new wood coming (theme_wood_in): the room as it is, both its
+ * sheets, laid over itself and held while the new one is traced or read
+ * back -- whatever stands in for it meanwhile is under them, not seen --
+ * then let go of over DESK_THEME_CHANGE_S, the same time and the same
+ * curve as the light, so the wood comes in as the light did and nothing
+ * runs on its own clock (theme_tick). Taken again while one is held, the
+ * one held stays: it is the room that was there. */
+static struct wlr_scene_buffer *theme_veil_of(struct wlr_scene_buffer *was, cairo_surface_t *sheet)
 {
-	if (!server->theme_veil_armed || !desk_scene_ready(w, h) || !server->wallpaper
-		|| !server->wallpaper->buffer) {
-		return;
+	/* (drawn again from the sheet: the scene has let go of what it was
+	 * given once it is on the GPU) */
+	if (!was || !was->node.enabled || !sheet) {
+		return NULL;
 	}
-	server->theme_veil_armed = false;
-	if (server->theme_veil) {
-		wlr_scene_node_destroy(&server->theme_veil->node);
+	struct desk_buf *b = buf_create(cairo_image_surface_get_width(sheet),
+		cairo_image_surface_get_height(sheet));
+	cairo_set_source_surface(b->cr, sheet, 0, 0);
+	cairo_set_operator(b->cr, CAIRO_OPERATOR_SOURCE);
+	cairo_paint(b->cr);
+	cairo_surface_flush(b->surface);
+	struct wlr_scene_buffer *v = wlr_scene_buffer_create(was->node.parent, &b->base);
+	wlr_buffer_drop(&b->base);
+	if (!v) {
+		return NULL;
 	}
-	struct wlr_scene_buffer *was = server->wallpaper;
-	server->theme_veil = wlr_scene_buffer_create(server->layer_bg, was->buffer);
-	if (!server->theme_veil) {
-		return;
+	wlr_scene_node_set_position(&v->node, was->node.x, was->node.y);
+	wlr_scene_buffer_set_source_box(v, &was->src_box);
+	wlr_scene_buffer_set_dest_size(v, was->dst_width, was->dst_height);
+	wlr_scene_node_place_above(&v->node, &was->node);
+	v->point_accepts_input = shadow_accepts;
+	return v;
+}
+
+static void theme_veil_lay(struct desk_server *server)
+{
+	struct desk_room_sheets sh;
+	if (!server->theme_veil[0] && !server->theme_veil[1]
+		&& desk_room_sheets(server->desk_w, server->desk_h, &sh)) {
+		server->theme_veil[0] = theme_veil_of(server->wallpaper, sh.background);
+		server->theme_veil[1] = theme_veil_of(server->drawer_sheet, sh.drawer);
+		wlr_log(WLR_INFO, "the room as it was held over the desk (%s, %s) until the new wood is in",
+			server->theme_veil[0] ? "its desk" : "no desk", server->theme_veil[1] ? "its drawer"
+			: "no drawer");
 	}
-	wlr_scene_node_set_position(&server->theme_veil->node, was->node.x, was->node.y);
-	wlr_scene_buffer_set_dest_size(server->theme_veil, was->dst_width, was->dst_height);
-	wlr_scene_node_place_above(&server->theme_veil->node, &was->node);
-	server->theme_veil->point_accepts_input = shadow_accepts;
-	server->theme_veil_t0 = monotonic_sec();
-	server_schedule_frames(server);
+	server->theme_veil_t0 = -1.0;
+}
+
+static void theme_veil_drop(struct desk_server *server)
+{
+	for (int i = 0; i < 2; i++) {
+		if (server->theme_veil[i]) {
+			wlr_scene_node_destroy(&server->theme_veil[i]->node);
+			server->theme_veil[i] = NULL;
+		}
+	}
 }
 
 static void desktop_paint_body(struct desk_server *server)
@@ -18688,7 +18720,6 @@ static void desktop_paint_body(struct desk_server *server)
 		struct desk_buf *bg = buf_create(sh.w, sh.h);
 		cairo_set_source_surface(bg->cr, sh.background, 0, 0);
 		cairo_paint(bg->cr);
-		theme_veil_take(server, w, h);   /* (a theme's new wood landing: the old over it a moment) */
 		scene_put(&server->wallpaper, server->layer_bg, bg, 0, 0, NULL);
 
 		struct desk_buf *dr = buf_create(sh.w, sh.h);
@@ -20489,7 +20520,10 @@ static double boot_light_s(void)
  * is where it really is, not where it was guessed to be. */
 static void room_landed(struct desk_server *server)
 {
-	if (!server->icons_shown) {
+	static bool up_once;
+	if (!server->icons_shown && !up_once) {
+		/* (once: a room traced again later is not the desk coming up) */
+		up_once = true;
 		wlr_log(WLR_INFO, "the desk is up (%.1f s)", real_sec() - g_start_real);
 		/* what the first window's paper is cut from, made meanwhile */
 		desk_warm_tiles();
@@ -20511,8 +20545,10 @@ static void first_letter_tick(struct desk_server *server, double light)
 {
 	struct desk_sprite *sp = &server->first_letter;
 	int w = server->desk_w, h = server->desk_h;
-	/* (and while a theme's wood is traced, after a moment: theme_tick) */
-	bool theme = !server->boot_on && server->theme_tracing
+	/* (and while a theme's wood is traced, after a moment: theme_tick --
+	 * traced from nothing, that is; a room kept for that wood is read back
+	 * in a second or two, and there is nothing to say about it) */
+	bool theme = !server->boot_on && server->theme_tracing && desk_scene_first_run()
 		&& monotonic_sec() - server->theme_trace_t0 > 0.8;
 	bool want = ((server->boot_on && desk_scene_first_run()) || theme) && w >= 64 && h >= 64;
 	if (!want) {
@@ -20869,10 +20905,10 @@ static void theme_wood_in(struct desk_server *server)
 		relight_begin(server);
 		return;
 	}
+	theme_veil_lay(server);   /* (before anything is drawn in the new wood) */
 	wood_apply(server);
 	gfx_switch(server);
 	server->theme_tracing = true;
-	server->theme_veil_armed = true;
 	server->theme_trace_t0 = monotonic_sec();
 	server_schedule_frames(server);
 }
@@ -20884,19 +20920,23 @@ static void theme_tick(struct desk_server *server)
 		bool ready = desk_scene_ready(server->desk_w, server->desk_h);
 		if (ready && server->icons_shown) {
 			server->theme_tracing = false;
+			server->theme_veil_t0 = now;   /* (and the old room let go of) */
 			wlr_log(WLR_INFO, "the desk is made in %s's wood (%.1f s)", desk_theme_now()->name,
 				now - server->theme_trace_t0);
 		}
 		first_letter_tick(server, 1.0);
 	}
-	if (server->theme_veil) {
+	if ((server->theme_veil[0] || server->theme_veil[1]) && server->theme_veil_t0 >= 0.0) {
 		double t = (now - server->theme_veil_t0) / DESK_THEME_CHANGE_S;
 		if (t >= 1.0) {
-			wlr_scene_node_destroy(&server->theme_veil->node);
-			server->theme_veil = NULL;
+			theme_veil_drop(server);
 		} else {
-			wlr_scene_buffer_set_opacity(server->theme_veil,
-				(float)(0.5 + 0.5 * cos(3.14159265358979 * (t < 0.0 ? 0.0 : t))));
+			float a = (float)(0.5 + 0.5 * cos(3.14159265358979 * (t < 0.0 ? 0.0 : t)));
+			for (int i = 0; i < 2; i++) {
+				if (server->theme_veil[i]) {
+					wlr_scene_buffer_set_opacity(server->theme_veil[i], a);
+				}
+			}
 		}
 		server_schedule_frames(server);
 	}

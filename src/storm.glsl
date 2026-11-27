@@ -79,21 +79,27 @@ float lattice(vec2 uv, float v, out float open_air)
 	float bar = smoothstep(0.5 - 0.06 - blur * 8.0, 0.5 - 0.06 + blur * 8.0, fx)
 		+ smoothstep(0.5 - 0.05 - blur * 5.0, 0.5 - 0.05 + blur * 5.0, fy);
 	float frame = smoothstep(0.035 + blur, 0.035 - blur, min(min(uv.x, 1.0 - uv.x), uv.y));
-	// snow on the lattice outside (Yuki): a drift along the top of each cross
-	// bar and a deeper one on the sill, ragged, so each bar's shadow has a
-	// soft lumpy ridge on it -- the light comes in under the snow, not through
+	// snow on the lattice outside (Yuki): a cushion along the top of each
+	// cross bar between two uprights, highest in the middle and down to
+	// nothing at the uprights, as snow lies on muntins -- and a deeper one,
+	// in the same humps, on the sill. Snow lets no light through, so each
+	// bar's shadow grows a row of rounded humps: the light comes in under
+	// the snow, not through it
 	float snow = 0.0;
 	if (u_props.x > 0.0) {
 		float row = floor(uv.y * 5.0 + 0.5);
 		float above = row / 5.0 - uv.y;               // how far above the bar, in v
-		float h = mix(0.014, 0.050, noise(vec2(px * 19.0, row * 7.3)))
-			* (0.70 + 0.30 * noise(vec2(px * 63.0, row * 3.1)));
-		snow = smoothstep(h + blur * 2.0, h - blur * 2.0, above) * step(0.0, above + 0.012);
-		float hs = mix(0.05, 0.11, noise(vec2(px * 13.0, 9.1)));
-		snow = max(snow, smoothstep(hs + blur * 2.0, hs - blur * 2.0, 1.0 - uv.y));
+		float cell = floor(px * 8.0), across = fract(px * 8.0);
+		float hump = sqrt(max(0.0, 1.0 - sq(2.0 * across - 1.0)));
+		float lump = 0.88 + 0.12 * noise(vec2(px * 70.0, row * 3.1));
+		float h = mix(0.032, 0.054, hash(vec2(cell, row))) * hump * lump;
+		snow = smoothstep(h + blur * 1.5, h - blur * 1.5, above) * step(-0.012, above)
+			* step(0.5, row) * step(row, 4.5);
+		float hs = mix(0.065, 0.090, hash(vec2(cell, 9.1))) * (0.35 + 0.65 * hump) * lump;
+		snow = max(snow, smoothstep(hs + blur * 1.5, hs - blur * 1.5, 1.0 - uv.y));
 		snow *= u_props.x * (1.0 - open_air);
 	}
-	float through = (1.0 - clamp(bar + frame, 0.0, 1.0) * 0.85) * (1.0 - 0.8 * snow);
+	float through = (1.0 - clamp(bar + frame, 0.0, 1.0) * 0.85) * (1.0 - 0.9 * snow);
 	return mix(through, 1.0 - frame * 0.85, open_air);
 }
 
@@ -101,6 +107,10 @@ float lattice(vec2 uv, float v, out float open_air)
 // u (across) and v (down). A bough coming in from the left, needles in
 // fans along it; it stirs a little from one strike to the next. Sharper
 // the nearer the light that throws it.
+// (under a light stronger than the moon -- a sun, a snow night -- its
+// needles would show as spokes: there they are a soft, mottled mass,
+// PINE_SOFT 0 .. 1, set by the caller; 0 is the moon's, as it always was)
+float PINE_SOFT;
 float pine(vec2 uv, float soft)
 {
 	float sway = (u_bolt.z - 0.5) * 0.03;
@@ -124,6 +134,7 @@ float pine(vec2 uv, float soft)
 			float ang = atan(d.y, d.x);
 			// needles: fine spokes, with a ragged edge to the fan
 			float needles = smoothstep(0.45, 0.9, abs(sin(ang * 17.0 + fk * 1.7)));
+			needles = mix(needles, 0.30 + 0.35 * noise(d * 38.0 + fk * 5.3), PINE_SOFT);
 			float ragged = rad * (0.85 + 0.15 * sin(ang * 5.0 + fk));
 			float body = 1.0 - smoothstep(rad * 0.25, rad * 0.55 + soft, r);
 			float tips = (1.0 - smoothstep(ragged * 0.5, ragged + soft, r)) * needles;
@@ -152,6 +163,7 @@ vec4 night_and_light(vec2 p)
 		float near = u_bolt.x;
 		// what is outside, between the sky and the paper: sharp from a strike
 		// overhead, soft from far off
+		PINE_SOFT = 0.0;
 		float shade_b = pine(uvb, mix(0.018, 0.004, near) + 0.01 * uvb.y);
 		float bolt = u_flash * mix(0.22, 0.75, near) * mix(0.55, 1.0, open_b) * (1.0 - 0.9 * shade_b);
 		// a strike far off is violet and dim, one near is white-blue
@@ -167,9 +179,11 @@ vec4 night_and_light(vec2 p)
 			vec2 q = vec2(uv.x * 70.0 + uv.y * 9.0, uv.y * 5.0 - u_time * 6.0);
 			streak = smoothstep(0.55, 0.95, noise(q)) * smoothstep(0.45, 0.95, noise(q * vec2(0.3, 1.7) + 3.1));
 		}
-		// the pine's shadow in the moonlight, soft
-		float shade_m = pine(uv, 0.02 + 0.01 * uv.y);
-		float moon = mix(0.05, 0.16, open_air) * max(u_night, u_day) * u_win.a * (1.0 - 0.6 * shade_m);
+		// the pine's shadow in the moonlight, soft (softer, and lighter, in a stronger light)
+		PINE_SOFT = clamp((u_win.a - 1.0) / 0.6, 0.0, 1.0);
+		float shade_m = pine(uv, 0.02 + 0.01 * uv.y + 0.02 * PINE_SOFT);
+		float moon = mix(0.05, 0.16, open_air) * max(u_night, u_day) * u_win.a
+			* (1.0 - mix(0.6, 0.42, PINE_SOFT) * shade_m);
 		float fall = (1.0 - 0.35 * uv.y) * inside * thru * (1.0 - 0.55 * streak * open_air);
 		rgb += u_win.rgb * moon * fall;
 	}

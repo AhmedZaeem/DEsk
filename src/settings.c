@@ -905,6 +905,29 @@ static void render_read(void)
  * installer puts the graphics it chose), then the user's own file. And on
  * the CPU, Graphics is 2D Fallback unless the user's own file chose -- as
  * the desk has it (wm.c gfx_wanted). */
+/* The sheet in the theme the THEME row names (none: Ronin Night's
+ * colours, as on the desk), its paper and its pads (desk_stick_colour) --
+ * from the row as read, so a theme chosen here or anywhere else is the
+ * one the sheet is drawn in at the next look. */
+static void theme_follow(const struct desk_form_row *rows)
+{
+	for (int i = 0; i < N_SETTINGS; i++) {
+		if (!SETTINGS[i].key || strcmp(SETTINGS[i].key, "theme") != 0) {
+			continue;
+		}
+		int v = rows[i].value;
+		const char *id = v > 0 && v <= THEMES_MAX && THEME_VALS[v] ? THEME_VALS[v] : NULL;
+		struct desk_theme t;
+		if (!id || !desk_theme_load(id, &t, NULL, 0)) {
+			desk_theme_defaults(&t);
+		}
+		if (memcmp(&t, desk_theme_now(), sizeof t) != 0) {
+			desk_theme_set(&t);
+		}
+		return;
+	}
+}
+
 static void conf_read(const char *path, struct desk_form_row *rows)
 {
 	render_read();
@@ -941,6 +964,7 @@ static void conf_read(const char *path, struct desk_form_row *rows)
 			}
 		}
 	}
+	theme_follow(rows);
 }
 
 static void conf_read_file(const char *path, struct desk_form_row *rows)

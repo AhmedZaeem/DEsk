@@ -100,6 +100,17 @@ int main(void)
 		/* props only where they belong */
 		CHECK(t.petals == !strcmp(OWN[i], "sakura") && t.snow == !strcmp(OWN[i], "yuki"),
 			"%s: props", OWN[i]);
+		/* Sumi: one colour, the seal's -- the clock's LED and the pads near grey */
+		if (!strcmp(OWN[i], "sumi")) {
+			double sat = fmax(t.led.r, fmax(t.led.g, t.led.b)) - fmin(t.led.r, fmin(t.led.g, t.led.b));
+			CHECK(sat < 0.1 && t.notes <= 0.2, "sumi: the LED (%.2f) or the pads (%.2f) in colour",
+				sat, t.notes);
+		}
+		/* Yuki's door by the moon: the lamps out, snow lying, a clear sky */
+		if (!strcmp(OWN[i], "yuki")) {
+			CHECK(t.lock_lamps < 0.5 && t.lock_snow && t.lock_moon == 1.0
+				&& t.lock_weather == DESK_WX_CLEAR, "yuki: the door is not by the moon (lamps low, snow, clear)");
+		}
 	}
 
 	/* Ronin Night's file is the desk as it was: the code's own values */
@@ -113,7 +124,9 @@ int main(void)
 			&& f.darkness == d.darkness && f.window_k == d.window_k && !f.petals && !f.snow
 			&& !f.day, "ronin-night's light has moved");
 		CHECK(f.lock_sun == DESK_THEME_REAL && f.lock_weather == DESK_THEME_REAL
-			&& f.lock_saturation == 1.0, "ronin-night's door has moved");
+			&& f.lock_saturation == 1.0 && f.lock_lamps == 1.0 && !f.lock_snow
+			&& f.lock_moon == DESK_THEME_REAL, "ronin-night's door has moved");
+		CHECK(same(f.led, d.led) && f.notes == 1.0, "ronin-night's clock or pads have moved");
 		CHECK(f.wood == DESK_WOOD_NEGORO && !strcmp(f.mat, "shitajiki") && f.style == 1,
 			"ronin-night's desk is not negoro on shitajiki");
 	}

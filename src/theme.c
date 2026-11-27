@@ -34,6 +34,8 @@ void desk_theme_defaults(struct desk_theme *t)
 	t->lacquer = (struct desk_rgb){ 0.039, 0.039, 0.051 };
 	t->brass = (struct desk_rgb){ 0.69, 0.55, 0.34 };
 	t->glow = (struct desk_rgb){ 1.0, 0.62, 0.20 };
+	t->led = (struct desk_rgb){ 1.00, 0.22, 0.11 };   /* draw.c g_led_rgb, before */
+	t->notes = 1.0;
 	t->wood = t->stain = -1;
 	t->style = -1;
 	/* storm.glsl, before: the night, the lamp's pool, the moon */
@@ -45,6 +47,8 @@ void desk_theme_defaults(struct desk_theme *t)
 	t->lock_sun = DESK_THEME_REAL;
 	t->lock_weather = DESK_THEME_REAL;
 	t->lock_saturation = 1.0;
+	t->lock_lamps = 1.0;
+	t->lock_moon = DESK_THEME_REAL;
 }
 
 bool desk_theme_id_of(const char *name, char *id, size_t n)
@@ -298,7 +302,14 @@ static void key_palette(struct rd *r, struct desk_theme *t, const char *k, const
 		{ "lacquer", offsetof(struct desk_theme, lacquer) },
 		{ "brass", offsetof(struct desk_theme, brass) },
 		{ "glow", offsetof(struct desk_theme, glow) },
+		{ "led", offsetof(struct desk_theme, led) },
 	};
+	if (!strcasecmp(k, "notes")) {
+		if (!number_of(v, 0.0, 1.0, &t->notes)) {
+			say(r, "notes is 0 to 1 (how much colour the pads have), not \"%s\"", v);
+		}
+		return;
+	}
 	for (size_t i = 0; i < sizeof C / sizeof C[0]; i++) {
 		if (!strcasecmp(k, C[i].key)) {
 			if (!colour_of(v, (struct desk_rgb *)((char *)t + C[i].off))) {
@@ -422,6 +433,20 @@ static void key_lock(struct rd *r, struct desk_theme *t, const char *k, const ch
 	} else if (!strcasecmp(k, "saturation")) {
 		if (!number_of(v, 0.0, 1.0, &t->lock_saturation)) {
 			say(r, "saturation is 0 to 1, not \"%s\"", v);
+		}
+	} else if (!strcasecmp(k, "lamps")) {
+		if (!number_of(v, 0.0, 1.0, &t->lock_lamps)) {
+			say(r, "lamps is 0 (out) to 1 (as their sensor has them), not \"%s\"", v);
+		}
+	} else if (!strcasecmp(k, "moon")) {
+		if (!strcasecmp(v, "real")) {
+			t->lock_moon = DESK_THEME_REAL;
+		} else if (!number_of(v, 0.0, 1.0, &t->lock_moon)) {
+			say(r, "moon is real or 0 (new) to 1 (full), not \"%s\"", v);
+		}
+	} else if (!strcasecmp(k, "snow")) {
+		if (!yes_no(v, &t->lock_snow)) {
+			say(r, "snow is yes or no, not \"%s\"", v);
 		}
 	} else {
 		say(r, "no %s in [Lock]", k);

@@ -3195,10 +3195,11 @@ static const struct wood DESK_WOODS[DESK_WOOD_COUNT] = {
 		2.2, 0.55, { 0.120, 0.035, 0.028 }, 0.30 },
 	/* hinoki (檜): Japanese cypress, the dojo's own timber -- pale, a little
 	 * yellow, its rings close and straight and only a shade darker, no pores
-	 * to speak of; the sun leaves it warmer (themes: Dojo Morning) */
-	[DESK_WOOD_HINOKI] = { { 0.70, 0.55, 0.34 }, { 0.56, 0.41, 0.23 }, { 0.90, 0.20, 0.90, 0.20 },
-		{ 0.04, 0.035, 0.025 }, 60.0, 9.0, { 0.74, 0.60, 0.40 }, 0.03, 11.0, 3.8,
-		{ 0.72, 0.56, 0.36 }, 1.0 },
+	 * to speak of, and clear: no flecks, and dust that hardly shows on it;
+	 * the sun leaves it warmer (themes: Dojo Morning) */
+	[DESK_WOOD_HINOKI] = { { 0.70, 0.56, 0.35 }, { 0.61, 0.47, 0.28 }, { 0.92, 0.16, 0.92, 0.16 },
+		{ 0.015, 0.013, 0.009 }, 60.0, 12.0, { 0.74, 0.60, 0.40 }, 0.0, 11.0, 3.8,
+		{ 0.72, 0.57, 0.37 }, 0.40 },
 };
 
 static _Atomic int g_desk_wood = DESK_WOOD_WALNUT, g_desk_stain = DESK_STAIN_NATURAL;
@@ -12888,15 +12889,18 @@ static void th_glow(double r, double g, double b, double out[3])
 }
 
 /* One tile of paper for each paper there has been (a theme changed back
- * and forth makes no more): never let go, as a sheet being drawn on
- * another thread may still be holding the last. */
+ * and forth makes no more), up to eight: a ninth takes the place of the
+ * oldest, which is let go of once nobody holds it -- paper_tile() hands
+ * out a reference of its own, which the drawing lets go of when done, as
+ * a sheet being drawn on another thread may still be holding the last. */
 #define PAPER_TILES 8
 static struct {
 	struct desk_rgb rgb;
 	cairo_surface_t *tile;
 } g_paper_tiles[PAPER_TILES];
-static int g_paper_tiles_n;
+static int g_paper_tiles_n, g_paper_tiles_next;
 static pthread_mutex_t g_paper_tile_lock = PTHREAD_MUTEX_INITIALIZER;
+static void tile_sized_forget(cairo_surface_t *tile);
 
 static cairo_surface_t *paper_tile_make(struct desk_rgb c)
 {
@@ -12919,11 +12923,12 @@ static cairo_surface_t *paper_tile_make(struct desk_rgb c)
 	return tile;
 }
 
+/* The tile of the theme's paper: a reference, for cairo_surface_destroy. */
 static cairo_surface_t *paper_tile(void)
 {
 	struct desk_rgb c = desk_theme_now()->paper;
 	pthread_mutex_lock(&g_paper_tile_lock);
-	cairo_surface_t *tile = NULL;
+	cairo_surface_t *tile = NULL, *gone = NULL;
 	for (int i = 0; i < g_paper_tiles_n && !tile; i++) {
 		if (g_paper_tiles[i].rgb.r == c.r && g_paper_tiles[i].rgb.g == c.g
 			&& g_paper_tiles[i].rgb.b == c.b) {
@@ -12932,17 +12937,20 @@ static cairo_surface_t *paper_tile(void)
 	}
 	if (!tile) {
 		tile = paper_tile_make(c);
-		if (g_paper_tiles_n < PAPER_TILES) {
-			g_paper_tiles[g_paper_tiles_n].rgb = c;
-			g_paper_tiles[g_paper_tiles_n++].tile = tile;
-		} else {
-			/* (eight papers: the newest takes the last place; the one it
-			 * had is kept, being perhaps in someone's hand) */
-			g_paper_tiles[PAPER_TILES - 1].rgb = c;
-			g_paper_tiles[PAPER_TILES - 1].tile = tile;
+		int k = g_paper_tiles_n < PAPER_TILES ? g_paper_tiles_n++ : g_paper_tiles_next;
+		if (g_paper_tiles_n == PAPER_TILES) {
+			gone = g_paper_tiles[k].tile;
+			g_paper_tiles_next = (k + 1) % PAPER_TILES;
 		}
+		g_paper_tiles[k].rgb = c;
+		g_paper_tiles[k].tile = tile;
 	}
+	cairo_surface_reference(tile);
 	pthread_mutex_unlock(&g_paper_tile_lock);
+	if (gone) {
+		tile_sized_forget(gone);   /* (its smaller copies, kept by its address) */
+		cairo_surface_destroy(gone);
+	}
 	return tile;
 }
 
@@ -13097,7 +13105,7 @@ static void *tiles_warm(void *arg)
 {
 	(void)arg;
 	thread_to_the_back();
-	paper_tile();
+	cairo_surface_destroy(paper_tile());
 	grain_tile();
 	wood_tile();
 	return NULL;
@@ -13134,6 +13142,22 @@ static struct {
 } g_tile_sized[TILE_SIZED_MAX];
 static int g_tile_sized_next;
 static pthread_mutex_t g_tile_sized_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* A tile let go of: its smaller copies too (each holds the tile). */
+static void tile_sized_forget(cairo_surface_t *tile)
+{
+	pthread_mutex_lock(&g_tile_sized_lock);
+	for (int i = 0; i < TILE_SIZED_MAX; i++) {
+		if (g_tile_sized[i].tile == tile && g_tile_sized[i].sized) {
+			cairo_surface_destroy(g_tile_sized[i].sized);
+			cairo_surface_destroy(g_tile_sized[i].tile);
+			g_tile_sized[i].sized = NULL;
+			g_tile_sized[i].tile = NULL;
+			g_tile_sized[i].w = g_tile_sized[i].h = 0;
+		}
+	}
+	pthread_mutex_unlock(&g_tile_sized_lock);
+}
 
 /* tile at w by h, a reference the caller lets go of */
 static cairo_surface_t *tile_sized(cairo_surface_t *tile, int w, int h, cairo_filter_t filter)
@@ -13244,6 +13268,13 @@ static void fill_tile(cairo_t *cr, cairo_surface_t *tile, double sx, double sy)
 	cairo_set_source(cr, pat);
 	cairo_paint(cr);
 	cairo_pattern_destroy(pat);
+}
+
+static void fill_paper_tile(cairo_t *cr)
+{
+	cairo_surface_t *pt = paper_tile();
+	fill_tile(cr, pt, 1.0, 1.0);
+	cairo_surface_destroy(pt);
 }
 
 static void fill_wood(cairo_t *cr, double x, double y, double w, double h)
@@ -13548,7 +13579,7 @@ static void fill_paper(cairo_t *cr, double x, double y, double w, double h, doub
 	cairo_save(cr);
 	desk_rounded(cr, x, y, w, h, r);
 	cairo_clip(cr);
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_restore(cr);
 }
 
@@ -15353,7 +15384,9 @@ static void paint_paper_back(cairo_t *cr, double x, double y, double w, double h
 	cairo_save(cr);
 	cairo_rectangle(cr, x, y, w, h);
 	cairo_clip(cr);
-	cairo_pattern_t *pat = tile_pattern(cr, paper_tile(), 1.0, 1.0, CAIRO_FILTER_GOOD);
+	cairo_surface_t *pt = paper_tile();
+	cairo_pattern_t *pat = tile_pattern(cr, pt, 1.0, 1.0, CAIRO_FILTER_GOOD);
+	cairo_surface_destroy(pt);   /* (the pattern holds it) */
 	cairo_set_source(cr, pat);
 	cairo_paint(cr);
 	cairo_pattern_destroy(pat);
@@ -22585,7 +22618,7 @@ static void book_paper(cairo_t *cr, const struct book_geom *g, double x0, double
 	ty = floor(ty + 0.5);
 	cairo_device_to_user(cr, &tx, &ty);
 	cairo_translate(cr, tx, ty);
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_restore(cr);
 	double gxx = gutter < 0 ? x0 : x1, dir = gutter < 0 ? 1.0 : -1.0;
 	cairo_pattern_t *gr = cairo_pattern_create_linear(gxx, 0, gxx + dir * (x1 - x0) * 0.16, 0);
@@ -25493,7 +25526,7 @@ static void form_note(cairo_t *cr, const struct form_layout *L, int i, double x,
 
 void desk_draw_pad_paper(cairo_t *cr)
 {
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_set_source_rgba(cr, 1.0, 1.0, 0.99, 0.30);
 	cairo_paint(cr);
 }
@@ -32330,11 +32363,25 @@ void desk_clock_set(const struct desk_clock_state *st)
 
 /* the colour they light: the clock's red, unless what is being drawn with
  * them is something else's (the viewfinder's green) */
-static double g_led_rgb[3] = { 1.00, 0.22, 0.11 };
+static double g_led_rgb[3] = { -1.0, 0.0, 0.0 };   /* (-1: the theme's, theme.h led) */
+
+static void led_rgb(double out[3])
+{
+	if (g_led_rgb[0] >= 0.0) {
+		memcpy(out, g_led_rgb, sizeof g_led_rgb);
+		return;
+	}
+	const struct desk_rgb c = desk_theme_now()->led;
+	out[0] = c.r;
+	out[1] = c.g;
+	out[2] = c.b;
+}
 
 static void led_on(cairo_t *cr, double a)
 {
-	cairo_set_source_rgba(cr, g_led_rgb[0], g_led_rgb[1], g_led_rgb[2], a);
+	double c[3];
+	led_rgb(c);
+	cairo_set_source_rgba(cr, c[0], c[1], c[2], a);
 }
 
 /* drawing only what shines -- the clock in the dark: the unlit segments
@@ -32343,7 +32390,15 @@ static bool g_led_lit_only;
 
 static void led_ghost(cairo_t *cr)
 {
-	cairo_set_source_rgba(cr, 0.60, 0.10, 0.06, g_led_lit_only ? 0.0 : 0.13);
+	/* the red one's unlit segments, (0.60, 0.10, 0.06): another LED's as
+	 * much darker as that is than it */
+	static const double RED[3] = { 1.00, 0.22, 0.11 }, GHOST[3] = { 0.60, 0.10, 0.06 };
+	double c[3];
+	led_rgb(c);
+	for (int i = 0; i < 3; i++) {
+		c[i] = fmin(1.0, GHOST[i] * c[i] / RED[i]);
+	}
+	cairo_set_source_rgba(cr, c[0], c[1], c[2], g_led_lit_only ? 0.0 : 0.13);
 }
 
 /* A lit shape, filled from the current path: a soft halo round it first,
@@ -36622,7 +36677,7 @@ static void cal_ring(cairo_t *cr, double cx, double cy, double rx, double ry, do
  * front half through it. */
 static void cal_paper(cairo_t *cr, double w, double h, bool wire)
 {
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_set_source_rgba(cr, 1.0, 1.0, 0.99, 0.30);
 	cairo_paint(cr);
 	double hy = cal_hole_y() * h;
@@ -36705,9 +36760,23 @@ static const double STICK_RGB[DESK_STICK_COLOURS][3] = {
 static void stick_ink(int c, double k, double *r, double *g, double *b)
 {
 	c = c < 0 || c >= DESK_STICK_COLOURS ? 0 : c;
-	*r = STICK_RGB[c][0] * k;
-	*g = STICK_RGB[c][1] * k;
-	*b = STICK_RGB[c][2] * k;
+	double rgb[3] = { STICK_RGB[c][0], STICK_RGB[c][1], STICK_RGB[c][2] };
+	/* a theme's pads with less colour (theme.h notes): towards a grey of
+	 * the same lightness, in the hue of its paper, as washi pads would be */
+	const struct desk_theme *th = desk_theme_now();
+	if (th->notes < 1.0) {
+		struct desk_rgb p = th->paper;
+		double yp = 0.2126 * p.r + 0.7152 * p.g + 0.0722 * p.b;
+		double y = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+		double grey[3] = { p.r, p.g, p.b };
+		for (int i = 0; i < 3; i++) {
+			grey[i] = fmin(1.0, yp > 0.01 ? grey[i] * y / yp : y);
+			rgb[i] = grey[i] + th->notes * (rgb[i] - grey[i]);
+		}
+	}
+	*r = rgb[0] * k;
+	*g = rgb[1] * k;
+	*b = rgb[2] * k;
 }
 
 void desk_stick_colour(int c, double *r, double *g, double *b)
@@ -39470,7 +39539,7 @@ static void agd_draw_flat(cairo_t *cr, double W, double H, const struct desk_age
 	cairo_rectangle(cr, g.px0, g.py0, g.px1 - g.px0, g.py1 - g.py0);
 	cairo_clip(cr);
 	cairo_translate(cr, g.px0, g.py0);
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_restore(cr);
 	cairo_save(cr);
 	cairo_set_source_rgba(cr, 0.40, 0.55, 0.72, 0.16);
@@ -40123,7 +40192,7 @@ static void memo_sheet(cairo_t *cr, double w, double h, const char *text, int ca
 	cairo_rectangle(cr, 0, 0, w, h);
 	cairo_clip(cr);
 	/* the room's paper, a little warmer: a memo pad's cream */
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_set_source_rgba(cr, 0.99, 0.94, 0.74, 0.26);
 	cairo_paint(cr);
 	/* the holes the wire goes through -- and on the shelf, where the
@@ -44088,7 +44157,8 @@ static void lk_theme_mood(const struct desk_door_mood *m, struct desk_door_mood 
 {
 	*out = *m;
 	const struct desk_theme *t = desk_theme_now();
-	static const double EL[4] = { 22.0, 60.0, -5.0, -30.0 }, AZ[4] = { 115.0, 180.0, 275.0, 0.0 };
+	/* (the morning's sun low and in front of the door, to light it warm) */
+	static const double EL[4] = { 13.5, 60.0, -5.0, -30.0 }, AZ[4] = { 150.0, 180.0, 275.0, 0.0 };
 	if (t->lock_sun >= 0 && t->lock_sun < 4) {
 		out->sun_el = EL[t->lock_sun];
 		out->sun_az = AZ[t->lock_sun];
@@ -44096,6 +44166,9 @@ static void lk_theme_mood(const struct desk_door_mood *m, struct desk_door_mood 
 	if (t->lock_weather >= 0 && t->lock_weather < DESK_WX_N) {
 		out->weather = t->lock_weather;
 		out->heavy = t->lock_weather == DESK_WX_CLEAR ? 0.0 : 0.55;
+	}
+	if (t->lock_moon >= 0.0) {
+		out->moon = t->lock_moon;
 	}
 }
 
@@ -44138,6 +44211,11 @@ static void lk_rig_for(const struct desk_door_mood *m0, struct lk_rig *r)
 	double low = smoothstepf(-5.0, 1.0, el) * (1.0 - smoothstepf(4.0, 22.0, el));
 	/* the lamps: on a sensor, which a dull day keeps on longer */
 	double on = 1.0 - smoothstepf(dull ? 3.0 : -2.5, dull ? 14.0 : 5.0, el);
+	/* (a theme's: turned down, or out, for the door by the moon alone) */
+	const struct desk_theme *th = desk_theme_now();
+	double lamps = clampf(th->lock_lamps, 0.0, 1.0);
+	bool snow_lying = th->lock_snow || wx == DESK_WX_SNOW;
+	on *= lamps;
 	r->porch = r->lantern = on;
 	r->glass = 1.0 - 0.50 * day;
 	/* the sun, through whatever is in the way */
@@ -44171,6 +44249,11 @@ static void lk_rig_for(const struct desk_door_mood *m0, struct lk_rig *r)
 		night_hi = v3(0.036, 0.032, 0.032);
 		dusk_hi = v3(0.075, 0.072, 0.085);
 	}
+	if (snow_lying && wx != DESK_WX_SNOW) {
+		/* snow on the ground under a clear sky: the moon off it, all round */
+		night_hi = vadd(night_hi, vmul(r->moon_col, 0.55));
+		night_lo = vadd(night_lo, vmul(r->moon_col, 0.80));
+	}
 	r->amb_hi = lk_mix3(night_hi, dusk_hi, day_hi, tw, dd);
 	r->amb_lo = lk_mix3(night_lo, dusk_lo, day_lo, tw, dd);
 	r->amb_lo = vadd(r->amb_lo, vmul(v3(0.10, 0.045, 0.015), low * through));
@@ -44187,6 +44270,12 @@ static void lk_rig_for(const struct desk_door_mood *m0, struct lk_rig *r)
 			dgnd_lo = v3(0.50, 0.52, 0.56);
 		}
 	}
+	if (snow_lying && !dull) {
+		dgnd_hi = v3(0.70, 0.72, 0.76);
+		dgnd_lo = v3(0.50, 0.52, 0.56);
+		r->gnd_hi = vadd(r->gnd_hi, vmul(r->moon_col, 1.2));
+		r->gnd_lo = vadd(r->gnd_lo, vmul(r->moon_col, 0.8));
+	}
 	vec3 esky_hi = v3(0.10, 0.11, 0.24), esky_lo = v3(0.85, 0.42, 0.20);
 	if (dull) {
 		esky_hi = v3(0.08, 0.08, 0.10);
@@ -44198,7 +44287,7 @@ static void lk_rig_for(const struct desk_door_mood *m0, struct lk_rig *r)
 	r->gnd_lo = lk_mix3(r->gnd_lo, vmul(r->gnd_lo, 2.0), dgnd_lo, tw, dd);
 	/* on things */
 	r->wet = wet_sky ? 0.55 + 0.45 * heavy : wx == DESK_WX_FOG ? 0.20 : 0.0;
-	r->snow = wx == DESK_WX_SNOW ? 0.40 + 0.60 * heavy : 0.0;
+	r->snow = wx == DESK_WX_SNOW ? 0.40 + 0.60 * heavy : snow_lying ? 0.75 : 0.0;
 	r->haze_k = wx == DESK_WX_FOG ? 0.30 : wx == DESK_WX_STORM ? 0.16
 		: wx == DESK_WX_RAIN ? 0.05 + 0.10 * heavy : wx == DESK_WX_SNOW ? 0.07 + 0.14 * heavy
 		: 0.0;
@@ -44212,7 +44301,9 @@ static void lk_rig_for(const struct desk_door_mood *m0, struct lk_rig *r)
 	 * minutes all night for nothing. */
 	unsigned k = 2166136261u;
 	int q[8] = { (int)lround(fmax(el, -13.5) / 1.5), up > 0.0 ? (int)lround(az / 6.0) : 0, wx,
-		(int)lround(heavy * 4.0), (int)m->decor, 0, (int)lround(moon * 4.0), m->year };
+		(int)lround(heavy * 4.0), (int)m->decor, lamps < 1.0 || th->lock_snow
+		? 64 | (int)lround(lamps * 16.0) | th->lock_snow << 5 : 0,
+		(int)lround(moon * 4.0), m->year };
 	for (int i = 0; i < 8; i++) {
 		k = (k ^ (unsigned)q[i]) * 16777619u;
 	}

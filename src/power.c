@@ -26,6 +26,36 @@
 
 static const char *const POWER_VERB[] = { "PowerOff", "Reboot", "Suspend" };
 
+#ifdef DESK_HAVE_POST
+int desk_system_bus_open(struct sd_bus **out)
+{
+	const char *addr = getenv("DESK_SYSTEM_BUS_ADDRESS");
+	if (!addr || !*addr) {
+		return sd_bus_open_system(out);
+	}
+	sd_bus *bus = NULL;
+	int r = sd_bus_new(&bus);
+	if (r < 0) {
+		return r;
+	}
+	sd_bus_set_address(bus, addr);
+	sd_bus_set_bus_client(bus, 1);
+	r = sd_bus_start(bus);
+	if (r < 0) {
+		sd_bus_unref(bus);
+		return r;
+	}
+	*out = bus;
+	return 0;
+}
+#else
+int desk_system_bus_open(struct sd_bus **out)
+{
+	(void)out;
+	return -1;
+}
+#endif
+
 /* a desk being tried: what it would ask for, said */
 static bool power_dry(enum desk_power what)
 {
@@ -44,7 +74,7 @@ bool desk_power_request(enum desk_power what)
 		return true;
 	}
 	sd_bus *bus = NULL;
-	if (sd_bus_open_system(&bus) < 0) {
+	if (desk_system_bus_open(&bus) < 0) {
 		return false;
 	}
 	sd_bus_error err = SD_BUS_ERROR_NULL;
@@ -71,7 +101,7 @@ static sd_bus *ppd_bus(void)
 	static bool tried;
 	if (!bus && !tried) {
 		tried = true;
-		if (sd_bus_open_system(&bus) < 0) {
+		if (desk_system_bus_open(&bus) < 0) {
 			bus = NULL;
 		}
 	}
@@ -143,6 +173,11 @@ bool desk_power_request(enum desk_power what)
 	if (power_dry(what)) {
 		return true;
 	}
+	if (getenv("DESK_SYSTEM_BUS_ADDRESS")) {
+		/* a desk under test: never the machine's own systemctl */
+		fprintf(stderr, "power: not asking systemctl to %s on a test bus\n", POWER_VERB[what]);
+		return false;
+	}
 	pid_t pid = fork();
 	if (pid < 0) {
 		return false;
@@ -168,7 +203,7 @@ static bool backlight_logind(const char *name, uint32_t raw)
 	static bool tried;
 	if (!bus && !tried) {
 		tried = true;
-		if (sd_bus_open_system(&bus) < 0) {
+		if (desk_system_bus_open(&bus) < 0) {
 			bus = NULL;
 		}
 	}

@@ -619,6 +619,43 @@ static const sd_bus_vtable AGM_VT[] = {
 	SD_BUS_VTABLE_END
 };
 
+/* ---- org.freedesktop.login1: a desk under test asks this, never the machine's own logind
+ * (power.c desk_system_bus_open). What it asks for is only written down. */
+static int login1_power(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data;
+	(void)err;
+	int interactive = 0;
+	sd_bus_message_read(m, "b", &interactive);
+	note("LOGIN1 %s", sd_bus_message_get_member(m));
+	return sd_bus_reply_method_return(m, "");
+}
+
+static int login1_brightness(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data;
+	(void)err;
+	const char *sub = "", *name = "";
+	uint32_t v = 0;
+	sd_bus_message_read(m, "ssu", &sub, &name, &v);
+	note("LOGIN1 SetBrightness %s %s %u", sub, name, v);
+	return sd_bus_reply_method_return(m, "");
+}
+
+static const sd_bus_vtable LOGIN1_VT[] = {
+	SD_BUS_VTABLE_START(0),
+	SD_BUS_METHOD("PowerOff", "b", "", login1_power, 0),
+	SD_BUS_METHOD("Reboot", "b", "", login1_power, 0),
+	SD_BUS_METHOD("Suspend", "b", "", login1_power, 0),
+	SD_BUS_VTABLE_END
+};
+
+static const sd_bus_vtable LOGIN1_SESSION_VT[] = {
+	SD_BUS_VTABLE_START(0),
+	SD_BUS_METHOD("SetBrightness", "ssu", "", login1_brightness, 0),
+	SD_BUS_VTABLE_END
+};
+
 int main(int argc, char **argv)
 {
 	const char *addr = getenv("DESK_SYSTEM_BUS_ADDRESS");
@@ -657,7 +694,12 @@ int main(int argc, char **argv)
 				BATT_VT, &DEVS[i]);
 		}
 	}
-	if (sd_bus_request_name(bus, NM, 0) < 0 || sd_bus_request_name(bus, BZ, 0) < 0) {
+	sd_bus_add_object_vtable(bus, NULL, "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+		LOGIN1_VT, NULL);
+	sd_bus_add_object_vtable(bus, NULL, "/org/freedesktop/login1/session/auto",
+		"org.freedesktop.login1.Session", LOGIN1_SESSION_VT, NULL);
+	if (sd_bus_request_name(bus, NM, 0) < 0 || sd_bus_request_name(bus, BZ, 0) < 0
+		|| sd_bus_request_name(bus, "org.freedesktop.login1", 0) < 0) {
 		fprintf(stderr, "mock-netbt: could not take the names\n");
 		return 1;
 	}

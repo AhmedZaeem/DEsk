@@ -765,17 +765,6 @@ vec3 cc_to_face(cc_face f, vec3 p)
 	return vec3(dot(q, f.fu), dot(q, f.fn), dot(q, f.fs));
 }
 
-/* draw.c's cc_button: a brass ring, its skirt and a domed cap of cast glass */
-hit3 cc_button(vec3 q, float ring, float cap, float dome, float base, int mat)
-{
-	hit3 h = hit3(sd_cyl_y(vec3(q.x, q.y - (base + 0.045), q.z), ring, 0.045), MID_CC_BRASS);
-	h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (base + 0.075), q.z), cap + 0.045, 0.075),
-		MID_CC_BRASS));
-	float d = max(sd_sphere(vec3(q.x, q.y - (base + 0.20 - dome), q.z), dome),
-		sd_cyl_y(vec3(q.x, q.y - (base + 0.05), q.z), cap, 0.16));
-	return hmin3(h, hit3(d, mat));
-}
-
 /* rr/console: the tansu's kanagu (draw.c cc_kanagu) */
 float cc_kanagu(vec3 q)
 {
@@ -849,102 +838,19 @@ hit3 map_console(vec3 p)
 		h = hmin3(h, hit3(cc_kanagu(q), MID_CC_IRON));   /* rr/console */
 	}
 
-	/* the tube */
+	/* rr/console: the tansu's face is plain roiro, everything on it drawn over the trace
+	 * (draw.c) but the peg rail, the open tray of seals, and the seal box */
+	h = hmin3(h, hit3(sd_round_box(vec3(pf.x - 1.92, pf.y - (RM_CC_SKIN + 0.018),
+		pf.z - CC_PEG_S), vec3(2.18, 0.018, 0.075), 0.012), MID_CC_IRON));
 	{
-		vec3 q = tf - vec3(CC_U[CC_CRT], 0.0, CC_S[CC_CRT]);
-		h = hmin3(h, hit3(sd_torus(vec3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
-			1.18, 0.17), MID_CC_BRASS));
-		h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.02), q.z),
-			1.14, 0.09), MID_CC_GLASS));
-	}
-	/* two meters */
-	for (int m = 0; m < 2; m++) {
-		int idx = m != 0 ? CC_NET : CC_BATT;
-		vec3 q = tf - vec3(CC_U[idx], 0.0, CC_S[idx]);
-		h = hmin3(h, hit3(sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.06), q.z),
-			vec3(CC_HU[idx] * 0.92, 0.10, CC_HS[idx] * 0.88), 0.05), MID_CC_BRASS));
-		h = hmin3(h, hit3(sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z),
-			vec3(CC_HU[idx] * 0.78, 0.07, CC_HS[idx] * 0.74), 0.03), MID_CC_GLASS));
+		float tu = (CC_TRAY_U0 + CC_TRAY_U1) * 0.5, thu = (CC_TRAY_U1 - CC_TRAY_U0) * 0.5;
+		vec3 q = vec3(pf.x - tu, pf.y - (RM_CC_SKIN + 0.05), pf.z - CC_TRAY_S);
+		float rim = sd_round_box(q, vec3(thu, 0.05, CC_TRAY_HS), 0.03);
+		rim = max(rim, -sd_box(q - vec3(0.0, 0.05, 0.0), vec3(thu - 0.06, 0.06, CC_TRAY_HS - 0.06)));
+		h = hmin3(h, hit3(rim, MID_CC_CHEEK));
 	}
 
-	/* the brass that parts the panel in four */
-	h = hmin3(h, hit3(sd_round_box(vec3(tf.x - CC_PART_U, tf.y - (RM_CC_SKIN + 0.015), tf.z),
-		vec3(0.035, 0.015, tower.hl - 0.10), 0.015), MID_CC_BRASS));
-	h = hmin3(h, hit3(sd_round_box(vec3(pf.x - CC_PART_U, pf.y - (RM_CC_SKIN + 0.015),
-		pf.z - (panel.hl - 0.06 - 0.45) * 0.5),
-		vec3(0.035, 0.015, (panel.hl - 0.06 + 0.45) * 0.5), 0.015), MID_CC_BRASS));
-	h = hmin3(h, hit3(sd_round_box(vec3(pf.x, pf.y - (RM_CC_SKIN + 0.03),
-		pf.z - (panel.hl - 0.04)), vec3(inner - 0.06, 0.03, 0.03), 0.03), MID_CC_BRASS));
-
-	/* the knob, up on the tower */
-	{
-		vec3 q = tf - vec3(CC_U[CC_VOL], 0.0, CC_S[CC_VOL]);
-		h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.035), q.z),
-			0.88, 0.035), MID_CC_BRASS));
-		float ang = atan2f(q.z, q.x);
-		float flute = 0.500 + 0.010 * spow(max(0.0, scos(ang * 18.0)), 2.0);
-		h = hmin3(h, hit3(0.85 * sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.19), q.z),
-			flute, 0.12), MID_CC_BAKELITE));
-	}
-
-	/* the two faders, up on the tower beside it */
-	for (int fd = 0; fd < 2; fd++) {
-		int idx = fd != 0 ? CC_SCREEN : CC_BRIGHT;
-		vec3 q = tf - vec3(CC_U[idx], 0.0, CC_S[idx]);
-		float plate = sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.04), q.z),
-			vec3(CC_HU[idx] * 0.95, 0.04, 0.30), 0.04);
-		plate = max(plate, -sd_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.14), q.z),
-			vec3(CC_HU[idx] * 0.82, 0.14, 0.11)));
-		h = hmin3(h, hit3(plate, MID_CC_BRASS));
-	}
-
-	/* two switches */
-	for (int sw = 0; sw < 2; sw++) {
-		vec3 q = pf - vec3(CC_U[sw], 0.0, CC_S[sw]);
-		h = hmin3(h, hit3(sd_round_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.03), q.z),
-			vec3(CC_HU[sw] * 0.82, 0.03, CC_HS[sw] * 0.82), 0.03), MID_CC_PANEL));
-		h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.11), q.z),
-			0.14, 0.06), MID_CC_STEEL));
-		vec3 lamp = vec3(q.x, q.y - (RM_CC_SKIN + 0.05), q.z - CC_HS[sw] * 0.86);
-		h = hmin3(h, hit3(sd_cyl_y(lamp, 0.21, 0.05), MID_CC_BRASS));
-		h = hmin3(h, hit3(sd_sphere(vec3(lamp.x, lamp.y - 0.09, lamp.z), 0.155),
-			sw != 0 ? MID_CC_LENS_BLUE : MID_CC_LENS_AMBER));
-	}
-
-	/* the buttons as one: the nearest across the panel, and a bound for the rest */
-	{
-		int best = -1;
-		float d1 = 1e9, d2 = 1e9, r2 = CC_PW_RING;
-		for (int i = 0; i < CC_COUNT; i++) {
-			/* (the four under the lid stand for the four on it: CC_TWIN) */
-			if (CC_BTN[i] == 0 || CC_ON[i] == CC_ON_LID) {
-				continue;
-			}
-			float d = length(vec2(pf.x - CC_U[i], pf.z - CC_S[i]));
-			float ring = CC_ON[i] == CC_ON_FACE ? CC_PW_RING : CC_LB_RING;
-			if (d < d1) {
-				d2 = d1;
-				r2 = best >= 0 ? (CC_ON[best] == CC_ON_FACE ? CC_PW_RING : CC_LB_RING) : r2;
-				d1 = d;
-				best = i;
-			} else if (d < d2) {
-				d2 = d;
-				r2 = ring;
-			}
-		}
-		if (best >= 0) {
-			int b = CC_ON[best] == CC_ON_UNDER && abs(u_cc_lid - 1.0) < 0.5 ? CC_TWIN[best]
-				: best;
-			bool big = CC_ON[b] == CC_ON_FACE;
-			h = hmin3(h, cc_button(pf - vec3(CC_U[b], 0.0, CC_S[b]),
-				big ? CC_PW_RING : CC_LB_RING, big ? CC_PW_R : CC_LB_R,
-				big ? CC_PW_DOME : CC_LB_DOME,
-				CC_ON[b] == CC_ON_LID ? CC_LID_N1 : RM_CC_SKIN, CC_BTN[b]));
-			h = hmin3(h, hit3(d2 - r2, 0));
-		}
-	}
-
-	/* the guarded set */
+	/* the seal box */
 	{
 		h = hmin3(h, hit3(sd_round_box(
 			vec3(pf.x - (CC_LID_U0 + CC_LID_U1) * 0.5, pf.y - (RM_CC_SKIN + 0.035),
@@ -953,26 +859,20 @@ hit3 map_console(vec3 p)
 				(CC_LID_HINGE_S - CC_LID_S0 + 0.08) * 0.5), 0.05), MID_CC_PANEL));
 		{
 			vec3 q = pf - vec3(CC_PW_LOCK_U, 0.0, CC_PW_KEY_S);
-			float barrel = sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.055), q.z), 0.235, 0.055);
-			barrel = max(barrel, -sd_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.105), q.z),
-				vec3(0.032, 0.055, 0.145)));
-			h = hmin3(h, hit3(barrel, MID_CC_BRASS));
-		}
-		{
-			vec3 lamp = pf - vec3(CC_PW_LOCK_U, RM_CC_SKIN + 0.05, CC_PW_LAMP_S);
-			h = hmin3(h, hit3(sd_cyl_y(lamp, 0.21, 0.05), MID_CC_BRASS));
-			h = hmin3(h, hit3(sd_sphere(vec3(lamp.x, lamp.y - 0.09, lamp.z), 0.155),
-				MID_CC_LENS_GREEN));
+			float barrel = sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.04), q.z), 0.21, 0.04);
+			barrel = max(barrel, -sd_box(vec3(q.x, q.y - (RM_CC_SKIN + 0.08), q.z),
+				vec3(0.030, 0.05, 0.13)));
+			h = hmin3(h, hit3(barrel, MID_CC_IRON));
 		}
 		float hn = (CC_LID_N0 + CC_LID_N1) * 0.5;
 		h = hmin3(h, hit3(sd_round_box(vec3(pf.x - (CC_LID_U0 + CC_LID_U1) * 0.5, pf.y - hn,
-			pf.z - CC_LID_HINGE_S), vec3((CC_LID_U1 - CC_LID_U0) * 0.5 - 0.04, 0.055, 0.055),
-			0.055), MID_CC_BRASS));
+			pf.z - CC_LID_HINGE_S), vec3((CC_LID_U1 - CC_LID_U0) * 0.5 - 0.04, 0.050, 0.050),
+			0.050), MID_CC_IRON));
 		for (int sgn = 0; sgn < 2; sgn++) {
 			float u = sgn != 0 ? CC_LID_U1 - 0.14 : CC_LID_U0 + 0.14;
 			h = hmin3(h, hit3(sd_round_box(vec3(pf.x - u, pf.y - (RM_CC_SKIN + hn) * 0.5,
 				pf.z - CC_LID_HINGE_S), vec3(0.065, (hn - RM_CC_SKIN) * 0.5, 0.05), 0.03),
-				MID_CC_BRASS));
+				MID_CC_IRON));
 		}
 		if (u_cc_lid > 0.5) {
 			float ds = pf.z - CC_LID_HINGE_S, dn = pf.y - hn;
@@ -982,22 +882,7 @@ hit3 map_console(vec3 p)
 			h = hmin3(h, hit3(sd_round_box(q,
 				vec3((CC_LID_U1 - CC_LID_U0) * 0.5, (CC_LID_N1 - CC_LID_N0) * 0.5,
 					(CC_LID_S1 - CC_LID_S0) * 0.5), 0.035), MID_CC_CHEEK));
-			h = hmin3(h, hit3(sd_round_box(vec3(q.x, q.y - (CC_LID_N1 - hn - 0.015),
-				q.z - (CC_LID_S0 - ls) - 0.07), vec3(0.25, 0.03, 0.045), 0.02), MID_CC_BRASS));
 		}
-	}
-
-	/* the pilot lenses along the lip: the nearest across, which is the nearest of the six */
-	{
-		float u0 = -inner + 0.70, pitch = 2.0 * (inner - 0.70) / 5.0;
-		float k = clamp(floor((pf.x - u0) / pitch + 0.5), 0.0, 5.0);
-		int i = int(k);
-		float u = u0 + k * pitch;
-		vec3 q = pf - vec3(u, 0.0, -panel.hl + 0.136);
-		h = hmin3(h, hit3(sd_cyl_y(vec3(q.x, q.y - (RM_CC_SKIN + 0.035), q.z),
-			0.13, 0.035), MID_CC_BRASS));
-		h = hmin3(h, hit3(sd_sphere(vec3(q.x, q.y - (RM_CC_SKIN + 0.095), q.z), 0.095),
-			(i & 1) != 0 ? MID_CC_LENS_GREEN : MID_CC_LENS_AMBER));
 	}
 
 	float edge = (RM_ZF + 0.02) - (p.z + cc_dz(u_cc_out, u_aspect));
@@ -2093,9 +1978,10 @@ mtl icon_material(int id, vec3 pw)
 		float t = room_fbm(w.x * 5.0, (w.y + w.z) * 5.0);
 		float rub = room_fbm2(w.x * 2.4 + 3.0, (w.y - w.z) * 2.4);
 		float fine = room_noise(w.x * 23.0, (w.y + w.z) * 23.0);
-		float thru = smoothstepf(0.86, 0.97, rub + fine * 0.04) * 0.55;
+		float thru = smoothstepf(0.82, 0.96, rub + fine * 0.04) * 0.60;
 		vec3 shu = mix(vec3(0.262, 0.040, 0.020), vec3(0.318, 0.056, 0.028), t);
-		m.albedo = mix(shu, vec3(0.024, 0.015, 0.012), thru);
+		vec3 roiro = mix(vec3(0.022, 0.016, 0.014), vec3(0.030, 0.021, 0.018), t);
+		m.albedo = mix(roiro, shu, thru);
 		m.rough = 0.36 + thru * 0.14;
 		m.coat = 0.52 * (1.0 - thru * 0.4);
 		m.coat_rough = 0.12 + t * 0.05;
@@ -2255,7 +2141,7 @@ void surface_material(vec3 p, int id, vec3 n_geo, float curv, out mtl m, out vec
 		if (id == MID_CC_CHEEK) {
 			/* rr/console: negoro goes through to the black at its arrises */
 			float thru = smoothstepf(0.10, 0.55, wear);
-			m.albedo = mix(m.albedo, vec3(0.020, 0.013, 0.011), thru * 0.92);
+			m.albedo = mix(m.albedo, vec3(0.300, 0.052, 0.026), thru * 0.88);
 			m.coat *= 1.0 - thru * 0.35;
 		} else if (id == MID_CC_IRON) {
 			/* rr/console: blackened iron rubs back to bright steel */

@@ -181,7 +181,7 @@ else
 	i=0; while ! grep -q 'MOCK ready' "$mlog" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
 	grep -q 'MOCK ready' "$mlog" && pass "rr/console: stand-in NM and BlueZ on a private bus" \
 		|| fail "rr/console: the mock did not start: $(cat /out/mock-netbt.out)"
-	desk --headless --size 1920x1080 > /out/desk-console.log 2>&1 &
+	DESK_PROFILE=1 desk --headless --size 1920x1080 > /out/desk-console.log 2>&1 &
 	desk_pid=$!
 	i=0
 	while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 600 ]; do
@@ -199,8 +199,12 @@ else
 		|| fail "rr/console: an agent registered with the drawer shut"
 	shot 20-console-closed-1080
 	# (on llvmpipe the console's view takes a while to trace: it comes up when it is ready)
-	desk-ctl do console >/dev/null
-	i=0; while ! cab | grep -q '"fronts":\[{' && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
+	# (asked again until it comes: turning to it is refused until its view has been traced, and
+	# a drawer's fronts are there as soon as the room is, before that)
+	i=0; while ! q | grep -q '"console":{"up":true' && [ $i -lt 240 ]; do
+		[ $((i % 10)) -eq 0 ] && q | grep -q '"console":{"up":false' && desk-ctl do console >/dev/null
+		sleep 0.5; i=$((i + 1))
+	done
 	cab | grep -q '"fronts":\[{' && pass "rr/console: the Control Panel comes up, with its two drawer fronts" \
 		|| fail "rr/console: the console did not come up"
 	settle 3
@@ -288,6 +292,136 @@ else
 		&& pass "rr/console: after BlueZ restarts, the drawer looks round and its agent answers the new BlueZ" \
 		|| fail "rr/console: after a BlueZ restart: $(cat "$mlog2")"
 	desk-ctl do cabinet shut >/dev/null; settle 2
+
+	# ---- the tansu's face (2026-11-27): every control, pressed where the hit map puts it ----
+	# desk-ctl query's "console" has each control's point and state; a press is the cabinet's
+	# click there, as a hand would. Nothing here may touch a real machine: no logind in here.
+	cq() { q | sed 's/.*"console":{/{/; s/,"cabinet".*//'; }
+	cv() { cq | grep -o "\"$1\":[^,}]*" | head -n 1 | sed 's/^[^:]*://'; }
+	pt() { cq | grep -o "\"$1\":\[[0-9]*,[0-9]*\]" | head -n 1 | sed 's/.*\[\(.*\),\(.*\)\]/\1 \2/'; }
+	press() { set -- $(pt "$1"); [ $# -eq 2 ] && desk-ctl do "cabinet click $1 $2" >/dev/null; }
+	at() { cq | grep -o "\"$1\":\[[-0-9.]*,[-0-9.]*,[-0-9.]*,[-0-9.]*\]" | head -n 1 \
+		| sed 's/.*\[\(.*\)\]/\1/' | awk -F, -v v="$2" '{ printf "%d %d", $1 + ($3 - $1) * v, $2 + ($4 - $2) * v }'; }
+	near() { awk -v a="$1" -v b="$2" 'BEGIN { d = a - b; exit !(d < 0.06 && d > -0.06) }'; }
+	saw_log() { grep -q "$1" /out/desk-console.log; }
+	missing=""
+	for c in wifi bt vol bright soroban net key screen lock sleep air save night display mute lid; do
+		pt "$c" | grep -q '^[0-9]* [0-9]*$' || missing="$missing $c"
+	done
+	[ -z "$missing" ] && pass "rr/console: every control on the tansu's face is on the hit map" \
+		|| fail "rr/console: not on the hit map:$missing ($(cq | grep -o '"controls":{[^}]*}'))"
+	# the radio tags turn over, and back
+	press wifi; settle 1
+	[ "$(cv wifi)" = false ] && cq | grep -q '"tags":\[0.00,' \
+		&& pass "rr/console: the 無線 tag turns to its bare wood: Wi-Fi off" || fail "rr/console: wifi tag: $(cv wifi) $(cv tags)"
+	press wifi; settle 1
+	press bt; settle 1
+	b1=$(cv bt); press bt; settle 1
+	[ "$(cv wifi)" = true ] && [ "$b1" != "$(cv bt)" ] \
+		&& pass "rr/console: the tags turn back (Wi-Fi on) and 青歯 turns Bluetooth over" || fail "rr/console: tags: $(cv wifi) $b1 $(cv bt)"
+	# the bridge along the string
+	set -- $(at vol 0.25); desk-ctl do "cabinet click $1 $2" >/dev/null; settle 1
+	v1=$(cv vol)
+	set -- $(at vol 0.85); desk-ctl do "cabinet click $1 $2" >/dev/null; settle 1
+	near "$v1" 0.25 && near "$(cv vol)" 0.85 \
+		&& pass "rr/console: the koto bridge put at a quarter and at 0.85 sets the volume there" \
+		|| fail "rr/console: volume $v1 / $(cv vol)"
+	m0=$(cv muted); press mute; settle 1
+	m1=$(cv muted); press mute; settle 1
+	[ "$m1" != "$m0" ] && [ "$(cv muted)" = "$m0" ] && saw_log 'console: the block on the string' \
+		&& saw_log 'console: the block off the string' \
+		&& pass "rr/console: the block laid on the string and taken off again turns mute over and back" \
+		|| fail "rr/console: mute $m0 $m1 $(cv muted)"
+	# the andon's screen and the blind
+	set -- $(at bright 0.30); desk-ctl do "cabinet click $1 $2" >/dev/null; settle 1
+	near "$(cv bright)" 0.30 && pass "rr/console: the andon's screen drawn down to 0.30 dims the lamp" \
+		|| fail "rr/console: lamp $(cv bright)"
+	set -- $(at bright 1.0); desk-ctl do "cabinet click $1 $2" >/dev/null; settle 1
+	s0=$(cv screen)
+	set -- $(at screen 0.40); desk-ctl do "cabinet click $1 $2" >/dev/null; settle 1
+	if [ "$(cv screen_ok)" = true ]; then
+		near "$(cv screen)" 0.40 && pass "rr/console: the blind let down to 0.40 sets the screen's light" \
+			|| fail "rr/console: screen $(cv screen)"
+	else
+		[ "$(cv screen)" = "$s0" ] && pass "rr/console: no backlight here: the blind stays rolled up" \
+			|| fail "rr/console: screen moved with no backlight: $s0 -> $(cv screen)"
+	fi
+	# the shoji (NIGHT)
+	n0=$(cv night); press night; settle 1
+	if [ "$(cv night_ok)" = true ]; then
+		[ "$(cv night)" != "$n0" ] && pass "rr/console: the shoji drawn across puts the night's warm screen on" \
+			|| fail "rr/console: night $n0 -> $(cv night)"
+		press night; settle 1
+	else
+		saw_log 'no screen here has colours to warm' && [ "$(cv night)" = "$n0" ] \
+			&& pass "rr/console: the shoji answers, and says no screen here can be warmed" \
+			|| fail "rr/console: night with no gamma: $(cv night)"
+	fi
+	# the seals in the open tray
+	press air; settle 1
+	[ "$(cv air)" = true ] && [ "$(cv wifi)" = false ] && [ "$(cv bt)" = false ] \
+		&& cq | grep -q '"air":1.00' \
+		&& pass "rr/console: 空 seated in its pad: airplane mode, both tags turned to the wood" \
+		|| fail "rr/console: airplane: $(cv air) $(cv wifi) $(cv bt)"
+	press air; settle 1
+	[ "$(cv air)" = false ] && [ "$(cv wifi)" = true ] \
+		&& pass "rr/console: 空 lifted again: the radios back" || fail "rr/console: airplane off: $(cv air) $(cv wifi)"
+	press save; settle 1
+	if [ "$(cv save_ok)" = true ]; then
+		[ "$(cv save)" = true ] && pass "rr/console: 省 seated: power saving" || fail "rr/console: save $(cv save)"
+		press save; settle 1
+	else
+		saw_log 'no power-profiles daemon' && pass "rr/console: 省 answers, and says there is no power-profiles daemon" \
+			|| fail "rr/console: save with no daemon"
+	fi
+	press display; settle 1
+	saw_log 'screens: ' && pass "rr/console: 映 stamps the next way of using the screens ($(cv mode))" \
+		|| fail "rr/console: display"
+	# the cord: the wired line, and the Wi-Fi drawer behind it
+	press net; settle 2
+	cab | grep -q '"drawer":"wifi"' && pass "rr/console: the cord's knot pulls out the Wi-Fi drawer" \
+		|| fail "rr/console: knot: $(cab | head -c 80)"
+	desk-ctl do cabinet shut >/dev/null; settle 2
+	cq | grep -q '"beads":\[[0-9.]*,[0-9.]*,[0-9.]*\]' && cq | grep -q '"knot":[01].00' \
+		&& pass "rr/console: the soroban counts CPU, memory and battery in beads ($(cv beads | head -c 1))" \
+		|| fail "rr/console: soroban/knot: $(cq | head -c 300)"
+	# the seal box: the key, the lid, and one of the four under it
+	press lid; settle 1
+	saw_log 'the lid is locked' && [ "$(cv lid)" = 0.00 ] \
+		&& pass "rr/console: the lid stays shut with the key out" || fail "rr/console: lid unlocked: $(cv lid)"
+	press key; settle 2
+	i=0; while [ "$(cv lid)" != 1.00 ] && [ $i -lt 30 ]; do press lid; settle 2; i=$((i + 1)); done
+	[ "$(cv key)" = 1.00 ] && [ "$(cv lid)" = 1.00 ] \
+		&& pass "rr/console: the key turned, the lid lifts off the four seals" \
+		|| fail "rr/console: key $(cv key) lid $(cv lid)"
+	missing=""
+	for c in off boot out suspend; do pt "$c" | grep -q '^[0-9]* [0-9]*$' || missing="$missing $c"; done
+	[ -z "$missing" ] && pass "rr/console: 終 再 退 眠 are on the hit map under the lid" \
+		|| fail "rr/console: not reachable under the lid:$missing"
+	press suspend; settle 2
+	grep -q 'LOGIN1 Suspend' "$mlog2" && saw_log 'SUSPEND: asked logind' \
+		&& pass "rr/console: 眠 stamps and asks logind -- the stand-in on the test bus -- to suspend" \
+		|| fail "rr/console: suspend: $(grep LOGIN1 "$mlog2")"
+	grep -q 'LOGIN1 PowerOff\|LOGIN1 Reboot' "$mlog2" && fail "rr/console: a power-off or reboot was asked for" \
+		|| pass "rr/console: nothing asked to power off or reboot"
+	settle 3
+	[ "$(cv key)" = 0.00 ] && [ "$(cv lid)" = 0.00 ] \
+		&& pass "rr/console: after the suspend the box is put back: key out, lid shut" \
+		|| fail "rr/console: key out: $(cv key) $(cv lid)"
+	# nothing ticks per frame while it stands still
+	settle 4
+	fr=$(grep 'profile 2' /out/desk-console.log | tail -n 1 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p')
+	[ -n "$fr" ] && [ "$fr" -le 10 ] && pass "rr/console: standing still, $fr frames in 2 s" \
+		|| fail "rr/console: idle frames: $fr"
+	shot 28-console-after-1080
+	# and last, SLEEP and LOCK, one straight after the other: each locks the desk (SLEEP locks
+	# the door before the screens go dark), and SLEEP's darkness comes a moment after its stamp
+	press sleep; press lock; settle 2
+	[ "$(cv sleeps)" = 1 ] && saw_log 'SLEEP: the screens to sleep' \
+		&& pass "rr/console: 画 stamps the screens dark" || fail "rr/console: sleep $(cv sleeps)"
+	[ "$(cv locks)" = 1 ] && saw_log 'LOCK: the seal stamped' \
+		&& pass "rr/console: 錠 stamps and locks the screen" || fail "rr/console: lock $(cv locks)"
+
 	kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 	kill "$mock_pid" "$(cat /tmp/rr-mockbus.pid)" 2>/dev/null
 	grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-console.log | grep -q '^0$' \

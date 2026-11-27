@@ -139,6 +139,8 @@ enum {
 	DESK_CC_SAVE,
 	DESK_CC_NIGHT,
 	DESK_CC_DISPLAY,
+	/* rr/console (the tansu): the wooden block laid on the koto string, to mute it */
+	DESK_CC_MUTE,
 	DESK_CC_LID,
 	DESK_CC_COUNT,
 };
@@ -189,8 +191,18 @@ struct desk_console_state {
 	bool screens_ok;
 	int screens_said;
 	double screens_word;
-	/* rr/console: the two levers in their throw, 0 off .. 1 on (a hair past in the settle) */
+	/* rr/console: the two fuda tags in their flip, 0 the bare wood (off) .. 1 the red side */
 	double lever[2];
+	/* rr/console (the tansu): where each thing that shows a state by where it is has got to,
+	 * 0 .. 1, by DESK_CC_*: the shoji over the window (NIGHT), the block on the string (MUTE),
+	 * the cord tied (NET), a seal seated in its pad (AIR, SAVE). wm.c moves them, one motion
+	 * each; nothing else in here moves. */
+	double mv[DESK_CC_COUNT];
+	bool muted;
+	/* the soroban's three rows, CPU, memory and battery: how many of the ten beads are counted,
+	 * moving between whole numbers only while they slide; and whether there is a battery */
+	double beads[3];
+	bool battery;
 };
 void desk_draw_console(cairo_t *cr, int w, int h,
 	const struct desk_console_state *st, int hover);
@@ -221,6 +233,8 @@ bool desk_console_shelf_hit(int w, int h, double px, double py);
 /* Where a hand on the knob or the fader has put it, 0..1. False for
  * anything you throw rather than aim. */
 bool desk_console_value_at(int w, int h, int idx, double px, double py, double *out);
+/* rr/console: and back, for desk-ctl: where on the screen the hand puts it at v (0..1). */
+bool desk_console_value_point(int w, int h, int idx, double v, double *x, double *y);
 /* The live half again, a piece at a time, for a compositor that keeps each
  * as a sprite: the controls, numbered as DESK_CC_*, then the nameplate,
  * the row of lenses and the lid as it swings (with what is under it). advance moves the tube's trace on and

@@ -1648,6 +1648,18 @@ struct desk_server {
 	 * is netman.c's and bluez.c's, copied in as it changes (cab_fill). */
 	double cc_lever[2], cc_lever_from[2], cc_lever_start[2], cc_lever_to[2];
 	bool cc_lever_moving[2];
+	/* (the tansu) each thing that shows a state by where it is -- the shoji, the block on the
+	 * string, the cord's knot, a seal seated -- where it is, from where, to where, since when
+	 * (cc_mv_step); and the soroban's three rows, the same way (cc_bead_step) */
+	double cc_mv[DESK_CC_COUNT], cc_mv_from[DESK_CC_COUNT], cc_mv_to[DESK_CC_COUNT];
+	double cc_mv_start[DESK_CC_COUNT];
+	bool cc_mv_moving[DESK_CC_COUNT];
+	double cc_bead[3], cc_bead_from[3], cc_bead_to[3], cc_bead_start[3];
+	bool cc_bead_moving[3];
+	double cc_meters_at;            /* when the meters were last read for the soroban */
+	int cc_mute_want;               /* the block laid on or taken off, before the mixer says: -1 */
+	int cc_lock_count, cc_sleep_count;   /* for desk-ctl query: LOCK and SLEEP pressed */
+	bool cc_painted;                /* paint_console drew something new: a frame is wanted */
 	struct desk_cab_state cab;
 	int cab_to;                     /* the drawer asked for: DESK_CAB_*, 0 none */
 	double cab_from, cab_start, cab_dur;
@@ -8832,8 +8844,8 @@ static double cc_clock(void)
 }
 
 /* How far down the button that does a thing is: down in a moment, up again after it. */
-#define CC_PUSH_DOWN_S 0.09
-#define CC_PUSH_UP_S 0.30
+#define CC_PUSH_DOWN_S 0.08   /* rr/console: a seal stamps -- down and up in one stroke */
+#define CC_PUSH_UP_S 0.14
 static double console_push_depth(const struct desk_server *server)
 {
 	if (server->cc_push < 0) {
@@ -8969,9 +8981,17 @@ static void console_state(const struct desk_server *server,
 	/* the tube's word: two seconds, and gone in half another */
 	st->screens_word = server->screens_said_at > 0.0
 		? clampf_d((2.6 - (monotonic_sec() - server->screens_said_at)) / 0.5, 0.0, 1.0) : 0.0;
-	/* rr/console: where each lever is in its throw */
+	/* rr/console: where each tag is in its turn, and everything else that moves */
 	st->lever[0] = server->cc_lever[0];
 	st->lever[1] = server->cc_lever[1];
+	for (int i = 0; i < DESK_CC_COUNT; i++) {
+		st->mv[i] = server->cc_mv[i];
+	}
+	st->muted = server->cc_mute_want >= 0 ? server->cc_mute_want != 0 : server->cc_meters.muted;
+	for (int r = 0; r < 3; r++) {
+		st->beads[r] = server->cc_bead[r];
+	}
+	st->battery = server->cc_meters.have_battery;
 }
 
 struct cc_piece_args {
@@ -9030,8 +9050,7 @@ static void cc_follow(struct desk_server *server, int dx, int dy)
 static bool cc_with_lid(int p)
 {
 	return p == DESK_CCP_GUARD || p == DESK_CC_PW_OFF || p == DESK_CC_PW_BOOT
-		|| p == DESK_CC_PW_OUT || p == DESK_CC_PW_SUSPEND || p == DESK_CC_AIR
-		|| p == DESK_CC_SAVE || p == DESK_CC_NIGHT || p == DESK_CC_DISPLAY;
+		|| p == DESK_CC_PW_OUT || p == DESK_CC_PW_SUSPEND || p == DESK_CC_LID;
 }
 
 /* The meters, which go on by themselves: the tube's trace and words, the battery, the network. */
@@ -9066,6 +9085,8 @@ static int cc_paint_order(int k)
 
 /* rr/console (below) */
 static bool cc_lever_step(struct desk_server *server, int k, double now);
+static bool cc_mv_step(struct desk_server *server, double now, bool snap);
+static bool cc_bead_step(struct desk_server *server, double now, bool snap);
 static bool cab_step(struct desk_server *server, double now);
 static void cab_paint(struct desk_server *server, unsigned room);
 static void cab_put_away(struct desk_server *server);
@@ -9191,6 +9212,7 @@ static void paint_console_body(struct desk_server *server)
 			}
 			sprite_paint(server, sp, server->cc_live, known ? box : NULL, cc_piece_draw, &a);
 			server->sprite_shrink = was;
+			server->cc_painted = true;
 		}
 		if (more) {
 			server_schedule_frames(server);
@@ -9276,8 +9298,12 @@ static void console_toggle(struct desk_server *server)
 		if (server->drawer_t > 0.004) {
 			drawer_toggle(server);
 		}
-		server->cc_warm = 0.0;
+		server->cc_warm = 1.0;
 		server->cc_warming = 0;
+		/* rr/console: everything that shows a state by where it is, where it is now -- it is
+		 * not seen moving there as the set comes up */
+		cc_bead_step(server, now, true);
+		cc_mv_step(server, now, true);
 	} else {
 		/* turning away leaves it to go cold again -- and switches it off */
 		if (server->cc_t > 0.5) {
@@ -9527,9 +9553,10 @@ static void console_power_fire(struct desk_server *server)
  * work, thirty: the tube's beam and its hum bar going over smoothly */
 static int cc_live_ms(void)
 {
-	enum desk_gfx g = desk_gfx_level();
-	return g == DESK_GFX_2D ? 500 : g == DESK_GFX_LOW ? 166
-		: g == DESK_GFX_MEDIUM ? 125 : g == DESK_GFX_ULTRA ? 33 : DESK_CC_LIVE_MS;
+	/* rr/console: the tansu has nothing that goes on by itself but the soroban, which is read
+	 * twice a second and moves only when a count changes; nothing ticks per frame while it is
+	 * still (a thing moving asks for frames of its own, console_live_cb) */
+	return 500;
 }
 
 static int console_live_cb(void *data)
@@ -9586,10 +9613,16 @@ static int console_live_cb(void *data)
 	if (server->cc_push >= 0 && now - server->cc_push_at > CC_PUSH_DOWN_S + CC_PUSH_UP_S) {
 		server->cc_push = -1;
 	}
-	/* rr/console: the levers in their throw, and a drawer on its runners */
+	/* rr/console: the tags in their turn, a drawer on its runners, the things that show a state
+	 * by where they are, and the soroban's beads */
 	bool cab_going = cab_step(server, now);
 	bool levers = cc_lever_step(server, 0, now);
 	levers = cc_lever_step(server, 1, now) || levers;
+	if (server->cc_mute_want >= 0 && server->cc_meters.muted == (server->cc_mute_want != 0)) {
+		server->cc_mute_want = -1;   /* the mixer has it now */
+	}
+	levers = cc_bead_step(server, now, false) || levers;
+	levers = cc_mv_step(server, now, false) || levers;
 	if (server->cc_then >= 0 && now >= server->cc_then_at) {
 		int then = server->cc_then;
 		server->cc_then = -1;
@@ -9623,9 +9656,16 @@ static int console_live_cb(void *data)
 			/* refused -- carry on below, which puts the light back */
 		}
 	}
+	/* rr/console: a frame only when something on the set was drawn anew -- standing still, the
+	 * tick reads the meters and finds nothing to show */
+	server->cc_painted = false;
 	paint_console(server);
 	console_dim_apply(server);
-	server_schedule_frames(server);
+	if (server->cc_painted || console_dying(server) || cab_going || levers
+		|| server->cc_key_moving || server->cc_guard_moving || server->cc_push >= 0
+		|| server->cc_then >= 0) {
+		server_schedule_frames(server);
+	}
 	if (server->cc_timer) {
 		/* the going-out wants smoother frames than a needle does, and
 		 * so does the aerial */
@@ -9640,8 +9680,10 @@ static int console_live_cb(void *data)
 
 static void console_live(struct desk_server *server, bool on)
 {
+	/* rr/console: something has just been pressed or has come up: the next tick at once, so a
+	 * thing set moving moves now; the tick puts itself back to its idle pace when all is still */
 	if (server->cc_timer) {
-		wl_event_source_timer_update(server->cc_timer, on ? cc_live_ms() : 0);
+		wl_event_source_timer_update(server->cc_timer, on ? 16 : 0);
 	}
 }
 
@@ -9666,18 +9708,14 @@ static void console_tick(struct desk_server *server)
 	double u = clampf_d((monotonic_sec() - server->cc_start) / server->cc_dur, 0, 1);
 	double e = look_ease(u);
 	server->cc_t = server->cc_from + (server->cc_to - server->cc_from) * e;
-	if (server->cc_to > 0.5) {
-		/* the relay as it lands, and the hum swelling */
-		snd_end(&server->snd_cc_land, server->cc_start, server->cc_dur,
-			DESK_SND_SET_WARM, -0.2, 1.0, 0.0);
-	}
+	/* (rr/console: a tansu lands without the radio set's relay and hum) */
 	if (u >= 1.0) {
 		server->cc_t = server->cc_to;
 		server->cc_moving = 0;
 		if (server->cc_t > 0.5) {
-			/* it has landed: put the filaments on */
-			server->cc_warm_start = monotonic_sec();
-			server->cc_warming = 1;
+			/* it has landed: nothing to warm up -- everything is where it was left */
+			server->cc_warm = 1.0;
+			server->cc_warming = 0;
 			console_live(server, true);
 		} else {
 			server->cc_warm = 0.0;
@@ -9778,6 +9816,8 @@ static void console_press(struct desk_server *server, int which)
 		/* Pushed in as you go -- and seen pushed in, in the picture of
 		 * the set you walk out of -- and out again by the time you are
 		 * back. */
+		server->cc_lock_count++;
+		wlr_log(WLR_INFO, "console: LOCK: the seal stamped, the screen locked");
 		server->cc_lock_push = 1.0;
 		desk_sound_play(DESK_SND_POWER_PRESS, -0.55, 0.6, 1.2);
 		lock_request(server);
@@ -9809,8 +9849,25 @@ static void console_press(struct desk_server *server, int which)
 	case DESK_CC_SAVE:
 	case DESK_CC_NIGHT:
 	case DESK_CC_DISPLAY:
+		if (which == DESK_CC_SLEEP) {
+			server->cc_sleep_count++;
+		}
 		console_push(server, which);
 		return;
+	case DESK_CC_MUTE: {
+		/* rr/console: the block of kiri laid across the string, or taken off it */
+		bool now_muted = server->cc_mute_want >= 0 ? server->cc_mute_want != 0
+			: server->cc_meters.muted;
+		bool took = desk_meters_set_muted(now_muted ? 0 : 1);
+		server->cc_mute_want = now_muted ? 0 : 1;
+		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.5);
+		wlr_log(WLR_INFO, "console: the block %s the string%s", now_muted ? "off" : "on",
+			took ? "" : " (no mixer here to mute)");
+		console_live(server, true);
+		paint_console(server);
+		server_schedule_frames(server);
+		return;
+	}
 	case DESK_CC_PW_SUSPEND:
 		if (server->cc_key < 0.999 || server->cc_guard < 0.999) {
 			return;
@@ -9889,6 +9946,7 @@ static void console_press(struct desk_server *server, int which)
 		/* an instrument is something you read, not something you work */
 		return;
 	}
+	console_live(server, true);   /* rr/console: the tag turns now, not at the next idle tick */
 	paint_console(server);
 	server_schedule_frames(server);
 }
@@ -9966,17 +10024,125 @@ static void cab_bzero(void *p, size_t n)
 	}
 }
 
+/* rr/console: a tag turns over on its cord in one motion that slows into its rest -- no settle
+ * past it, no bounce */
 static double cc_lever_ease(double u)
 {
 	if (u >= 1.0) {
 		return 1.0;
 	}
-	if (u < 0.80) {
-		double t = u / 0.80;
-		return (1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)) * 1.035;
+	double t = 1.0 - u;
+	return 1.0 - t * t * t;
+}
+
+#define CC_MV_S 0.20   /* the shoji, the block, the knot, a seal seated: one motion each */
+#define CC_BEAD_S 0.22
+
+/* Where each thing that shows a state by where it is should be: -1 for one that does not. */
+static double cc_mv_target(const struct desk_server *server, int i)
+{
+	switch (i) {
+	case DESK_CC_NIGHT:
+		return server->cc_night ? 1.0 : 0.0;
+	case DESK_CC_MUTE:
+		return (server->cc_mute_want >= 0 ? server->cc_mute_want != 0 : server->cc_meters.muted)
+			? 1.0 : 0.0;
+	case DESK_CC_NET:
+		/* the wired line: up, and not out through a radio */
+		return server->cc_meters.net_up && !server->cc_meters.net_wireless ? 1.0 : 0.0;
+	case DESK_CC_AIR:
+		return !server->cc_wifi && !server->cc_bt ? 1.0 : 0.0;
+	case DESK_CC_SAVE:
+		return server->cc_save ? 1.0 : 0.0;
+	default:
+		return -1.0;
 	}
-	double t = (u - 0.80) / 0.20;
-	return 1.035 - 0.035 * t * t * (3.0 - 2.0 * t);
+}
+
+static double cc_mv_ease(double u)
+{
+	double t = 1.0 - clampf_d(u, 0.0, 1.0);
+	return 1.0 - t * t * t;
+}
+
+/* Each of them on towards where it should be; at once (snap) when the set is turned to. Whether
+ * any is still on its way. */
+static bool cc_mv_step(struct desk_server *server, double now, bool snap)
+{
+	bool going = false;
+	for (int i = 0; i < DESK_CC_COUNT; i++) {
+		double to = cc_mv_target(server, i);
+		if (to < 0.0) {
+			continue;
+		}
+		if (snap) {
+			server->cc_mv[i] = server->cc_mv_to[i] = to;
+			server->cc_mv_moving[i] = false;
+			continue;
+		}
+		if (to != server->cc_mv_to[i] || (!server->cc_mv_moving[i] && server->cc_mv[i] != to)) {
+			/* turned back before it got there: from where it is */
+			server->cc_mv_from[i] = server->cc_mv[i];
+			server->cc_mv_to[i] = to;
+			server->cc_mv_start[i] = now;
+			server->cc_mv_moving[i] = true;
+		}
+		if (!server->cc_mv_moving[i]) {
+			continue;
+		}
+		double u = (now - server->cc_mv_start[i]) / CC_MV_S;
+		server->cc_mv[i] = server->cc_mv_from[i]
+			+ (server->cc_mv_to[i] - server->cc_mv_from[i]) * cc_mv_ease(u);
+		if (u >= 1.0) {
+			server->cc_mv[i] = server->cc_mv_to[i];
+			server->cc_mv_moving[i] = false;
+		} else {
+			going = true;
+		}
+	}
+	return going;
+}
+
+/* The soroban: the meters read at most twice a second, a row's count changed only when its value
+ * has moved more than half a bead past it (so a value sitting on a boundary does not rock the
+ * bead to and fro), and the beads slid to the new count in one motion. */
+static bool cc_bead_step(struct desk_server *server, double now, bool snap)
+{
+	if (snap || now - server->cc_meters_at >= 0.45) {
+		desk_meters_read(&server->cc_meters);
+		server->cc_meters_at = now;
+	}
+	const struct desk_meters *m = &server->cc_meters;
+	double val[3] = { m->cpu, m->mem, m->have_battery ? m->battery : 0.0 };
+	bool going = false;
+	for (int r = 0; r < 3; r++) {
+		double want = clampf_d(val[r], 0.0, 1.0) * 10.0;
+		double to = server->cc_bead_to[r];
+		if (snap) {
+			server->cc_bead[r] = server->cc_bead_to[r] = round(want);
+			server->cc_bead_moving[r] = false;
+			continue;
+		}
+		if (fabs(want - to) > 0.65) {
+			server->cc_bead_from[r] = server->cc_bead[r];
+			server->cc_bead_to[r] = round(want);
+			server->cc_bead_start[r] = now;
+			server->cc_bead_moving[r] = true;
+		}
+		if (!server->cc_bead_moving[r]) {
+			continue;
+		}
+		double u = (now - server->cc_bead_start[r]) / CC_BEAD_S;
+		server->cc_bead[r] = server->cc_bead_from[r]
+			+ (server->cc_bead_to[r] - server->cc_bead_from[r]) * cc_mv_ease(u);
+		if (u >= 1.0) {
+			server->cc_bead[r] = server->cc_bead_to[r];
+			server->cc_bead_moving[r] = false;
+		} else {
+			going = true;
+		}
+	}
+	return going;
 }
 
 /* how far over lever k is now, and whether it has come to rest */
@@ -10697,6 +10863,88 @@ static bool cab_ctl(struct desk_server *server, const char *cmd)
 	return true;
 }
 
+/* for desk-ctl query (rr/console): where each thing on the cabinet is and what it shows, and
+ * where on the screen each control can be pressed (a point the hit map gives it), so that the
+ * tests press them as a hand would */
+static void cc_query(struct desk_server *server, FILE *f)
+{
+	static const char *const NAME[DESK_CC_COUNT] = { "wifi", "bt", "vol", "bright", "soroban",
+		"battery", "net", "off", "boot", "out", "key", "screen", "lock", "sleep", "suspend", "air",
+		"save", "night", "display", "mute", "lid" };
+	static const char *const MODE[DESK_SCREENS_MODES] = { "extend", "mirror", "this", "other" };
+	int w = server->desk_w, h = server->desk_h;
+	struct desk_console_state st;
+	console_state(server, &st);
+	fprintf(f, ",\"console\":{\"up\":%s,\"wifi\":%s,\"bt\":%s,\"tags\":[%.2f,%.2f],"
+		"\"vol\":%.3f,\"muted\":%s,\"bright\":%.3f,\"screen\":%.3f,\"screen_ok\":%s,"
+		"\"night\":%s,\"night_ok\":%s,\"air\":%s,\"save\":%s,\"save_ok\":%s,\"mode\":\"%s\","
+		"\"key\":%.2f,\"lid\":%.2f,\"locks\":%d,\"sleeps\":%d,\"knot\":%.2f,"
+		"\"beads\":[%.1f,%.1f,%.1f],\"mv\":{\"night\":%.2f,\"mute\":%.2f,\"air\":%.2f,"
+		"\"save\":%.2f}",
+		console_up(server) && server->cc_t > 0.999 ? "true" : "false",
+		server->cc_wifi ? "true" : "false", server->cc_bt ? "true" : "false",
+		st.lever[0], st.lever[1], server->cc_vol, st.muted ? "true" : "false",
+		server->cc_bright, server->cc_screen, server->cc_screen_ok ? "true" : "false",
+		server->cc_night ? "true" : "false", st.night_ok ? "true" : "false",
+		st.air_on ? "true" : "false", server->cc_save ? "true" : "false",
+		server->cc_save_ok ? "true" : "false",
+		server->screens_mode >= 0 && server->screens_mode < DESK_SCREENS_MODES
+			? MODE[server->screens_mode] : "?",
+		server->cc_key, server->cc_guard, server->cc_lock_count, server->cc_sleep_count,
+		st.mv[DESK_CC_NET], st.beads[0], st.beads[1], st.beads[2], st.mv[DESK_CC_NIGHT],
+		st.mv[DESK_CC_MUTE], st.mv[DESK_CC_AIR], st.mv[DESK_CC_SAVE]);
+	/* each control: the point of the hit map nearest the middle of all its points */
+	double sx[DESK_CC_COUNT] = { 0 }, sy[DESK_CC_COUNT] = { 0 };
+	int cnt[DESK_CC_COUNT] = { 0 };
+	bool up = console_up(server) && server->cc_t > 0.999;
+	const int STEP = 4;
+	int gw = (w + STEP - 1) / STEP, gh = (h + STEP - 1) / STEP;
+	signed char *grid = up ? calloc((size_t)gw * gh, 1) : NULL;
+	for (int y = 0; grid && y < h; y += STEP) {
+		for (int x = 0; x < w; x += STEP) {
+			int id = desk_console_hit_lid(w, h, x, y, server->cc_guard);
+			grid[(size_t)(y / STEP) * gw + x / STEP] = (signed char)(id >= 0 ? id : -1);
+			if (id >= 0 && id < DESK_CC_COUNT) {
+				sx[id] += x;
+				sy[id] += y;
+				cnt[id]++;
+			}
+		}
+	}
+	fprintf(f, ",\"controls\":{");
+	bool first = true;
+	for (int i = 0; i < DESK_CC_COUNT && grid; i++) {
+		if (!cnt[i]) {
+			continue;
+		}
+		double cx = sx[i] / cnt[i], cy = sy[i] / cnt[i], best = 1e18, bx = cx, by = cy;
+		for (int y = 0; y < h; y += STEP) {
+			for (int x = 0; x < w; x += STEP) {
+				double d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+				if (d < best && grid[(size_t)(y / STEP) * gw + x / STEP] == i) {
+					best = d;
+					bx = x;
+					by = y;
+				}
+			}
+		}
+		fprintf(f, "%s\"%s\":[%d,%d]", first ? "" : ",", NAME[i], (int)bx, (int)by);
+		first = false;
+	}
+	free(grid);
+	fprintf(f, "},\"values\":{");
+	static const int VAL[3] = { DESK_CC_VOL, DESK_CC_BRIGHT, DESK_CC_SCREEN };
+	for (int k = 0; k < 3; k++) {
+		double x0 = -1, y0 = -1, x1 = -1, y1 = -1;
+		if (up) {
+			desk_console_value_point(w, h, VAL[k], 0.0, &x0, &y0);
+			desk_console_value_point(w, h, VAL[k], 1.0, &x1, &y1);
+		}
+		fprintf(f, "%s\"%s\":[%.1f,%.1f,%.1f,%.1f]", k ? "," : "", NAME[VAL[k]], x0, y0, x1, y1);
+	}
+	fprintf(f, "}}");
+}
+
 /* for desk-ctl query: the drawer and what is in it, with where on the screen each row is */
 static void cab_query(struct desk_server *server, FILE *f)
 {
@@ -10799,12 +11047,7 @@ static void console_drag(struct desk_server *server)
 			server->cursor->x, server->cursor->y, &v)) {
 		return;
 	}
-	/* the detents going by under the fingers */
-	int step = (int)floor(v * 24.0);
-	if (step != server->snd_knob) {
-		server->snd_knob = step;
-		snd_at(server, DESK_SND_CC_KNOB, server->cursor->x, 1.0);
-	}
+	/* (rr/console: no ticking as it goes -- the one sound was when the hand took hold) */
 	if (server->cc_grab == DESK_CC_VOL) {
 		if (fabs(v - server->cc_vol) < 0.004) {
 			return;
@@ -25458,6 +25701,7 @@ static void ctl_query(struct desk_server *server, FILE *f)
 		first = false;
 	}
 	fprintf(f, "]");
+	cc_query(server, f);    /* rr/console */
 	cab_query(server, f);   /* rr/console */
 	fprintf(f, "}\n");
 }
@@ -39529,6 +39773,7 @@ int main(int argc, char **argv)
 	server.pbc_act = -1;
 	server.cc_hover = -1;
 	server.cc_grab = -1;
+	server.cc_mute_want = -1;
 	/* where the machine has actually left its radios, so the levers do not
 	 * start out telling a story of their own */
 	struct desk_meters m0;

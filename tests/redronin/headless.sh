@@ -196,6 +196,27 @@ note undo >/dev/null
 note list | grep -q 'indigo down .*雨の夜' && pass "tanzaku: the last one thrown away brought back" || fail "tanzaku: undo"
 note undo >/dev/null 2>&1 && fail "tanzaku: undo twice" || pass "tanzaku: nothing more to bring back"
 note bogus >/dev/null 2>&1 && fail "tanzaku: a word it does not know accepted" || pass "tanzaku: a word it does not know refused"
+# a blank strip in the hand when its writing ends (Escape) is let go of with it: pressed, Escape,
+# then pulled and let go -- nothing left pointing at it (it was a use after free)
+note new cream >/dev/null
+set -- $(note list | grep ' editing')
+desk-ctl do pointer $(($5 + 10)) $(($6 + 60)) >/dev/null
+note press >/dev/null; note key Escape >/dev/null
+desk-ctl do pointer $(($5 + 40)) $(($6 + 120)) >/dev/null; note release >/dev/null
+note new cream >/dev/null
+set -- $(note list | grep ' editing')
+desk-ctl do pointer $(($5 + 10)) $(($6 + 60)) >/dev/null
+note press >/dev/null; note key Escape >/dev/null; note release >/dev/null
+note list | tail -1 | grep -q '^ok 4$' && ! note list | grep -q editing \
+	&& pass "tanzaku: a blank strip let go of while held, its writing ended" || fail "tanzaku: held blank: $(note list | tail -2)"
+# windows over the desk: no strip comes out under them, and the window keeps the keys
+desk-ctl do workspace 1 >/dev/null; settle 2
+r=$(note new rose 2>&1)
+printf '%s\n' "$r" | grep -q 'windows are over the desk' && [ "$(count '"focused":true')" -ge 1 ] \
+	&& pass "tanzaku: none taken out under the windows; the window keeps the keys" \
+	|| fail "tanzaku: covered desk: $r, focused $(count '"focused":true')"
+note list | grep -q editing && fail "tanzaku: written on under the windows" || true
+desk-ctl do workspace 6 >/dev/null; settle 2
 settle 2
 note list > /out/tanzaku-before.txt
 # ---- (rr/tanzaku: more after the desk is started again, below) ----

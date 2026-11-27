@@ -100,6 +100,7 @@ static struct {
 	int caret, anchor;
 	/* the hand */
 	struct strip *pressed;
+	struct strip *paste_to;   /* the strip Ctrl+V was pressed on, till the paste comes */
 	bool carrying;
 	double press_x, press_y, grab_dx, grab_dy;
 	double last_tick;
@@ -379,7 +380,7 @@ static void holder_show(void)
 
 /* ---- the file -------------------------------------------------------- */
 
-static void save_now(void)
+static void save_now(bool wait)
 {
 	struct tz_strip *all = calloc(TZ_MAX, sizeof *all);
 	if (!all) {
@@ -388,14 +389,18 @@ static void save_now(void)
 	for (int i = 0; i < T.n; i++) {
 		all[i] = T.s[i]->m;
 	}
-	tz_save(all, T.n);
+	if (wait) {
+		tz_save(all, T.n);
+	} else {
+		tz_save_later(all, T.n);
+	}
 	free(all);
 }
 
 static int save_due(void *data)
 {
 	(void)data;
-	save_now();
+	save_now(false);
 	return 0;
 }
 
@@ -408,7 +413,7 @@ static void save_soon(void)
 	if (T.save_timer) {
 		wl_event_source_timer_update(T.save_timer, SAVE_MS);
 	} else {
-		save_now();
+		save_now(false);
 	}
 }
 
@@ -443,6 +448,18 @@ static void strip_free(struct strip *st)
 	frames_gone(st);
 	if (st->face) {
 		cairo_surface_destroy(st->face);
+		st->face = NULL;
+	}
+	/* nothing goes on holding it */
+	if (T.pressed == st) {
+		T.pressed = NULL;
+		T.carrying = false;
+	}
+	if (T.edit == st) {
+		T.edit = NULL;
+	}
+	if (T.paste_to == st) {
+		T.paste_to = NULL;
 	}
 	free(st);
 }
@@ -602,7 +619,7 @@ static void edit_finish(bool keep_blank)
 			memmove(&T.s[i], &T.s[i + 1], sizeof T.s[0] * (size_t)(T.n - i - 1));
 			T.n--;
 		}
-		strip_free(st);
+		strip_free(st);   /* (and let go of, if it is in the hand: T.pressed) */
 	} else {
 		face_stale(st);
 		strip_show(st, true);
@@ -683,20 +700,57 @@ static void type_text(const char *in)
 	if (has_sel()) {
 		sel_cut();
 	}
-	T.caret = T.anchor = tz_insert(st->m.text, sizeof st->m.text, T.caret, clean);
+	struct tz_strip cut = st->m;   /* (the selection gone) */
+	int at = T.caret;
+	T.caret = T.anchor = tz_insert(st->m.text, sizeof st->m.text, at, clean);
 	if (!tz_fits(&st->m, kpt())) {
-		st->m = was;
-		T.caret = wc;
-		T.anchor = wa;
-		return;
+		/* too much for it: as many whole characters of it as it has room for (halving, so
+		 * that a long paste is measured a few times, not once a letter) */
+		size_t lo = 0, hi = o;
+		while (lo < hi) {
+			size_t mid = (lo + hi + 1) / 2;
+			while (mid > lo && (clean[mid] & 0xc0) == 0x80) {
+				mid--;   /* (never in the middle of a character) */
+			}
+			if (mid == lo) {
+				break;
+			}
+			char part[TZ_TEXT];
+			memcpy(part, clean, mid);
+			part[mid] = '\0';
+			st->m = cut;
+			tz_insert(st->m.text, sizeof st->m.text, at, part);
+			if (tz_fits(&st->m, kpt())) {
+				lo = mid;
+			} else {
+				hi = mid - 1;
+				while (hi > lo && (clean[hi] & 0xc0) == 0x80) {
+					hi--;
+				}
+			}
+		}
+		st->m = cut;
+		if (lo == 0) {
+			st->m = was;
+			T.caret = wc;
+			T.anchor = wa;
+			return;
+		}
+		clean[lo] = '\0';
+		T.caret = T.anchor = tz_insert(st->m.text, sizeof st->m.text, at, clean);
+		wlr_log(WLR_INFO, "tanzaku: the strip is full; %zu of %zu bytes of it written", lo, o);
 	}
 	written(st);
 }
 
+/* What was pasted goes on the strip it was asked for on, if that is still being written on (not
+ * on one begun meanwhile); as much of it as the strip has room for. */
 static void pasted(struct desk_server *server, const char *text)
 {
 	(void)server;
-	if (T.edit) {
+	struct strip *to = T.paste_to;
+	T.paste_to = NULL;
+	if (to && T.edit == to) {
 		type_text(text);
 	}
 }
@@ -756,7 +810,8 @@ static void arrow(xkb_keysym_t sym, bool shift, bool ctrl)
 }
 
 static void strip_throw(struct strip *st, int side);
-static void strip_take_new(int colour, int writing);
+enum took { TOOK, TOOK_NONE_FULL, TOOK_NONE_COVERED, TOOK_NONE };
+static enum took strip_take_new(int colour, int writing);
 static bool bring_back(void);
 
 static bool repeats(xkb_keysym_t sym)
@@ -807,6 +862,7 @@ static bool edit_key(uint32_t keycode, xkb_keysym_t sym, uint32_t mods, bool aga
 			}
 			return true;
 		case XKB_KEY_v:
+			T.paste_to = st;
 			desk_paste_text(T.server, pasted);
 			return true;
 		case XKB_KEY_t:
@@ -915,6 +971,13 @@ static void repeat_start(uint32_t keycode, xkb_keysym_t sym, uint32_t mods)
 
 static bool tz_key(struct desk_server *server, uint32_t keycode, xkb_keysym_t sym, uint32_t mods, bool released)
 {
+	if (T.edit && (!ready(server) || desk_seat(server)->keyboard_state.focused_surface)) {
+		/* the strips put away (another ui_style), or the keys gone to someone else -- a
+		 * launcher, a bar, a lock -- without the desk being told (keys_gone is told only when a
+		 * window has them): the writing left as it is, and the key theirs */
+		edit_end();
+		return false;
+	}
 	if (T.edit && !released && (mods & WLR_MODIFIER_LOGO)) {
 		repeat_stop();
 		if (edit_key(keycode, sym, mods, false)) {
@@ -933,12 +996,12 @@ static bool tz_key(struct desk_server *server, uint32_t keycode, xkb_keysym_t sy
 		if (low != XKB_KEY_n && low != XKB_KEY_z) {
 			return false;
 		}
-		if (!ready(server) || desk_busy(server)) {
-			return false;
+		if (!ready(server) || desk_busy(server) || desk_keys_asked(server)) {
+			return false;   /* (a window that asked for every key has these too) */
 		}
 		if (low == XKB_KEY_n) {
-			strip_take_new(T.last_colour, TZ_AUTO);
-			return true;
+			/* (windows over the desk: the key is the window's, as if it were not ours) */
+			return strip_take_new(T.last_colour, TZ_AUTO) != TOOK_NONE_COVERED;
 		}
 		return bring_back();
 	}
@@ -984,7 +1047,20 @@ static bool overlaps(double x, double y, double w, double h, const struct strip 
 /* Where a new strip is pinned: the first place free in a row leftwards of the box, and then in a
  * row above that (and above the box) -- all on the right of the desk, clear of the paper in its
  * middle. */
-static void spot_for(struct strip *st, double *x, double *y)
+/* Can all of a strip there be seen: no window over its corners, its middle or its nail? */
+static bool in_sight(double x, double y, double w, double h)
+{
+	const double f[][2] = { { 0.1, 0.04 }, { 0.9, 0.04 }, { 0.5, 0.5 }, { 0.1, 0.96 }, { 0.9, 0.96 } };
+	for (size_t i = 0; i < sizeof f / sizeof f[0]; i++) {
+		if (desk_window_at(T.server, x + w * f[i][0], y + h * f[i][1])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* (false: nowhere in sight, the windows over all of the places for it) */
+static bool spot_for(double sw, double sh, double *x, double *y)
 {
 	double k = kpt();
 	struct wlr_output *o = first_output(T.server);
@@ -996,30 +1072,31 @@ static void spot_for(struct strip *st, double *x, double *y)
 	holder_place(&hx, &hy);
 	double left = b.x + b.width * 0.62;
 	for (int row = 0; row < 2; row++) {
-		double rowy = row == 0 ? hy - 34.0 * k : hy - 34.0 * k - st->h - 26.0 * k;
+		double rowy = row == 0 ? hy - 34.0 * k : hy - 34.0 * k - sh - 26.0 * k;
 		if (rowy < b.y + 70.0 * k) {
 			break;   /* (no room above: the clock and the plates are there) */
 		}
 		for (int i = row == 0 ? 1 : 0; i < 8; i++) {
 			/* not in a ruled line: each pinned as the hand put it */
-			double cx = hx + (TZ_HOLDER_W_PT * k - st->w) * 0.5 - i * (st->w + gap)
+			double cx = hx + (TZ_HOLDER_W_PT * k - sw) * 0.5 - i * (sw + gap)
 				+ (double)((i * 5 + row) % 3 - 1) * 4.0 * k;
 			double cy = rowy + (double)((i * 7 + row * 3) % 5 - 2) * 6.0 * k;
 			if (cx < left) {
 				break;
 			}
-			clamp_to(b, st->w, st->h, &cx, &cy);
-			if (!overlaps(cx, cy, st->w, st->h, st)) {
+			clamp_to(b, sw, sh, &cx, &cy);
+			if (!overlaps(cx, cy, sw, sh, NULL) && in_sight(cx, cy, sw, sh)) {
 				*x = cx;
 				*y = cy;
-				return;
+				return true;
 			}
 		}
 	}
 	/* the desk is full of them: over the others by the box, each a little lower */
-	*x = hx - gap - st->w - (T.n % 6) * 14.0 * k;
+	*x = hx - gap - sw - (T.n % 6) * 14.0 * k;
 	*y = hy - 34.0 * k + (T.n % 6) * 22.0 * k;
-	clamp_to(b, st->w, st->h, x, y);
+	clamp_to(b, sw, sh, x, y);
+	return in_sight(*x, *y, sw, sh);
 }
 
 static void lift_to(struct strip *st, double to, double dur)
@@ -1047,31 +1124,37 @@ static void next_strip(struct tz_strip *m, int colour)
 	m->writing = TZ_AUTO;
 }
 
-static void strip_take_new(int colour, int writing)
+/* A new strip out of the box, to be written on: only where it can be seen (written on under a
+ * window, what is typed would go nowhere the eye can follow). */
+static enum took strip_take_new(int colour, int writing)
 {
 	if (!T.tree) {
-		return;
+		return TOOK_NONE;
 	}
 	if (T.edit) {
 		edit_end();
 	}
 	if (T.n >= TZ_MAX) {
 		wlr_log(WLR_INFO, "tanzaku: the desk has %d already", T.n);
-		return;
+		return TOOK_NONE_FULL;
 	}
 	struct tz_strip m;
 	next_strip(&m, colour < 0 || colour >= TZ_COLOURS ? T.last_colour : colour);
 	m.writing = writing;
+	double x, y, w, h;
+	tz_size(&m, kpt(), &w, &h);
+	if (!spot_for(w, h, &x, &y)) {
+		wlr_log(WLR_INFO, "tanzaku: no strip, the windows are over the desk");
+		return TOOK_NONE_COVERED;
+	}
 	T.next_id++;
 	T.prepared = 0;   /* (and the one after it made ready, when there is time) */
 	idle_soon();
 	struct strip *st = strip_new(&m);
 	if (!st) {
-		return;
+		return TOOK_NONE;
 	}
 	T.last_colour = m.colour;
-	double x, y;
-	spot_for(st, &x, &y);
 	double sx, sy, hx, hy;
 	tz_holder_top_strip(kpt(), &sx, &sy);
 	holder_place(&hx, &hy);
@@ -1100,6 +1183,7 @@ static void strip_take_new(int colour, int writing)
 	st->y = ky;
 	wlr_log(WLR_INFO, "tanzaku: a strip out of the box (%s)", tz_colour_name(m.colour));
 	edit_begin(st, 0);
+	return TOOK;
 }
 
 /* ---- thrown away, and back -------------------------------------------- */
@@ -1296,20 +1380,24 @@ static void carry_begin(struct strip *st)
 	T.last_tick = monotonic_sec();
 }
 
-/* At an edge of the screens with no screen past it (not the top, where the desk's own
- * things are): -1 the left, 1 the right, 2 the front; 0 not. */
-static int off_edge(double x, double y)
+/* Thrown off at an edge of the screens with no screen past it (not the top, where the desk's own
+ * things are): the hand at that edge, and most of the strip (three fifths) past it -- a
+ * strip pushed to the edge of the desk to be pinned there stays. -1 the left, 1 the right, 2 the
+ * front; 0 not. */
+static int off_edge(const struct strip *st, double x, double y)
 {
 	struct wlr_box b = desk_screen_box_at(T.server, x, y);
 	struct wlr_output_layout *lay = desk_layout(T.server);
-	const double zone = 10.0;
-	if (x < b.x + zone && !wlr_output_layout_output_at(lay, b.x - 2, y)) {
+	const double zone = 10.0, past = 0.6;
+	if (x < b.x + zone && st->tx < b.x - st->w * past && !wlr_output_layout_output_at(lay, b.x - 2, y)) {
 		return -1;
 	}
-	if (x > b.x + b.width - zone && !wlr_output_layout_output_at(lay, b.x + b.width + 2, y)) {
+	if (x > b.x + b.width - zone && st->tx + st->w > b.x + b.width + st->w * past
+			&& !wlr_output_layout_output_at(lay, b.x + b.width + 2, y)) {
 		return 1;
 	}
-	if (y > b.y + b.height - zone && !wlr_output_layout_output_at(lay, x, b.y + b.height + 2)) {
+	if (y > b.y + b.height - zone && st->ty + st->h > b.y + b.height + st->h * past
+			&& !wlr_output_layout_output_at(lay, x, b.y + b.height + 2)) {
 		return 2;
 	}
 	return 0;
@@ -1324,7 +1412,7 @@ static void carry_end(void)
 		return;
 	}
 	struct wlr_cursor *c = desk_cursor(T.server);
-	int edge = off_edge(c->x, c->y);
+	int edge = off_edge(st, c->x, c->y);
 	if (edge) {
 		strip_throw(st, edge == 2 ? 0 : edge);
 		return;
@@ -1341,6 +1429,9 @@ static void carry_end(void)
 static bool tz_hand_down(struct desk_server *server, uint32_t button)
 {
 	if (!ready(server)) {
+		if (T.edit) {
+			edit_end();
+		}
 		return false;
 	}
 	if (desk_busy(server)) {
@@ -1608,6 +1699,9 @@ static void flutter_set(bool on)
 
 static void tz_say(struct desk_server *server)
 {
+	if (T.edit && (!ready(server) || desk_seat(server)->keyboard_state.focused_surface)) {
+		edit_end();   /* (as tz_key would at the next key: the caret not left showing) */
+	}
 	if (!ready(server)) {
 		if (T.tree && T.fluttering) {
 			flutter_set(false);
@@ -1648,8 +1742,8 @@ static void tz_quitting(struct desk_server *server)
 		T.save_timer = NULL;
 	}
 	if (T.loaded && T.server) {
-		/* a strip being written on is kept as it is */
-		save_now();
+		/* a strip being written on is kept as it is (and waited for: the desk is going) */
+		save_now(true);
 	}
 	if (T.flutter_timer) {
 		wl_event_source_remove(T.flutter_timer);
@@ -1723,9 +1817,14 @@ static bool tz_ctl(struct desk_server *server, const char *args, FILE *out)
 			fprintf(out, "error: the desk is covered\n");
 			return true;
 		}
-		int had = T.n;
-		strip_take_new(dye, writing);
-		fprintf(out, T.n > had ? "ok %d\n" : "error: the desk is full\n", T.n - 1);
+		enum took took = strip_take_new(dye, writing);
+		if (took == TOOK) {
+			fprintf(out, "ok %d\n", T.n - 1);
+		} else {
+			fprintf(out, "error: %s\n", took == TOOK_NONE_FULL ? "the desk is full"
+				: took == TOOK_NONE_COVERED ? "windows are over the desk: no strip where it could be seen"
+				: "no strip");
+		}
 	} else if (!strcmp(verb, "type")) {
 		if (!T.edit) {
 			fprintf(out, "error: no strip is being written on\n");
@@ -1855,6 +1954,11 @@ static bool tz_ctl(struct desk_server *server, const char *args, FILE *out)
 			tz_release(server);
 		}
 		fprintf(out, took ? "ok\n" : "ok nothing there\n");
+	} else if (!strcmp(verb, "press")) {
+		/* the left button pressed where the hand is, and held (for tests: "release" lets go) */
+		fprintf(out, tz_hand_down(server, BTN_LEFT) ? "ok\n" : "ok nothing there\n");
+	} else if (!strcmp(verb, "release")) {
+		fprintf(out, tz_release(server) ? "ok\n" : "ok nothing held\n");
 	} else if (!strcmp(verb, "holder")) {
 		/* where the box is on the layout, and the middle of the top strip in it */
 		double k = kpt(), tx, ty;

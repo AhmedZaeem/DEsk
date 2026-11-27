@@ -562,7 +562,7 @@ test('tile', executable('tile-test', ['tests/tile-test.c', 'src/tile.c'],
 # and the tanzaku's file is read and written, and a strip and its box drawn (tests/tanzaku-test.c)
 test('tanzaku', executable('tanzaku-test', ['tests/tanzaku-test.c', 'src/tanzaku.c', 'src/tanzaku-paint.c'],
   include_directories: include_directories('include'),
-  dependencies: [pangocairo, cairo, math],
+  dependencies: [pangocairo, cairo, math, threads],
   install: false,
 ))
 # and the calculator works out what it should (tests/calc-test.c)

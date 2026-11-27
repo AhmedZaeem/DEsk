@@ -1006,8 +1006,28 @@ cairo_surface_t *tz_holder_picture(double k, double scale, int *ox, int *oy, int
 	pango_layout_set_font_description(l, fd);
 	pango_font_description_free(fd);
 	pango_layout_set_text(l, "短冊", -1);
-	cairo_set_source_rgba(cr, 0.24, 0.14, 0.07, 0.70);
 	pango_cairo_update_layout(cr, l);
+	/* not burnt but written: on a slip of the cream washi pasted on the lid (a daisen), in its
+	 * own ink, so that it reads (about 7:1 as drawn at 12 px; a brand burnt into night-dark kiri cannot
+	 * reach 4.5:1 even in black) */
+	{
+		const struct tz_dye *slip = tz_palette(TZ_CREAM);
+		PangoRectangle ink_r;
+		pango_layout_get_pixel_extents(l, &ink_r, NULL);
+		double px = 2.5 * k, py = 3.0 * k;
+		double rx = ink_r.x - px, ry = ink_r.y - py, rw = ink_r.width + 2 * px, rh = ink_r.height + 2 * py;
+		cairo_rectangle(cr, rx + 0.8 * k, ry - 0.8 * k, rw, rh);   /* its edge, a hair off the wood */
+		cairo_set_source_rgba(cr, 0.05, 0.03, 0.01, 0.35);
+		cairo_fill(cr);
+		cairo_rectangle(cr, rx, ry, rw, rh);
+		cairo_set_source_rgb(cr, slip->paper[0], slip->paper[1], slip->paper[2]);
+		cairo_fill(cr);
+		cairo_rectangle(cr, rx + 0.5, ry + 0.5, rw - 1.0, rh - 1.0);
+		cairo_set_source_rgba(cr, slip->edge[0], slip->edge[1], slip->edge[2], 0.8);
+		cairo_set_line_width(cr, 0.6 * k);
+		cairo_stroke(cr);
+		cairo_set_source_rgb(cr, slip->ink[0], slip->ink[1], slip->ink[2]);
+	}
 	pango_cairo_show_layout(cr, l);
 	cairo_restore(cr);
 	(void)c;

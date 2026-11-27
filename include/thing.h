@@ -297,6 +297,11 @@ void desk_hand_shape(struct desk_server *server, const char *name);
 void desk_overlays_changed(struct desk_server *server);
 /* Is the window behind the desk open (the storm's shoji: storm.c), a draft across the desk? */
 bool desk_draft(const struct desk_server *server);
+/* Is a window over the desk at x, y (layout coordinates)? */
+bool desk_window_at(struct desk_server *server, double x, double y);
+/* Has the window with the keys asked for every one of them (a keyboard-shortcuts inhibitor in
+ * force)? The desk's own binds are then its. */
+bool desk_keys_asked(struct desk_server *server);
 
 /* The windows, top first: from NULL, to NULL. */
 struct desk_toplevel *view_next(struct desk_server *server, struct desk_toplevel *view);

@@ -186,6 +186,53 @@ static void drawn(void)
 	cairo_surface_destroy(holder);
 }
 
+/* Written to a folder not there yet; a save on its own thread, and a waited-for one after it,
+ * the later wins; a theme's dyes copied, not pointed at. */
+static void saving(void)
+{
+	char dir[] = "/tmp/tanzaku-test-XXXXXX";
+	if (!mkdtemp(dir)) {
+		CHECK(0, "mkdtemp");
+		return;
+	}
+	char dh[600];
+	snprintf(dh, sizeof dh, "%s/a/b", dir);
+	setenv("XDG_DATA_HOME", dh, 1);
+	struct tz_strip s[2], r[4];
+	memset(s, 0, sizeof s);
+	s[0] = (struct tz_strip){ .id = 1, .colour = TZ_GREEN };
+	snprintf(s[0].text, sizeof s[0].text, "older");
+	s[1] = (struct tz_strip){ .id = 2, .colour = TZ_CREAM };
+	snprintf(s[1].text, sizeof s[1].text, "newer");
+	for (int i = 0; i < 50; i++) {
+		tz_save_later(&s[0], 1);
+	}
+	CHECK(tz_save(&s[1], 1), "saved, the folders made");
+	sleep(1);   /* (the threads done) */
+	int n = tz_load(r, 4);
+	CHECK(n == 1 && !strcmp(r[0].text, "newer"), "the later save kept: %d [%s]", n, n ? r[0].text : "");
+	char path[700];
+	snprintf(path, sizeof path, "%s/desk/tanzaku", dh);
+	unlink(path);
+	snprintf(path, sizeof path, "%s/desk", dh);
+	rmdir(path);
+	rmdir(dh);
+	snprintf(path, sizeof path, "%s/a", dir);
+	rmdir(path);
+	rmdir(dir);
+
+	struct tz_dye mine[TZ_COLOURS];
+	for (int c = 0; c < TZ_COLOURS; c++) {
+		mine[c] = *tz_palette(c);
+	}
+	mine[TZ_ROSE].paper[0] = 0.123;
+	tz_palette_set(mine);
+	mine[TZ_ROSE].paper[0] = 0.9;
+	CHECK(tz_palette(TZ_ROSE)->paper[0] == 0.123, "a theme's dyes copied");
+	tz_palette_set(NULL);
+	CHECK(tz_palette(TZ_ROSE)->paper[0] != 0.123, "and Ronin Night's again");
+}
+
 int main(void)
 {
 	file_round_trip();
@@ -193,6 +240,7 @@ int main(void)
 	editing();
 	which_way();
 	drawn();
+	saving();
 	if (g_failed) {
 		printf("%d failed\n", g_failed);
 		return 1;

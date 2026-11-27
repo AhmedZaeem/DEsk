@@ -100,5 +100,8 @@ char *tz_format(const struct tz_strip *s, int n);
 /* Read and written whole: written to a file beside it and renamed over it. */
 int tz_load(struct tz_strip *out, int max);
 bool tz_save(const struct tz_strip *s, int n);
+/* The same, the writing (and its fsync) done on a thread of its own: the desk does not wait on
+ * the disk. A tz_save after it wins, whichever reaches the file first. */
+bool tz_save_later(const struct tz_strip *s, int n);
 
 #endif

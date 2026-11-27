@@ -11,13 +11,13 @@ you are writing on one.
 
 | To | Do |
 | --- | --- |
-| Take a strip out | Click the dye you want in the box, or press **Super+Shift+N** (the last dye used). It comes out of the box and is pinned beside it, ready to write on. |
+| Take a strip out | Click the dye you want in the box, or press **Super+Shift+N** (the last dye used). It comes out of the box and is pinned beside it, ready to write on. Only where it can be seen: with windows over the whole right of the desk, no strip comes out (and Super+Shift+N goes on to the window). |
 | Write | Just type. **Enter** starts a new line. Arrows, Home/End (Ctrl for the start or end of everything), Backspace/Delete (Ctrl+Backspace for a word), Shift to select, **Ctrl+A**, **Ctrl+C / X / V** (the Wayland clipboard). |
 | Turn the writing | **Ctrl+T** while writing: down the strip (tategaki, columns from the right) or across. A new strip writes across for Latin text, and down if everything on it is Japanese or Chinese. |
-| Stop writing | **Escape**, or click anywhere else. A strip left blank goes back into the box. |
+| Stop writing | **Escape**, or click anywhere else. A strip left blank goes back into the box. The writing also stops when the keys go elsewhere: a window, a launcher or a bar taking them. |
 | Write on one again | Click it: the caret goes where you clicked. |
 | Move one | Drag it. It comes up off its nail, its shadow grows and softens, its free end curls a little, and it follows the hand a moment behind. Let go, and it settles and is nailed down there. The one you touch goes on top. |
-| Throw one away | Drag it off an edge of the screens (left, right or front) and let go, or press **Super+Q** while writing on it. It is screwed up and thrown off the desk, as a closed window is, but silently. |
+| Throw one away | Drag it off an edge of the screens (left, right or front) until the hand is at the edge and most of the strip (three fifths of it) is past it, and let go; a strip only pushed against the edge to be pinned there stays, or press **Super+Q** while writing on it. It is screwed up and thrown off the desk, as a closed window is, but silently. |
 | Bring it back | **Super+Shift+Z** brings back the last strip thrown away. |
 
 With the shoji window behind the desk open (the storm's cord, or `desk-ctl do window`), the free
@@ -29,7 +29,8 @@ Nothing here makes a sound.
 
 Super+Shift+N and Super+Shift+Z are the strips' own keys, read before `shell.conf`'s binds. They
 are free in `bind_defaults = redronin`: Super+N is the post, and Super+S, Super+G and
-Super+Shift+P go to tiling.
+Super+Shift+P go to tiling. A window that has asked for every key (a keyboard-shortcuts
+inhibitor: a virtual machine, a remote desktop) gets these two as well.
 
 ## Where they are kept
 
@@ -48,7 +49,9 @@ text = first line\nsecond line
 ```
 
 The file is written 1.2 seconds after the last change, and when the desk quits. It is written to
-a temporary file and renamed over the old one.
+a temporary file, synced to the disk, and renamed over the old one (and the folder synced), on a
+thread of its own so that the desk never waits on the disk; a later save always wins over an
+earlier one. The save at quitting is waited for.
 
 When the file is read:
 - anything it does not understand is skipped;
@@ -73,6 +76,7 @@ When the file is read:
 | `note move N X Y` | pins strip N at X, Y on the layout |
 | `note hold N`, `note drop` | for tests: take hold of strip N where the pointer is (then `desk-ctl do pointer X Y`), and let go |
 | `note click` | for tests: a left click where the pointer is, as far as the strips go |
+| `note press`, `note release` | for tests: the same click in two halves, the button held between |
 | `note holder` | `ok X Y W H TX TY`: the box, and the middle of the top strip in it |
 | `note draft on\|off\|auto` | for tests: the draft without the window |
 

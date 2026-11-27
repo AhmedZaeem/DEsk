@@ -35494,6 +35494,28 @@ struct wlr_scene_tree *desk_on_desk(const struct desk_server *server)
 	return server->layer_mat;
 }
 
+/* rr/tanzaku: a window (or a fullscreen one, or an X window over all) over the desk at x, y
+ * (thing.h) */
+bool desk_window_at(struct desk_server *server, double x, double y)
+{
+	double sx, sy;
+	struct wlr_scene_node *node = wlr_scene_node_at(&server->scene->tree.node, x, y, &sx, &sy);
+	for (; node; node = node->parent ? &node->parent->node : NULL) {
+		if ((server->layer_win && node == &server->layer_win->node)
+				|| (server->layer_full && node == &server->layer_full->node)
+				|| (server->layer_xover && node == &server->layer_xover->node)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* rr/tanzaku: the window with the keys has asked for all of them (keys_asked; thing.h) */
+bool desk_keys_asked(struct desk_server *server)
+{
+	return !server->sw_on && !server->snip_on && keys_asked(server);
+}
+
 /* rr/tanzaku: the storm's window open, a draft across the desk (thing.h) */
 bool desk_draft(const struct desk_server *server)
 {

@@ -3,7 +3,9 @@
 #include "tanzaku.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,7 +42,14 @@ const struct tz_dye *tz_palette(int colour)
 
 void tz_palette_set(const struct tz_dye *dyes)
 {
-	g_dyes = dyes ? dyes : RONIN_NIGHT;
+	/* copied: a theme may hand over an array of its own that does not last */
+	static struct tz_dye theirs[TZ_COLOURS];
+	if (dyes) {
+		memcpy(theirs, dyes, sizeof theirs);
+		g_dyes = theirs;
+	} else {
+		g_dyes = RONIN_NIGHT;
+	}
 }
 
 static const char *const NAMES[TZ_COLOURS] = {
@@ -418,12 +427,23 @@ int tz_load(struct tz_strip *out, int max)
 	return n;
 }
 
-bool tz_save(const struct tz_strip *s, int n)
+/* One writer at a time, and never an older picture of the strips over a newer one: each save is
+ * numbered as it is asked for (on the desk's own thread), and one that comes to the file after a
+ * later one has been written is let go of. */
+static pthread_mutex_t g_writing = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long g_asked, g_written;
+
+static bool write_out(const char *text, unsigned long gen)
 {
 	char path[512], tmp[540];
 	tz_file_path(path, sizeof path);
 	if (!path[0]) {
 		return false;
+	}
+	pthread_mutex_lock(&g_writing);
+	if (gen <= g_written) {
+		pthread_mutex_unlock(&g_writing);
+		return true;   /* (a newer one is already there) */
 	}
 	/* the folders to it, as many as are not there yet (a new account has no ~/.local/share) */
 	char dir[512];
@@ -435,23 +455,83 @@ bool tz_save(const struct tz_strip *s, int n)
 			*p = '/';
 		}
 	}
-	char *text = tz_format(s, n);
-	if (!text) {
-		return false;
-	}
 	snprintf(tmp, sizeof tmp, "%s.%ld.tmp", path, (long)getpid());
 	FILE *f = fopen(tmp, "we");
 	bool ok = f != NULL;
 	if (f) {
 		ok = fputs(text, f) >= 0;
 		ok = fflush(f) == 0 && ok;
+		ok = fsync(fileno(f)) == 0 && ok;   /* on the disk before it takes the old one's name */
 		ok = fclose(f) == 0 && ok;
 	}
-	free(text);
 	if (!ok || rename(tmp, path) != 0) {
 		fprintf(stderr, "desk: cannot keep the tanzaku in %s\n", path);
 		unlink(tmp);
+		pthread_mutex_unlock(&g_writing);
 		return false;
+	}
+	/* and the new name itself kept */
+	char *slash = strrchr(dir, '/');
+	if (slash) {
+		*slash = '\0';
+		int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (fd >= 0) {
+			fsync(fd);
+			close(fd);
+		}
+	}
+	g_written = gen;
+	pthread_mutex_unlock(&g_writing);
+	return true;
+}
+
+bool tz_save(const struct tz_strip *s, int n)
+{
+	char *text = tz_format(s, n);
+	if (!text) {
+		return false;
+	}
+	bool ok = write_out(text, ++g_asked);
+	free(text);
+	return ok;
+}
+
+struct later {
+	char *text;
+	unsigned long gen;
+};
+
+static void *write_later(void *data)
+{
+	struct later *j = data;
+	write_out(j->text, j->gen);
+	free(j->text);
+	free(j);
+	return NULL;
+}
+
+bool tz_save_later(const struct tz_strip *s, int n)
+{
+	struct later *j = malloc(sizeof *j);
+	if (!j) {
+		return tz_save(s, n);
+	}
+	j->text = tz_format(s, n);
+	if (!j->text) {
+		free(j);
+		return false;
+	}
+	j->gen = ++g_asked;
+	pthread_t t;
+	pthread_attr_t at;
+	bool started = pthread_attr_init(&at) == 0;
+	if (started) {
+		pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+		started = pthread_create(&t, &at, write_later, j) == 0;
+		pthread_attr_destroy(&at);
+	}
+	if (!started) {
+		write_later(j);   /* (here and now, then) */
 	}
 	return true;
 }

@@ -420,6 +420,9 @@ static void test_rr_tiling2(void)
 		{ "balance", TILE_ACT_BALANCE, 0 },
 		{ "layoutmsg rollnext", TILE_ACT_ROTATE, 1 },
 		{ "rotate prev", TILE_ACT_ROTATE, -1 },
+		{ "layoutmsg swapnext", TILE_ACT_SWAP_NEXT, 1 },
+		{ "layoutmsg swapprev", TILE_ACT_SWAP_NEXT, -1 },
+		{ "swapprev", TILE_ACT_SWAP_NEXT, -1 },
 		{ "cycleprev", TILE_ACT_CYCLE, -1 },
 		{ "minimize", TILE_ACT_MINIMIZE, 0 },
 		{ "restorelast", TILE_ACT_RESTORE_LAST, 0 },
@@ -435,6 +438,7 @@ static void test_rr_tiling2(void)
 	CHECK(tile_action_parse("button left click 2", &a, err, sizeof err) && a.count == 2
 		&& a.num == 2.0 && a.arg == TILE_BTN_LEFT, "button left click 2: %s", err);
 	CHECK(!tile_action_parse("button left click 9", &a, err, sizeof err), "click 9 refused");
+	CHECK(tile_action_parse("button left click 4", &a, err, sizeof err) && a.count == 4, "click 4");
 	CHECK(!tile_action_parse("lockgroups maybe", &a, err, sizeof err), "lockgroups maybe refused");
 	CHECK(!tile_action_parse("moveintogroup", &a, err, sizeof err), "moveintogroup needs a way");
 	struct tile_rule r;

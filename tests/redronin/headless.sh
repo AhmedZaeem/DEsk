@@ -485,6 +485,9 @@ settle 2
 	&& [ "$(fld "$(jw $j)" tiled)" = true ] && pass "moveintogroup $d: $j joins $a's group, seen in its tile" \
 	|| fail "moveintogroup: $(jw $j) / $(jw $a)"
 shot 22b-moveintogroup
+corner_ok() { [ "$(q | grep -o '{"title":"[a-z]*"[^}]*}' | grep '"tiled":true' | grep '"seen":true' | grep -c '"corner":false')" -eq 0 ]; }
+corner_ok && pass "after moving into the group, every corner at its sheet's top right" \
+	|| fail "corners after moveintogroup: $(q | grep -o '{"title":"[a-z]*"[^}]*"corner":false' | cut -c1-16 | tr '\n' ' ')"
 desk-ctl do lockactivegroup lock >/dev/null
 [ "$(fld "$(jw $a)" group_locked)" = true ] && [ "$(fld "$(jw $j)" group_locked)" = true ] \
 	&& pass "lockactivegroup locks the whole group" || fail "lockactivegroup: $(jw $j)"
@@ -523,6 +526,8 @@ desk-ctl do orientation next >/dev/null; settle 1
 desk-ctl do layoutmsg orientationright >/dev/null; settle 2
 tx | awk '{exit !($1 > $2 && $1 > $3)}' && [ "$(top orientation)" = right ] && pass "orientation right: the master on the right" || fail "orientation right"
 shot 25-orientation-right
+corner_ok && pass "after the master went right, every corner at its sheet's top right" \
+	|| fail "corners after orientation: $(q | grep -o '{"title":"[a-z]*"[^}]*"corner":false' | cut -c1-16 | tr '\n' ' ')"
 desk-ctl do orientation left >/dev/null
 desk-ctl do ratio 0.55 >/dev/null
 desk-ctl do ratio cycle >/dev/null; r1=$(top ratio); desk-ctl do ratio cycle >/dev/null; r2=$(top ratio)
@@ -565,6 +570,83 @@ s=$(jw $f)
 [ "$(fld "$s" workspace)" = 6 ] && [ "$(fld "$s" minimized)" = false ] && [ "$(fld "$s" tiled)" = true ] \
 	&& [ "$(front)" = "$f" ] && pass "restorelast: back on stack 6, tiled, with the keys" || fail "restorelast: $s"
 desk-ctl do restorelast >/dev/null 2>&1; [ $? -ne 0 ] && pass "nothing more to restore" || fail "restorelast twice"
+
+# (the review of the second set) restorelast brings a sheet back as it was
+# put by: opened out on the screen, on the whole screen, pinned
+f=$(front)
+desk-ctl do pointer $(head_at $f) >/dev/null
+desk-ctl do button left click 2 >/dev/null; settle 2
+[ "$(fld "$(jw $f)" maximized)" = true ] || fail "$f not opened out by a double click: $(jw $f)"
+desk-ctl do minimize >/dev/null; settle 2
+[ "$(fld "$(jw $f)" hidden)" = true ] || fail "maximized $f not put by: $(jw $f)"
+desk-ctl do restorelast >/dev/null; settle 2
+s=$(jw $f)
+[ "$(fld "$s" maximized)" = true ] && [ "$(fld "$s" hidden)" = false ] && [ "$(fld "$s" y)" -ge 0 ] \
+	&& [ "$(fld "$s" w)" -ge 1590 ] && [ "$(front)" = "$f" ] \
+	&& pass "an opened-out sheet put by comes back opened out, on the screen, with the keys" \
+	|| fail "restore of an opened-out sheet: $s"
+desk-ctl do maximize >/dev/null; settle 2
+desk-ctl do fullscreen >/dev/null; settle 1
+desk-ctl do minimize >/dev/null; settle 2
+desk-ctl do restorelast >/dev/null; settle 2
+s=$(jw $f)
+[ "$(fld "$s" fullscreen)" = true ] && [ "$(fld "$s" hidden)" = false ] && [ "$(fld "$s" x)" -ge 0 ] \
+	&& [ "$(fld "$s" y)" -ge 0 ] && pass "a sheet on the whole screen put by comes back to it" \
+	|| fail "restore of a fullscreen sheet: $s"
+desk-ctl do fullscreen >/dev/null; settle 2
+desk-ctl do pin >/dev/null
+desk-ctl do minimize >/dev/null; settle 2
+desk-ctl do restorelast >/dev/null; settle 2
+[ "$(fld "$(jw $f)" pin)" = true ] && [ "$(fld "$(jw $f)" hidden)" = false ] \
+	&& pass "a pinned sheet put by comes back pinned" || fail "restore of a pinned sheet: $(jw $f)"
+desk-ctl do pin >/dev/null; settle 1
+# put by, then taken out of the scratchpad another way: no longer put by
+desk-ctl do minimize >/dev/null; settle 2
+desk-ctl do togglespecial >/dev/null; settle 2
+desk-ctl do movetoworkspace 6 >/dev/null; settle 2
+desk-ctl do togglespecial >/dev/null 2>&1; settle 2
+s=$(jw $f)
+[ "$(fld "$s" minimized)" = false ] && [ "$(fld "$s" workspace)" = 6 ] \
+	&& pass "taken out of the scratchpad by movetoworkspace: no longer minimized" || fail "stale minimize: $s"
+desk-ctl do restorelast >/dev/null 2>&1; [ $? -ne 0 ] && pass "... and restorelast has nothing to bring" \
+	|| fail "restorelast brought a sheet that was not put by"
+
+# a second snap, and opening out, while the first glide is on its way: turned, not jumped
+desk-ctl do layout master >/dev/null; settle 2
+f=$(front)
+desk-ctl do pointer $(mid_at $f) >/dev/null; settle 1
+desk-ctl do float >/dev/null; settle 2
+g0=$(top glide_turns)
+desk-ctl do snap left >/dev/null; sleep 0.05; desk-ctl do snap left >/dev/null; settle 2
+g1=$(top glide_turns); s=$(jw $f)
+[ "$g1" -gt "$g0" ] && [ "$(fld "$s" snapped)" = 6 ] && [ "$(fld "$s" w)" -lt 560 ] \
+	&& pass "a second snap on its way: the glide turned ($g0 -> $g1), a third wide" \
+	|| fail "snap twice quickly: turns $g0 -> $g1, $s"
+desk-ctl do snap right >/dev/null; sleep 0.05; desk-ctl do snap up >/dev/null; settle 2
+g2=$(top glide_turns); s=$(jw $f)
+[ "$g2" -gt "$g1" ] && [ "$(fld "$s" maximized)" = true ] && [ "$(fld "$s" w)" -ge 1590 ] \
+	&& pass "opened out on its way to a half: turned there ($g1 -> $g2)" || fail "snap up on the way: $g1 -> $g2, $s"
+desk-ctl do snap down >/dev/null; settle 2
+desk-ctl do float >/dev/null; settle 2
+[ "$(fld "$(jw $f)" tiled)" = true ] || fail "$f not tiled again: $(jw $f)"
+# four quick clicks on a heading: opened out, then back into its tile once there
+f=$(front); b0=$(box_of $f); n0=$(top dc_count)
+desk-ctl do pointer $(head_at $f) >/dev/null
+desk-ctl do button left click 4 >/dev/null; settle 4
+s=$(jw $f)
+[ "$(top dc_count)" = $((n0 + 2)) ] && [ "$(fld "$s" maximized)" = false ] && [ "$(fld "$s" tiled)" = true ] \
+	&& near_box "$(box_of $f)" "$b0" && pass "four quick clicks on a heading: out and back into its tile" \
+	|| fail "four clicks: dc $n0 -> $(top dc_count), $s (was $b0)"
+
+# layoutmsg swapnext: the sheet in front and the next change places, the rest stay
+sq() { q | grep -o '{"title":"[a-z]*"[^}]*"tiled":true[^}]*"seq":[0-9]*' | sed 's/{"title":"\([a-z]*\)".*"seq":\([0-9]*\)/\2 \1/' | sort -n | cut -d' ' -f2 | tr '\n' ' '; }
+o0=$(sq)
+desk-ctl do pointer $(mid_at $(echo $o0 | cut -d' ' -f1)) >/dev/null; settle 1
+desk-ctl do layoutmsg swapnext >/dev/null; settle 2
+o1=$(sq)
+[ "$(echo $o1 | cut -d' ' -f1)" = "$(echo $o0 | cut -d' ' -f2)" ] && [ "$(echo $o1 | cut -d' ' -f2)" = "$(echo $o0 | cut -d' ' -f1)" ] \
+	&& [ "$(echo $o1 | cut -d' ' -f3-)" = "$(echo $o0 | cut -d' ' -f3-)" ] \
+	&& pass "layoutmsg swapnext: [$o0] -> [$o1]" || fail "swapnext: [$o0] -> [$o1]"
 
 # rules: maximize, fullscreen
 "$tc" dcmax ssd >/dev/null 2>&1 & dcpids="$dcpids $!"; upto dcmax; settle 3

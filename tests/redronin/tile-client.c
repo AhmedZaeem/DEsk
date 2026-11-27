@@ -10,7 +10,8 @@
  * some clients do on minimise. SIGTERM ends it. Nothing else: no input, no
  * decorations asked for -- unless a second word, "ssd", asks the desk for its
  * own frame (xdg-decoration, server side), as foot does: the sheet's heading
- * is then the desk's, to be double clicked. */
+ * is then the desk's, to be double clicked; and a third, "dark", fills it as
+ * a dark terminal is, to see what is drawn over one. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -29,6 +30,7 @@
 
 static struct zxdg_decoration_manager_v1 *deco_mgr;
 static bool want_ssd;
+static bool dark;   /* "dark" after "ssd": filled as a dark terminal is, not paper */
 
 struct win {
 	struct wl_surface *surface;
@@ -91,7 +93,7 @@ static void draw(struct win *v)
 		if (v->buf) {
 			wl_buffer_destroy(v->buf);
 		}
-		v->buf = paper(w, h, 0xffeee6d3u);
+		v->buf = paper(w, h, dark ? 0xff16161cu : 0xffeee6d3u);
 		v->w = w;
 		v->h = h;
 	}
@@ -209,6 +211,7 @@ int main(int argc, char **argv)
 {
 	const char *title = argc > 1 ? argv[1] : "tileclient";
 	want_ssd = argc > 2 && !strcmp(argv[2], "ssd");
+	dark = argc > 3 && !strcmp(argv[3], "dark");
 	struct wl_display *d = wl_display_connect(NULL);
 	if (!d) {
 		fprintf(stderr, "rr-tile-client: no Wayland display\n");

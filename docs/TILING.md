@@ -75,7 +75,10 @@ double click; so are two taps of a finger on a heading on a touchscreen,
 which may land a little further apart. The second click counts within
 `double_click_ms` of the first (unset, GTK's `gtk-double-click-time` from
 `gtk-3.0/settings.ini`, else 400 ms) and within `double_click_distance`
-pixels of it (6; 24 points for a finger). It must be the left button on the
+pixels of it (6; 24 points for a finger). Asked again while it is still
+opening out or folding back (four quick clicks), it goes the other way once
+it is there; asked while it glides somewhere (a tile, a half), it is turned
+there on its way, as every glide is. It must be the left button on the
 heading itself: not the corner, an edge, or with Super held (Super and the
 mouse move and size the sheet), and a program that draws its own heading
 does its own double click.
@@ -90,10 +93,11 @@ With `bind_defaults = redronin`, or a `bindm` line:
 | Super + right button | sizes it. A loose sheet from the corner nearest the hand; a tiled one by its split, which follows the hand (in `centered`, the split on the hand's side). |
 
 While a tiled sheet is carried over another, the one it would change
-places with sinks a hair into the felt (a shade inside its top and left
-edges) and is ringed by a faint line of sumi, four brush strokes, each
-pressed down where it starts and dry where it ends. It is there or not:
-nothing glows, pulses or fades.
+places with sinks a hair into the felt (its heading shaded, its top edge
+darker) and is ringed along its margin by a line of sumi, four brush
+strokes, each pressed down where it starts and dry where it ends, laid on a
+pale halo of paper -- so it reads over a dark terminal as over a page. It is
+there or not: nothing glows, pulses or fades.
 
 `bindm = SUPER, mouse:272, movewindow` and `bindm = SUPER, mouse:273,
 resizewindow` (Hyprland's form; `SUPER+left move` works too) choose the
@@ -105,8 +109,9 @@ line is given, the Red Ronin set leaves the mouse to it.
 `float_snap = corners` (the Red Ronin preset): a loose sheet carried to the
 left or right edge of a screen is laid on that half when let go, near a
 corner on that quarter, and at the top edge it is opened out; while the hand
-is there the place is drawn under the sheet, a thin wash of sumi ringed by
-the same brush line. `halves` is the desk as made (the two halves, nothing
+is there the place is drawn under the sheet, over the others: a veil of
+washi (lighter over a dark program) ringed by the same brush line on its
+pale halo. `halves` is the desk as made (the two halves, nothing
 drawn); `none` lays it nowhere. Picking it up again puts it back at the size
 it was.
 
@@ -167,6 +172,8 @@ Each stack keeps these of its own, as it keeps its layout:
   already).
 - `rotate next|prev` (Super+comma, Super+Shift+comma; `layoutmsg rollnext`,
   `rollprev`): every tiled sheet one place on, the next one the master.
+- `layoutmsg swapnext` / `swapprev`: the sheet in front and the next (or
+  the one before) in the order change places, the rest staying.
 - `layoutmsg swapwithmaster` (Super+Ctrl+Return): the sheet in front and
   the master change places (`promote`).
 
@@ -177,7 +184,7 @@ opens it out instead (as Hyprland's `fullscreen 1`): the work area, the
 clock and any bar still seen. `fakefullscreen` (Super+Ctrl+F) tells the
 program it has the whole screen (a browser hides its tabs, a player its
 controls) while the sheet keeps its tile; what the program then asks for is
-only what it is told.
+only what it is told (Wayland and X11 programs alike).
 
 `focuscurrentorlast` (Super+backslash) gives the keys back to the sheet that
 had them before, going to its stack; again, and they come back.
@@ -189,7 +196,10 @@ front over the others. `cycleprev` is `cycle prev`.
 `minimize` (Super+Z) puts the sheet in front by in the scratchpad, out of
 sight (the scratchpad, if it is let down, drawn up with it), remembering its
 stack; `restorelast` (Super+Shift+Z) brings the last one put by back there,
-where it was, with the keys. (`fold` is the desk's own
+with the keys, as it was: opened out (gliding down to the work area), on the
+whole screen, pinned, tiled, or loose where it lay. A sheet taken out of the
+scratchpad another way (`movetoworkspace`) is no longer put by. (`fold` is
+the desk's own
 way to put a sheet aside, as a packet.)
 
 ## The scratchpad
@@ -210,7 +220,8 @@ group's sheet has the keys, a window that comes up joins the group and is
 the one seen: the group's sheets share one tile, one on top of the other.
 Under the one seen the rest show as a pile, a little down and to the right,
 and a small washi index tab for each peeks out over its top edge, the one
-seen dyed vermilion and standing a little taller. `changegroupactive f|b`
+seen dyed vermilion and standing a little taller, each with the first
+letter of its sheet's title written on it. `changegroupactive f|b`
 (Super+] and Super+[) puts the next or the one before on top, in the same
 place, with the keys. `togglegroup` again undoes the group. A sheet of a
 group that is floated, opened out, folded or sent to another stack leaves
@@ -302,7 +313,8 @@ and Super+Ctrl+H and L still go between stacks.
 `togglespecial`, `togglegroup`, `changegroupactive f|b`,
 `layout centered`, `button [super+]left|right|middle [down|up|click|click N]`
 (a mouse button, pressed as if those keys were held: for scripts and tests;
-`click 2` is a double click, its clicks 90 ms apart by the events' times),
+`click 2` is a double click, `click 3` and `click 4` more, each 90 ms after
+the one before by the events' times),
 `moveintogroup DIR`, `moveoutofgroup [DIR]`, `lockgroups|lockactivegroup
 lock|unlock|toggle`, `snap DIR`, `addmaster`, `removemaster`,
 `orientation left|top|right|bottom|center|next|prev`, `ratio cycle`,
@@ -316,7 +328,8 @@ Hyprland's names are accepted where they mean the same thing:
 `togglespecialworkspace`, `pseudotile`, `alterzorder top`, `unminimize`,
 and others. `layoutmsg` takes `mfact N`, `mfact exact N`, `mfact cycle`,
 `swapwithmaster`, `togglesplit`, `cyclenext`, `cycleprev`, `addmaster`,
-`removemaster`, `rollnext`, `rollprev`, `orientationleft|top|right|bottom|center`,
+`removemaster`, `rollnext`, `rollprev`, `swapnext`, `swapprev`,
+`orientationleft|top|right|bottom|center`,
 `orientationnext|prev`, or a layout. (`minimize` was an old name for `fold`;
 it is the scratchpad's now.)
 

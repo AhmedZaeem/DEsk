@@ -174,6 +174,8 @@ enum tile_act {
 	TILE_ACT_ROTATE,         /* arg +1 / -1: every tiled sheet one place on (rollnext, rollprev) */
 	TILE_ACT_MINIMIZE,       /* the sheet in front put by in the scratchpad, out of sight */
 	TILE_ACT_RESTORE_LAST,   /* and the last put by back where it came from */
+	TILE_ACT_SWAP_NEXT,      /* arg +1 / -1: the sheet in front and the next (or the one
+	                          * before) in the order change places (layoutmsg swapnext) */
 	TILE_ACT_COUNT,
 };
 

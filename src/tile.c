@@ -441,6 +441,7 @@ static const char *const ACT_NAMES[TILE_ACT_COUNT] = {
 	[TILE_ACT_ROTATE] = "rotate",
 	[TILE_ACT_MINIMIZE] = "minimize",
 	[TILE_ACT_RESTORE_LAST] = "restorelast",
+	[TILE_ACT_SWAP_NEXT] = "swapnext",
 };
 
 /* rr/tiling: the master's side by name (orientation, layoutmsg orientationX) */
@@ -614,7 +615,7 @@ static bool layoutmsg(const char *arg, struct tile_action *out)
 		{ "addmaster", TILE_ACT_MASTERS, 1 }, { "removemaster", TILE_ACT_MASTERS, -1 },
 		{ "rollnext", TILE_ACT_ROTATE, 1 }, { "rollprev", TILE_ACT_ROTATE, -1 },
 		{ "rotate", TILE_ACT_ROTATE, 1 }, { "balance", TILE_ACT_BALANCE, 0 },
-		{ "swapnext", TILE_ACT_ROTATE, 1 }, { "swapprev", TILE_ACT_ROTATE, -1 },
+		{ "swapnext", TILE_ACT_SWAP_NEXT, 1 }, { "swapprev", TILE_ACT_SWAP_NEXT, -1 },
 	};
 	for (size_t i = 0; i < sizeof MSG / sizeof MSG[0]; i++) {
 		if (!strcasecmp(word, MSG[i].msg) && !*rest) {
@@ -674,7 +675,7 @@ static bool button_arg(const char *s, struct tile_action *out)
 	if (!strncasecmp(state, "click", 5) && isspace((unsigned char)state[5])) {
 		char *end;
 		long k = strtol(state + 6, &end, 10);
-		if (*end || k < 1 || k > 3) {
+		if (*end || k < 1 || k > 4) {
 			return false;
 		}
 		out->count = (int)k;
@@ -776,7 +777,7 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 			{ "unminimize", TILE_ACT_RESTORE_LAST, 0 }, { "restore", TILE_ACT_RESTORE_LAST, 0 },
 			{ "fakefullscreen", TILE_ACT_FAKEFULL, 0 }, { "equalize", TILE_ACT_BALANCE, 0 },
 			{ "swapwithmaster", TILE_ACT_PROMOTE, 0 }, { "totop", TILE_ACT_TO_TOP, 0 },
-			{ "raise", TILE_ACT_TO_TOP, 0 },
+			{ "raise", TILE_ACT_TO_TOP, 0 }, { "swapprev", TILE_ACT_SWAP_NEXT, -1 },
 		};
 		for (size_t i = 0; i < sizeof ALIAS_ARG / sizeof ALIAS_ARG[0]; i++) {
 			if (!strcasecmp(verb, ALIAS_ARG[i].name)) {
@@ -857,6 +858,7 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 			return false;
 		}
 		return true;
+	case TILE_ACT_SWAP_NEXT:
 	case TILE_ACT_ROTATE:
 		out->arg = 1;
 		if (!arg[0] || !strcasecmp(arg, "next") || !strcmp(arg, "+1")) {
@@ -866,7 +868,7 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 			out->arg = -1;
 			return true;
 		}
-		say(err, errn, "rotate is next or prev, not \"%s\"", arg);
+		say(err, errn, "%s is next or prev, not \"%s\"", ACT_NAMES[act], arg);
 		return false;
 	case TILE_ACT_FOCUS_LAST:
 		if (arg[0]) {
@@ -1532,6 +1534,9 @@ void tile_bind_format(const struct tile_bind *b, char *out, size_t n)
 		break;
 	case TILE_ACT_ROTATE:
 		snprintf(act, sizeof act, "rotate %s", a->arg < 0 ? "prev" : "next");
+		break;
+	case TILE_ACT_SWAP_NEXT:
+		snprintf(act, sizeof act, "%s", a->arg < 0 ? "swapprev" : "swapnext");
 		break;
 	/* ---- end rr/tiling ---- */
 	case TILE_ACT_LAYOUT:

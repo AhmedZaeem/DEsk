@@ -174,7 +174,7 @@ for th in dojo-morning sakura yuki sumi desk-classic ronin-night; do
 	fi
 	settle 1
 done
-grep -q '^DESK_THEME=ronin-night$' "$th_dir/theme.env" && grep -q '^background=' "$th_dir/fuzzel.ini" \
+grep -q "^DESK_THEME='ronin-night'$" "$th_dir/theme.env" && grep -q '^background=' "$th_dir/fuzzel.ini" \
 	&& pass "theme files for fuzzel and the session written" || fail "theme files: $(ls "$th_dir" 2>&1)"
 desk-ctl do theme "Dojo Morning" >/dev/null 2>&1 && q | grep -q '"theme":"dojo-morning"' \
 	&& pass "theme by its name (Dojo Morning)" || fail "theme by name: $(q | grep -o '"theme":"[^"]*"')"

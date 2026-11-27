@@ -57,17 +57,22 @@ bool desk_theme_id_of(const char *name, char *id, size_t n)
 	}
 	size_t k = 0;
 	for (const char *p = name; *p && k + 1 < n; p++) {
+		/* (a folder's name, and a word a shell can be given as it is:
+		 * theme.env is sourced, so letters, digits and '-' only) */
 		unsigned char c = (unsigned char)*p;
-		if (c == '/' || c == '\\' || c < 0x20) {
+		if (c == ' ' || c == '_' || c == '-') {
+			id[k++] = '-';
+		} else if (isalnum(c) && c < 0x80) {
+			id[k++] = (char)tolower(c);
+		} else {
 			return false;
 		}
-		id[k++] = c == ' ' || c == '_' ? '-' : (char)tolower(c);
 	}
 	while (k > 0 && id[k - 1] == '-') {
 		k--;
 	}
 	id[k] = '\0';
-	return k > 0 && id[0] != '.';
+	return k > 0 && id[0] != '-';
 }
 
 /* ---- where they are ---- */
@@ -233,7 +238,7 @@ static bool colour_of(const char *v, struct desk_rgb *c)
 		char *end = NULL;
 		errno = 0;
 		a[i] = strtod(p, &end);
-		if (end == p || errno || a[i] < 0.0 || a[i] > 1.0) {
+		if (end == p || errno || !(a[i] >= 0.0 && a[i] <= 1.0)) {   /* (and not NaN) */
 			return false;
 		}
 		p = end;
@@ -253,7 +258,7 @@ static bool number_of(const char *v, double lo, double hi, double *out)
 	char *end = NULL;
 	errno = 0;
 	double x = strtod(v, &end);
-	if (end == v || *end || errno || x < lo || x > hi) {
+	if (end == v || *end || errno || !(x >= lo && x <= hi)) {   /* (and not NaN) */
 		return false;
 	}
 	*out = x;
@@ -664,7 +669,7 @@ void desk_theme_set_explicit(bool on)
 
 static int to8(double v)
 {
-	v = v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v;
+	v = !(v >= 0.0) ? 0.0 : v > 1.0 ? 1.0 : v;   /* (NaN: 0) */
 	return (int)(v * 255.0 + 0.5);
 }
 
@@ -713,6 +718,36 @@ bool desk_theme_dir(char *out, size_t n)
 		return false;
 	}
 	return (size_t)snprintf(out, n, "%s", dir) < n;
+}
+
+void desk_theme_chosen(char *id, size_t n)
+{
+	char dir[512], path[600];
+	id[0] = '\0';
+	if (!desk_theme_dir(dir, sizeof dir)) {
+		return;
+	}
+	snprintf(path, sizeof path, "%s/chosen", dir);
+	FILE *f = fopen(path, "re");
+	if (!f) {
+		return;
+	}
+	char line[128];
+	if (fgets(line, sizeof line, f) && !desk_theme_id_of(trim(line), id, n)) {
+		id[0] = '\0';
+	}
+	fclose(f);
+}
+
+bool desk_theme_choose(const char *id)
+{
+	char dir[512], path[600], text[DESK_THEME_ID + 2];
+	if (!desk_theme_dir(dir, sizeof dir)) {
+		return false;
+	}
+	snprintf(path, sizeof path, "%s/chosen", dir);
+	snprintf(text, sizeof text, "%s\n", id);
+	return write_atomic(path, text);
 }
 
 bool desk_theme_write_files(const struct desk_theme *t, const char *base_fuzzel)
@@ -770,7 +805,7 @@ bool desk_theme_write_files(const struct desk_theme *t, const char *base_fuzzel)
 	desk_theme_hex(t->brass, 1.0, br);
 	n = snprintf(text, sizeof text,
 		"# Written by DEsk: the theme the desk is in. Written again when it changes.\n"
-		"DESK_THEME=%s\nDESK_THEME_GTK=%s\nDESK_THEME_DARK=%d\nDESK_THEME_NIGHT=%d\n"
+		"DESK_THEME='%s'\nDESK_THEME_GTK='%s'\nDESK_THEME_DARK=%d\nDESK_THEME_NIGHT=%d\n"
 		"DESK_THEME_PAPER='#%.6s'\nDESK_THEME_INK='#%.6s'\nDESK_THEME_ACCENT='#%.6s'\n"
 		"DESK_THEME_LACQUER='#%.6s'\nDESK_THEME_BRASS='#%.6s'\n",
 		t->id, t->gtk, !strcmp(t->gtk, "ink"), t->night ? 1 : 0, pa, ik, ac, la, br);

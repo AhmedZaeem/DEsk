@@ -257,8 +257,9 @@ static void themes_listed(void)
 
 /* what the desk is made of (shell.conf desk_wood, desk_stain) */
 static const char *const WOOD_WORDS[] = { "Walnut", "Oak", "Cherry", "Maple", "Ebony", "Negoro",
-	NULL };
-static const char *const WOOD_VALS[] = { "walnut", "oak", "cherry", "maple", "ebony", "negoro" };
+	"Hinoki", NULL };
+static const char *const WOOD_VALS[] = { "walnut", "oak", "cherry", "maple", "ebony", "negoro",
+	"hinoki" };
 static const char *const STAIN_WORDS[] = { "Natural", "Honey", "Brown", "Dark brown", "Grey", NULL };
 static const char *const STAIN_VALS[] = { "natural", "honey", "brown", "dark", "grey" };
 /* the mat on the desk (shell.conf desk_mat, desk_mat_size) */
@@ -456,8 +457,8 @@ static const struct setting SETTINGS[] = {
 		"the light through the shoji, the wood, the mat and the door at the lock. It comes in "
 		"as the light changes; a wood not made here before takes a minute the first time.",
 		NULL, NULL, 0, NULL },
-	{ S_CHOICE, "theme", "Theme", "A theme brings its own wood and mat; MATERIAL and MAT below "
-		"are for the desk with none.", THEME_WORDS, THEME_VALS, 0, NULL },
+	{ S_CHOICE, "theme", "Theme", "Choosing one sets MATERIAL and MAT below to its own wood "
+		"and mat; change them after as you like.", THEME_WORDS, THEME_VALS, 0, NULL },
 	{ S_SECTION, NULL, "MATERIAL", "What the desk is made of, ordered as from a joiner: a wood "
 		"and a colour ticked from the samples, and the order signed.", NULL, NULL, 0, NULL },
 	{ S_CHOICE, "desk_wood", "What the desk is made of", "Its top, sides and drawer.",

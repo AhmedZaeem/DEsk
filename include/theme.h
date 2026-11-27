@@ -22,6 +22,9 @@
 
 #define DESK_THEME_ID 48
 #define DESK_THEME_DEFAULT "ronin-night"
+/* how long one theme takes to become another: the light (storm.h
+ * DESK_STORM_LIGHT_S is the same), and a new wood coming in under the old */
+#define DESK_THEME_CHANGE_S 1.2
 
 struct desk_rgb {
 	double r, g, b;
@@ -122,5 +125,10 @@ void desk_theme_hex(struct desk_rgb c, double a, char out[10]);
 bool desk_theme_write_files(const struct desk_theme *t, const char *base_fuzzel);
 /* That folder, made if it is not there; false with no home to put it in. */
 bool desk_theme_dir(char *out, size_t n);
+/* The theme last chosen (theme/chosen there): a theme's wood, mat and
+ * style are written into shell.conf when it is chosen, and are shell.conf's
+ * own after that, to change as you like. "" when none has been. */
+void desk_theme_chosen(char *id, size_t n);
+bool desk_theme_choose(const char *id);
 
 #endif

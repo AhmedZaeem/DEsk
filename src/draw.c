@@ -3241,6 +3241,16 @@ bool desk_wood_parse(const char *s, int *wood)
 	return false;
 }
 
+const char *desk_wood_name(int wood)
+{
+	return wood >= 0 && wood < DESK_WOOD_COUNT ? WOOD_NAMES[wood] : NULL;
+}
+
+const char *desk_stain_name(int stain)
+{
+	return stain >= 0 && stain < DESK_STAIN_COUNT ? STAIN_NAMES[stain] : NULL;
+}
+
 bool desk_stain_parse(const char *s, int *stain)
 {
 	for (int i = 0; s && i < DESK_STAIN_COUNT; i++) {

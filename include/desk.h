@@ -1519,6 +1519,9 @@ enum desk_stain {
 /* As shell.conf writes them: false for anything else. */
 bool desk_wood_parse(const char *s, int *wood);
 bool desk_stain_parse(const char *s, int *stain);
+/* and back: the word shell.conf has for it (NULL out of range) */
+const char *desk_wood_name(int wood);
+const char *desk_stain_name(int stain);
 /* Is the stain made for the wood? Ebony is not stained brown or dark
  * brown: on black they are one colour, and nearly its own. A stain not made
  * for a wood is taken as natural on it (desk_set_wood, desk_wood_sample). */

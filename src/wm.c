@@ -37,9 +37,9 @@
 #include "desk.h"
 #include "apps.h"
 #include "panel.h"
+#include "theme.h"
 #ifdef DESK_HAVE_GPU
 #include "storm.h"
-#include "theme.h"
 #include "wstrans.h"
 #endif
 #include "power.h"
@@ -13062,47 +13062,68 @@ static int gfx_wanted(const struct desk_server *server)
 /* ---- the theme (theme.h, docs/THEMES.md) ------------------------------
  *
  * shell.conf's `theme = <id>` says which. It is read from its file each
- * time shell.conf is, and laid over what shell.conf says the desk is made
- * of: a theme names its wood, its mat and its style, and those lines of
- * shell.conf are for the desk without one. A name no folder has is Ronin
- * Night, and the log says so. desk-ctl do theme <id> and Shell Settings
- * write that line, so a theme is chosen one way however it is chosen. */
+ * time shell.conf is. A theme names its wood, its mat and its style too:
+ * those are written into shell.conf's own lines at the moment the theme is
+ * chosen (theme/chosen remembers which was), and are shell.conf's after
+ * that -- Shell Settings' MATERIAL and MAT rows go on working under a
+ * theme, and a theme chosen again sets them again. A name no folder has is
+ * Ronin Night's colours, and the log says so. desk-ctl do theme <id> and
+ * Shell Settings write that line, so a theme is chosen one way however it
+ * is chosen, by hand in the file too. */
 static void view_repaint_chrome(struct desk_toplevel *view);
 static void overlay_update(struct desk_server *server, bool force);
 
-/* The theme c names, read, and what it is made of laid over c. True when
- * it is another theme than the one the desk is in. */
-static bool theme_conf_over(struct shell_conf *c)
+/* A theme just chosen: its desk, into c and into shell.conf. */
+static bool theme_desk_put(struct shell_conf *c, const struct desk_theme *t)
+{
+	bool wrote = false;
+	if (t->wood >= 0 && desk_wood_name(t->wood)) {
+		c->desk_wood = t->wood;
+		wrote |= shell_conf_put("desk_wood", desk_wood_name(t->wood));
+	}
+	if (t->stain >= 0 || t->wood >= 0) {
+		int stain = t->stain >= 0 ? t->stain : c->desk_stain;
+		c->desk_stain = desk_stain_offered(c->desk_wood, stain) ? stain : DESK_STAIN_NATURAL;
+		wrote |= shell_conf_put("desk_stain", desk_stain_name(c->desk_stain));
+	}
+	if (t->mat[0]) {
+		snprintf(c->desk_mat, sizeof c->desk_mat, "%s", t->mat);
+		wrote |= shell_conf_put("desk_mat", t->mat);
+	}
+	if (t->style >= 0) {
+		c->tile.style_redronin = t->style == 1;
+		wrote |= shell_conf_put("ui_style", t->style == 1 ? "redronin" : "desk");
+	}
+	return wrote;
+}
+
+/* The theme c names, read, and -- when it has just been chosen -- its desk
+ * written into c and shell.conf (*wrote). True when it is another theme
+ * than the one the desk is in. */
+static bool theme_conf_over(struct shell_conf *c, bool *wrote)
 {
 	struct desk_theme t;
-	char why[256] = "";
-	bool named = c->theme[0] != '\0';
+	char why[256] = "", was[DESK_THEME_ID];
+	bool named = c->theme[0] != '\0', found = true;
+	*wrote = false;
 	if (!named) {
 		desk_theme_defaults(&t);
 	} else if (!desk_theme_load(c->theme, &t, why, sizeof why)) {
 		wlr_log(WLR_ERROR, "theme \"%s\": %s; the desk is in Ronin Night", c->theme, why);
+		found = false;
 		if (!desk_theme_load(DESK_THEME_DEFAULT, &t, NULL, 0)) {
 			desk_theme_defaults(&t);
 		}
 	} else if (why[0]) {
 		wlr_log(WLR_ERROR, "theme %s: %s (the rest of it is as it says)", t.id, why);
 	}
-	if (named) {
-		if (t.wood >= 0) {
-			c->desk_wood = t.wood;
-		}
-		if (t.stain >= 0) {
-			c->desk_stain = t.stain;
-		}
-		if (!desk_stain_offered(c->desk_wood, c->desk_stain)) {
-			c->desk_stain = DESK_STAIN_NATURAL;
-		}
-		if (t.mat[0]) {
-			snprintf(c->desk_mat, sizeof c->desk_mat, "%s", t.mat);
-		}
-		if (t.style >= 0) {
-			c->tile.style_redronin = t.style == 1;
-		}
+	desk_theme_chosen(was, sizeof was);
+	if (!named && was[0]) {
+		desk_theme_choose("");   /* (so that choosing it again sets its desk again) */
+	} else if (named && found && strcmp(was, t.id) != 0) {
+		wlr_log(WLR_INFO, "theme %s chosen: its desk written into shell.conf", t.id);
+		*wrote = theme_desk_put(c, &t);
+		desk_theme_choose(t.id);
 	}
 	bool changed = named != desk_theme_explicit()
 		|| memcmp(&t, desk_theme_now(), sizeof t) != 0;
@@ -13181,7 +13202,14 @@ static void shell_conf_poll(struct desk_server *server)
 	double night_was = c->night;
 	bool rotate_was = c->auto_rotate;
 	shell_conf_load(c);
-	bool theme_changed = theme_conf_over(c);   /* (before anything reads the wood or the style) */
+	bool theme_wrote = false;
+	bool theme_changed = theme_conf_over(c, &theme_wrote);   /* (before anything reads the wood) */
+	if (theme_wrote && stat(path, &st) == 0) {
+		/* (shell.conf as the theme wrote it is what was read) */
+		c->mtime = st.st_mtim.tv_sec;
+		c->mtime_ns = st.st_mtim.tv_nsec;
+		c->size = st.st_size;
+	}
 	if (!first && c->auto_rotate != rotate_was) {
 		orient_switched(server);
 	}
@@ -20862,7 +20890,7 @@ static void theme_tick(struct desk_server *server)
 		first_letter_tick(server, 1.0);
 	}
 	if (server->theme_veil) {
-		double t = (now - server->theme_veil_t0) / DESK_STORM_LIGHT_S;
+		double t = (now - server->theme_veil_t0) / DESK_THEME_CHANGE_S;
 		if (t >= 1.0) {
 			wlr_scene_node_destroy(&server->theme_veil->node);
 			server->theme_veil = NULL;
@@ -23930,6 +23958,7 @@ static void storm_drop(struct desk_server *server)
 #endif
 }
 
+#ifdef DESK_HAVE_GPU
 /* The theme's light over the desk (theme.h [Light], storm.h): what the
  * storm's shader is given, and whether there is any to give without a
  * night or a storm (a morning's sun, petals, snow). */
@@ -23954,6 +23983,7 @@ static bool theme_storm_wanted(void)
 	const struct desk_theme *t = desk_theme_now();
 	return (t->day && t->window_k > 0.0) || t->snow || t->petals;
 }
+#endif
 
 static void storm_tick(struct desk_server *server)
 {

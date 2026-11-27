@@ -139,6 +139,11 @@ int main(void)
 		CHECK(!desk_theme_id_of("../etc", id, sizeof id), "a path taken for a name");
 		CHECK(!desk_theme_id_of(".hidden", id, sizeof id), "a dot file taken for a name");
 		CHECK(!desk_theme_id_of("", id, sizeof id), "nothing taken for a name");
+		/* (theme.env is sourced by a shell: nothing a shell would act on) */
+		CHECK(!desk_theme_id_of("a$(touch x)", id, sizeof id), "a shell's word taken for a name");
+		CHECK(!desk_theme_id_of("a'b", id, sizeof id) && !desk_theme_id_of("a;b", id, sizeof id)
+			&& !desk_theme_id_of("a`b`", id, sizeof id), "a quote or ; taken for a name");
+		CHECK(!desk_theme_id_of("-x", id, sizeof id), "a name that reads as an option");
 	}
 
 	/* a name nobody has: Ronin Night, and why */
@@ -160,7 +165,8 @@ int main(void)
 		FILE *f = fopen(path, "w");
 		fprintf(f, "paper = #ffffff\n[Theme\nName=Broken\n[Palette]\npaper = #12345\n"
 			"ink = 2 2 2\naccent = #102030\nwhat\n[Nowhere]\nx=y\n[Light]\ndarkness = -4\n"
-			"window_strength = lots\n[Lock]\nsun = midnight\n[Fuzzel]\ntext = zz\n");
+			"window_strength = lots\nshade = nan nan nan\nlamp = inf 0 0\n[Lock]\nsun = midnight\n"
+			"saturation = nan\n[Fuzzel]\ntext = zz\n");
 		char lng[3000];
 		memset(lng, 'a', sizeof lng - 1);
 		lng[sizeof lng - 1] = '\0';
@@ -180,6 +186,8 @@ int main(void)
 		CHECK(fabs(t.glow.g - 0xaa / 255.0) < 1e-9, "the line after a too-long one was lost");
 		CHECK(t.darkness == 1.0 && t.window_k == 1.0 && t.lock_sun == DESK_THEME_REAL,
 			"a broken number was taken");
+		CHECK(same(t.shade, d.shade) && same(t.lamp, d.lamp) && t.lock_saturation == d.lock_saturation,
+			"NaN or infinity taken for a colour or a number");
 		/* an empty file, and a folder where the file should be */
 		snprintf(path, sizeof path, "%s/empty", tmp);
 		mkdir(path, 0755);
@@ -230,7 +238,7 @@ int main(void)
 		if (f) {
 			fclose(f);
 		}
-		CHECK(strstr(buf, "DESK_THEME=sakura\n") && strstr(buf, "DESK_THEME_GTK=paper\n"),
+		CHECK(strstr(buf, "DESK_THEME='sakura'\n") && strstr(buf, "DESK_THEME_GTK='paper'\n"),
 			"theme.env: %s", buf);
 	}
 

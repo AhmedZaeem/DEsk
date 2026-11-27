@@ -176,7 +176,7 @@ rm -rf "$XDG_STATE_HOME"; mkdir -p "$XDG_STATE_HOME/desk"
 : > "$XDG_STATE_HOME/desk/session.log"; : > "$XDG_STATE_HOME/desk/install.log"
 echo yes > "$XDG_STATE_HOME/desk/look-given"
 lessons_up() {
-	desk --headless --size 1600x1000 >> /out/desk-lessons.log 2>&1 &
+	desk --headless --size 1600x1000 >> "${LESSONS_LOG:-/out/desk-lessons.log}" 2>&1 &
 	desk_pid=$!
 	i=0
 	while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 600 ]; do
@@ -191,6 +191,32 @@ ls_wait() {   # ls_wait PATTERN [tries of 0.5 s]
 	while ! ls_st | grep -q "$1" && [ $i -lt "${2:-240}" ]; do sleep 0.5; i=$((i + 1)); done
 	ls_st | grep -q "$1"
 }
+# A first login cut short before the scroll comes (the room still being made):
+# that it is a first login is kept at once, so what the desk writes in its state
+# directory meanwhile (the CPU's letter at the lamp, a memo, the calculator) does
+# not make the next login look like a desk already in use.
+export LESSONS_LOG=/out/desk-lessons-cut.log; rm -f "$LESSONS_LOG"
+lessons_up
+i=0
+while ! grep -q '^state = open' "$XDG_STATE_HOME/desk/lessons" 2>/dev/null && [ $i -lt 120 ]; do
+	sleep 0.25; i=$((i + 1))
+done
+kept=$(cat "$XDG_STATE_HOME/desk/lessons" 2>/dev/null)
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+cut_early=yes; grep -q 'the scroll unrolls' "$LESSONS_LOG" && cut_early=no
+printf 'CPU\n' > "$XDG_STATE_HOME/desk/cpu-letter"   # (as the desk's cpu_letter leaves it)
+lessons_up
+if ls_wait '"lessons":"open".*"moving":false' && [ "$cut_early" = yes ] \
+	&& echo "$kept" | grep -q '^state = open' && ! grep -q 'a desk already in use' "$LESSONS_LOG"; then
+	pass "lessons: a first login quit before the scroll came still shows them at the next (cpu-letter written meanwhile)"
+else
+	fail "lessons: a first login cut short lost them (early=$cut_early kept=[$kept]): $(ls_st)"
+fi
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+unset LESSONS_LOG
+rm -rf "$XDG_STATE_HOME"; mkdir -p "$XDG_STATE_HOME/desk"
+: > "$XDG_STATE_HOME/desk/session.log"; : > "$XDG_STATE_HOME/desk/install.log"
+echo yes > "$XDG_STATE_HOME/desk/look-given"
 lessons_up
 ls_wait '"lessons":"open".*"moving":false' && pass "lessons: a first login (session.log already there) unrolls the scroll at lesson 1" \
 	|| fail "lessons: not shown on a first login: $(ls_st)"

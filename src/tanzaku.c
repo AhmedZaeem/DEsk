@@ -193,6 +193,40 @@ int tz_insert(char *text, size_t cap, int caret, const char *s)
 	return caret + (int)add;
 }
 
+size_t tz_fit_prefix(const struct tz_strip *base, int caret, const char *s,
+	bool (*fit)(const struct tz_strip *s, void *data), void *data)
+{
+	/* where each character of it ends */
+	int ends[TZ_TEXT];
+	int n = 0;
+	for (int at = 0; s[at] && n < TZ_TEXT;) {
+		at = tz_utf8_next(s, at);
+		ends[n++] = at;
+	}
+	struct tz_strip tmp, *t = &tmp;
+	char part[TZ_TEXT];
+	int lo = 0, hi = n;   /* lo characters fit; more than hi do not */
+	while (lo < hi) {
+		int mid = (lo + hi + 1) / 2;
+		size_t len = (size_t)ends[mid - 1];
+		if (len >= sizeof part) {
+			hi = mid - 1;
+			continue;
+		}
+		memcpy(part, s, len);
+		part[len] = '\0';
+		*t = *base;
+		size_t before = strlen(t->text);
+		tz_insert(t->text, sizeof t->text, caret, part);
+		if (strlen(t->text) == before + len && fit(t, data)) {
+			lo = mid;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	return lo ? (size_t)ends[lo - 1] : 0;
+}
+
 int tz_cut(char *text, int a, int b)
 {
 	int len = (int)strlen(text);
@@ -433,10 +467,11 @@ int tz_load(struct tz_strip *out, int max)
 static pthread_mutex_t g_writing = PTHREAD_MUTEX_INITIALIZER;
 static unsigned long g_asked, g_written;
 
-static bool write_out(const char *text, unsigned long gen)
+/* (path is worked out by the caller, on the desk's own thread: the environment it is read from is
+ * not to be read here, on a thread of its own, while the desk may be setting DISPLAY for X) */
+static bool write_out(const char *path, const char *text, unsigned long gen)
 {
-	char path[512], tmp[540];
-	tz_file_path(path, sizeof path);
+	char tmp[540];
 	if (!path[0]) {
 		return false;
 	}
@@ -487,16 +522,19 @@ static bool write_out(const char *text, unsigned long gen)
 
 bool tz_save(const struct tz_strip *s, int n)
 {
+	char path[512];
+	tz_file_path(path, sizeof path);
 	char *text = tz_format(s, n);
 	if (!text) {
 		return false;
 	}
-	bool ok = write_out(text, ++g_asked);
+	bool ok = write_out(path, text, ++g_asked);
 	free(text);
 	return ok;
 }
 
 struct later {
+	char path[512];
 	char *text;
 	unsigned long gen;
 };
@@ -504,7 +542,7 @@ struct later {
 static void *write_later(void *data)
 {
 	struct later *j = data;
-	write_out(j->text, j->gen);
+	write_out(j->path, j->text, j->gen);
 	free(j->text);
 	free(j);
 	return NULL;
@@ -516,6 +554,7 @@ bool tz_save_later(const struct tz_strip *s, int n)
 	if (!j) {
 		return tz_save(s, n);
 	}
+	tz_file_path(j->path, sizeof j->path);   /* (here, not on the thread) */
 	j->text = tz_format(s, n);
 	if (!j->text) {
 		free(j);

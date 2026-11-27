@@ -157,7 +157,7 @@ static void drawn(void)
 	cairo_surface_t *vface = tz_face(&v, k, 2.0, &(struct tz_look){ .pinned = true, .caret = -1 });
 	cairo_surface_t *vpic = tz_picture(&v, vface, k, 2.0, &(struct tz_look){ .pinned = true, .caret = -1 },
 		&ox, &oy, &pw, &ph);
-	cairo_surface_t *holder = tz_holder_picture(k, 1.0, &ox, &oy, &pw, &ph);
+	cairo_surface_t *holder = tz_holder_picture(k, 1.0, -1, &ox, &oy, &pw, &ph);
 	CHECK(cairo_surface_status(holder) == CAIRO_STATUS_SUCCESS, "holder");
 	CHECK(tz_holder_hit(k, 60, 17) == TZ_INDIGO && tz_holder_hit(k, 60, 60) == TZ_CREAM
 		&& tz_holder_hit(k, 60, 180) == TZ_COLOURS && tz_holder_hit(k, -3, 5) == -1, "holder hits");
@@ -233,6 +233,66 @@ static void saving(void)
 	CHECK(tz_palette(TZ_ROSE)->paper[0] != 0.123, "and Ronin Night's again");
 }
 
+/* room for so many characters in all (a stand-in for the strip's length) */
+static bool measured(const struct tz_strip *s, void *data)
+{
+	(void)data;
+	return tz_fits(s, 1.0);
+}
+
+static bool at_most(const struct tz_strip *s, void *data)
+{
+	int n = 0;
+	for (int at = 0; s->text[at]; at = tz_utf8_next(s->text, at)) {
+		n++;
+	}
+	return n <= *(int *)data;
+}
+
+/* a paste too long for the strip: as many whole characters of it as there is room for, never
+ * stopping at a character boundary short of one that would fit */
+static void fitting(void)
+{
+	struct tz_strip s = { .colour = TZ_INDIGO };
+	snprintf(s.text, sizeof s.text, "雨の");
+	int room = 3;
+	CHECK(tz_fit_prefix(&s, 6, "夜a", at_most, &room) == 3, "\"夜a\" with room for one: \"夜\" (3 bytes), not %zu",
+		tz_fit_prefix(&s, 6, "夜a", at_most, &room));
+	room = 4;
+	CHECK(tz_fit_prefix(&s, 6, "夜a", at_most, &room) == 4, "and both with room for two");
+	room = 2;
+	CHECK(tz_fit_prefix(&s, 6, "夜a", at_most, &room) == 0, "none with no room");
+	room = 3;
+	CHECK(tz_fit_prefix(&s, 0, "a夜", at_most, &room) == 1, "\"a\" of \"a夜\", at the start");
+	for (int r = 2; r <= 12; r++) {
+		size_t want = 0;
+		const char *mix = "a夜bé筆c😀d";
+		for (int at = 0, k = 2; mix[at] && k < r; k++) {
+			at = tz_utf8_next(mix, at);
+			want = (size_t)at;
+		}
+		CHECK(tz_fit_prefix(&s, 3, mix, at_most, &r) == want, "room %d: %zu bytes, not %zu", r, want,
+			tz_fit_prefix(&s, 3, mix, at_most, &r));
+	}
+	/* and with the strip's own measure: what is kept fits, and one more character would not */
+	struct tz_strip full = { .colour = TZ_CREAM, .writing = TZ_DOWN };
+	char lots[1000] = "";
+	for (int i = 0; i < 300; i++) {
+		strcat(lots, "夜");
+	}
+	size_t got = tz_fit_prefix(&full, 0, lots, measured, NULL);
+	struct tz_strip t = full;
+	memcpy(t.text, lots, got);
+	t.text[got] = '\0';
+	CHECK(got > 0 && got < strlen(lots) && got % 3 == 0 && tz_fits(&t, 1.0), "the strip's own measure: %zu bytes",
+		got);
+	t.text[got] = lots[got];
+	t.text[got + 1] = lots[got + 1];
+	t.text[got + 2] = lots[got + 2];
+	t.text[got + 3] = '\0';
+	CHECK(!tz_fits(&t, 1.0), "and not a character more");
+}
+
 int main(void)
 {
 	file_round_trip();
@@ -241,6 +301,7 @@ int main(void)
 	which_way();
 	drawn();
 	saving();
+	fitting();
 	if (g_failed) {
 		printf("%d failed\n", g_failed);
 		return 1;

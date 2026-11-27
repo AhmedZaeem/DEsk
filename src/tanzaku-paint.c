@@ -856,7 +856,7 @@ int tz_caret_line(const struct tz_strip *s, double k, int caret, int dir)
 
 /* In points, from the box's top left. */
 #define HB_WALL 7.0
-#define HB_STRIP_X 12.0
+#define HB_STRIP_X 8.0       /* (in the middle of the box: 7 of wall, 1 to spare each side) */
 #define HB_FIRST_Y 15.0      /* the bottom strip's end */
 #define HB_STEP 9.0          /* and each above it, this much lower */
 #define HB_LID_Y 112.0       /* the lid, drawn halfway: from here down */
@@ -910,7 +910,7 @@ static void kiri(cairo_t *cr, double x, double y, double w, double h, double k, 
 	cairo_restore(cr);
 }
 
-cairo_surface_t *tz_holder_picture(double k, double scale, int *ox, int *oy, int *pw, int *ph)
+cairo_surface_t *tz_holder_picture(double k, double scale, int lifted, int *ox, int *oy, int *pw, int *ph)
 {
 	double pad = ceil(14.0 * k);
 	double w = TZ_HOLDER_W_PT * k, h = TZ_HOLDER_H_PT * k;
@@ -945,17 +945,30 @@ cairo_surface_t *tz_holder_picture(double k, double scale, int *ox, int *oy, int
 	/* the blank strips, each lying a little lower than the one under it,
 	 * so that every dye shows at the top */
 	double sw = TZ_W_PT * k, sx = HB_STRIP_X * k;
+	/* (inside the walls: none of them is seen past the box's rim) */
+	cairo_save(cr);
+	cairo_rectangle(cr, wl, wl, w - 2 * wl, h - 2 * wl);
+	cairo_clip(cr);
 	for (int c = 0; c < TZ_COLOURS; c++) {
 		const struct tz_dye *d = tz_palette(c);
 		double sy = (HB_FIRST_Y + HB_STEP * c) * k;
 		double sh = h - wl - sy + 2.0 * k;
 		/* not quite square in the box, nor quite on top of each other */
 		double jx = (double)((c * 37) % 5 - 2) * 0.9 * k, rot = (double)((c * 53) % 7 - 3) * 0.0045;
+		/* lifted: its end up off the one under it, nearer the eye, its shadow further and softer */
+		double up = c == lifted ? 4.5 * k : 0.0;
 		cairo_save(cr);
-		cairo_translate(cr, sx + jx + sw * 0.5, sy);
+		cairo_translate(cr, sx + jx + sw * 0.5, sy - up);
 		cairo_rotate(cr, rot);
 		cairo_translate(cr, -sw * 0.5, 0);
 		/* each lies on the last: its own thin shadow along its end */
+		if (up > 0.0) {
+			for (int i = 3; i >= 1; i--) {
+				cairo_rectangle(cr, -0.4 * k * i, -0.6 * k - 1.3 * k * i, sw + 0.8 * k * i, 2.4 * k + 1.3 * k * i);
+				cairo_set_source_rgba(cr, 0.05, 0.03, 0.01, 0.13);
+				cairo_fill(cr);
+			}
+		}
 		cairo_rectangle(cr, 0, -0.6 * k, sw, 2.4 * k);
 		cairo_set_source_rgba(cr, 0.05, 0.03, 0.01, 0.30);
 		cairo_fill(cr);
@@ -970,8 +983,17 @@ cairo_surface_t *tz_holder_picture(double k, double scale, int *ox, int *oy, int
 		cairo_set_source_rgba(cr, d->edge[0], d->edge[1], d->edge[2], 0.9);
 		cairo_set_line_width(cr, 0.8 * k);
 		cairo_stroke(cr);
+		if (up > 0.0) {
+			/* the raised end catches the light */
+			cairo_move_to(cr, 0, 0.9 * k);
+			cairo_line_to(cr, sw, 0.9 * k);
+			cairo_set_source_rgba(cr, 1.0, 0.97, 0.90, 0.35);
+			cairo_set_line_width(cr, 1.0 * k);
+			cairo_stroke(cr);
+		}
 		cairo_restore(cr);
 	}
+	cairo_restore(cr);
 	/* the lid, slid down in its grooves to show them; a notch for the finger */
 	double ly = HB_LID_Y * k, lw = w - 2.0 * 3.0 * k;
 	cairo_rectangle(cr, 3.0 * k, ly - 1.0 * k, lw, 3.0 * k);
@@ -1014,17 +1036,38 @@ cairo_surface_t *tz_holder_picture(double k, double scale, int *ox, int *oy, int
 		const struct tz_dye *slip = tz_palette(TZ_CREAM);
 		PangoRectangle ink_r;
 		pango_layout_get_pixel_extents(l, &ink_r, NULL);
-		double px = 2.5 * k, py = 3.0 * k;
+		/* margins as a mounter leaves them: twice as much above and below the name (along it,
+		 * here, as it is turned) as at its sides */
+		double px = 6.0 * k, py = 4.0 * k;
 		double rx = ink_r.x - px, ry = ink_r.y - py, rw = ink_r.width + 2 * px, rh = ink_r.height + 2 * py;
-		cairo_rectangle(cr, rx + 0.8 * k, ry - 0.8 * k, rw, rh);   /* its edge, a hair off the wood */
+		/* torn from a sheet, not cut: its edges a little uneven, as the strips' are */
+		double kk = fmax(1.0, k);
+		cairo_save(cr);
+		cairo_translate(cr, rx + 0.8 * k, ry - 0.8 * k);   /* its edge, a hair off the wood */
+		cairo_scale(cr, kk, kk);
+		edge_path(cr, rw / kk, rh / kk, 77u);
+		cairo_restore(cr);
 		cairo_set_source_rgba(cr, 0.05, 0.03, 0.01, 0.35);
 		cairo_fill(cr);
-		cairo_rectangle(cr, rx, ry, rw, rh);
+		cairo_save(cr);
+		cairo_translate(cr, rx, ry);
+		cairo_scale(cr, kk, kk);
+		edge_path(cr, rw / kk, rh / kk, 77u);
+		cairo_restore(cr);
 		cairo_set_source_rgb(cr, slip->paper[0], slip->paper[1], slip->paper[2]);
-		cairo_fill(cr);
-		cairo_rectangle(cr, rx + 0.5, ry + 0.5, rw - 1.0, rh - 1.0);
-		cairo_set_source_rgba(cr, slip->edge[0], slip->edge[1], slip->edge[2], 0.8);
-		cairo_set_line_width(cr, 0.6 * k);
+		cairo_fill_preserve(cr);
+		cairo_save(cr);
+		cairo_clip(cr);
+		cairo_translate(cr, rx, ry);
+		fibres(cr, rw, rh, slip, 77u, k * 0.6);
+		cairo_restore(cr);
+		cairo_save(cr);
+		cairo_translate(cr, rx, ry);
+		cairo_scale(cr, kk, kk);
+		edge_path(cr, rw / kk, rh / kk, 77u);
+		cairo_restore(cr);
+		cairo_set_source_rgba(cr, slip->edge[0], slip->edge[1], slip->edge[2], 0.7);
+		cairo_set_line_width(cr, 0.5 * k);
 		cairo_stroke(cr);
 		cairo_set_source_rgb(cr, slip->ink[0], slip->ink[1], slip->ink[2]);
 	}

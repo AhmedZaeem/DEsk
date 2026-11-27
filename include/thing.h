@@ -302,6 +302,9 @@ bool desk_window_at(struct desk_server *server, double x, double y);
 /* Has the window with the keys asked for every one of them (a keyboard-shortcuts inhibitor in
  * force)? The desk's own binds are then its. */
 bool desk_keys_asked(struct desk_server *server);
+/* All the movement of the hand (a mouse's, in layout pixels) that the edge of the screens has
+ * stopped so far: what is lost of a push past it is the change in this. */
+void desk_hand_lost(double *x, double *y);
 
 /* The windows, top first: from NULL, to NULL. */
 struct desk_toplevel *view_next(struct desk_server *server, struct desk_toplevel *view);

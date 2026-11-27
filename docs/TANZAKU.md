@@ -11,13 +11,13 @@ you are writing on one.
 
 | To | Do |
 | --- | --- |
-| Take a strip out | Click the dye you want in the box, or press **Super+Shift+N** (the last dye used). It comes out of the box and is pinned beside it, ready to write on. Only where it can be seen: with windows over the whole right of the desk, no strip comes out (and Super+Shift+N goes on to the window). |
+| Take a strip out | Click the dye you want in the box, or press **Super+Shift+N** (the last dye used). It comes out of the box and is pinned beside it, ready to write on. Only where it can be seen: with windows over the whole right of the desk, no strip comes out (and Super+Shift+N goes on to the window); a click on the box then lifts that dye's end a little, and it drops back. It does the same when the desk has forty already. |
 | Write | Just type. **Enter** starts a new line. Arrows, Home/End (Ctrl for the start or end of everything), Backspace/Delete (Ctrl+Backspace for a word), Shift to select, **Ctrl+A**, **Ctrl+C / X / V** (the Wayland clipboard). |
 | Turn the writing | **Ctrl+T** while writing: down the strip (tategaki, columns from the right) or across. A new strip writes across for Latin text, and down if everything on it is Japanese or Chinese. |
 | Stop writing | **Escape**, or click anywhere else. A strip left blank goes back into the box. The writing also stops when the keys go elsewhere: a window, a launcher or a bar taking them. |
 | Write on one again | Click it: the caret goes where you clicked. |
-| Move one | Drag it. It comes up off its nail, its shadow grows and softens, its free end curls a little, and it follows the hand a moment behind. Let go, and it settles and is nailed down there. The one you touch goes on top. |
-| Throw one away | Drag it off an edge of the screens (left, right or front) until the hand is at the edge and most of the strip (three fifths of it) is past it, and let go; a strip only pushed against the edge to be pinned there stays, or press **Super+Q** while writing on it. It is screwed up and thrown off the desk, as a closed window is, but silently. |
+| Move one | Drag it. It comes up off its nail, its shadow grows and softens, its free end curls a little, and it follows the hand a moment behind. Let go, and it settles and is nailed down there; let go over the box, it is put down beside it. The one you touch goes on top. |
+| Throw one away | Fling it at an edge of the screens with no screen past it (left, right or front) and let go as the hand gets there, however you hold it; or keep pushing the mouse on past the edge until most of the strip (three fifths of it) is past, and let go. While letting go would throw it, its shadow slides off past the edge and fades (nothing under it there) and its free end leans out. A strip brought to the edge unhurried and let go of there is pinned there. Or press **Super+Q** while writing on it. It is screwed up and thrown off the desk, as a closed window is, but silently. |
 | Bring it back | **Super+Shift+Z** brings back the last strip thrown away. |
 
 With the shoji window behind the desk open (the storm's cord, or `desk-ctl do window`), the free
@@ -75,9 +75,10 @@ When the file is read:
 | `note list` | one line per strip: number (bottom first), dye, writing, screen, x, y, size, text |
 | `note move N X Y` | pins strip N at X, Y on the layout |
 | `note hold N`, `note drop` | for tests: take hold of strip N where the pointer is (then `desk-ctl do pointer X Y`), and let go |
+| `note push DX DY` | for tests: the hand, stopped at an edge, pushed on past it (as a mouse pushed against the edge is); says `ok -1`, `ok 1` or `ok 2` if letting go now would throw it off the left, right or front, else `ok 0` |
 | `note click` | for tests: a left click where the pointer is, as far as the strips go |
 | `note press`, `note release` | for tests: the same click in two halves, the button held between |
-| `note holder` | `ok X Y W H TX TY`: the box, and the middle of the top strip in it |
+| `note holder` | `ok X Y W H TX TY lifted N`: the box, the middle of the top strip in it, and how many times a dye's end has lifted in it (no strip could come out) |
 | `note draft on\|off\|auto` | for tests: the draft without the window |
 
 Strip numbers change as strips are raised; read `note list` first.

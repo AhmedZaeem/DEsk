@@ -86,6 +86,11 @@ int tz_utf8_prev(const char *text, int at);
 int tz_insert(char *text, size_t cap, int caret, const char *s);
 /* the bytes from a to b gone; the caret at a */
 int tz_cut(char *text, int a, int b);
+/* How much of s (in bytes, to a whole character) can go in at caret and the strip still be fit()
+ * for: the most there is, found by halving over the characters of it (so that a long paste is
+ * measured a few times, not once a letter). 0 if not even its first character can. */
+size_t tz_fit_prefix(const struct tz_strip *base, int caret, const char *s,
+	bool (*fit)(const struct tz_strip *s, void *data), void *data);
 
 /* ---- the file ---------------------------------------------------- */
 

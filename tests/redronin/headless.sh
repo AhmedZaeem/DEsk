@@ -216,7 +216,74 @@ printf '%s\n' "$r" | grep -q 'windows are over the desk' && [ "$(count '"focused
 	&& pass "tanzaku: none taken out under the windows; the window keeps the keys" \
 	|| fail "tanzaku: covered desk: $r, focused $(count '"focused":true')"
 note list | grep -q editing && fail "tanzaku: written on under the windows" || true
+# a click on the box with the windows over every place for a strip: none comes out, and the dye's end
+# lifts in the box and drops back (if the box itself is in sight)
+set -- $(note holder)
+lifts=$9
+desk-ctl do pointer "$6" "$7" >/dev/null
+if note click | grep -q '^ok$'; then
+	set -- $(note holder)
+	[ "$9" -gt "$lifts" ] && ! note list | grep -q editing && pass "tanzaku: the box clicked with nowhere for a strip: its end lifts, none out" \
+		|| fail "tanzaku: covered box click: lifts $lifts -> $9, $(note list | tail -1)"
+else
+	pass "tanzaku: (the box is under a window on this workspace)"
+fi
 desk-ctl do workspace 6 >/dev/null; settle 2
+# thrown off an edge however it is held: by its middle (112x320; the hand cannot leave the screen, so
+# never three fifths of it past), flung off the left, the right and the front; brought to the edge
+# unhurried and let go of there, it is pinned there; pushed on past the edge, thrown
+tz_top() { note list | sed -n '$!p' | tail -1; }
+tz_hold_mid() {   # a new strip, written on, held by its middle (once it is out of the box)
+	note new cream >/dev/null; note type "$1" >/dev/null; note done >/dev/null; sleep 0.5
+	set -- $(tz_top)
+	desk-ctl do pointer $(($5 + ${7%x*} / 2)) $(($6 + ${7#*x} / 2)) >/dev/null
+	note hold "$1" >/dev/null
+}
+tz_n() { note list | tail -1 | awk '{print $2}'; }
+for edge in "left 400 500 0 500" "right 1200 500 1599 500" "front 800 700 800 999"; do
+	set -- $edge
+	n0=$(tz_n)
+	tz_hold_mid "flung $1"
+	n1=$(tz_n)
+	desk-ctl do pointer "$2" "$3" >/dev/null; desk-ctl do pointer "$4" "$5" >/dev/null
+	note drop >/dev/null; sleep 0.5
+	[ "$(tz_n)" = "$n0" ] && [ "$n1" = $((n0 + 1)) ] && pass "tanzaku: held by its middle, flung off the $1 edge: thrown" \
+		|| fail "tanzaku: fling $1: $n0 -> $n1 -> $(tz_n); $(tz_top)"
+done
+n0=$(tz_n)
+tz_hold_mid "placed"
+desk-ctl do pointer 300 500 >/dev/null; sleep 0.4
+desk-ctl do pointer 0 500 >/dev/null; sleep 0.4
+note drop >/dev/null; sleep 0.5
+set -- $(tz_top)
+[ "$(tz_n)" = $((n0 + 1)) ] && [ "$5" = 0 ] && pass "tanzaku: brought to the left edge unhurried and let go of: pinned there ($5,$6)" \
+	|| fail "tanzaku: slow placement at the edge: $(tz_top), $(tz_n) strips"
+tz_hold_mid "placed low"
+desk-ctl do pointer 700 800 >/dev/null; sleep 0.4
+desk-ctl do pointer 700 999 >/dev/null; sleep 0.4
+note drop >/dev/null; sleep 0.5
+set -- $(tz_top)
+[ "$(tz_n)" = $((n0 + 2)) ] && [ "$(($6 + ${7#*x}))" = 1000 ] \
+	&& pass "tanzaku: brought to the front edge unhurried: pinned there ($5,$6)" || fail "tanzaku: slow placement at the front: $(tz_top)"
+n0=$(tz_n)
+tz_hold_mid "pushed"
+desk-ctl do pointer 300 500 >/dev/null; sleep 0.4
+desk-ctl do pointer 0 500 >/dev/null; sleep 0.4
+a=$(note push -4 0); b=$(note push -30 0)
+note drop >/dev/null
+[ "$a" = "ok 0" ] && [ "$b" = "ok -1" ] && [ "$(tz_n)" = "$n0" ] \
+	&& pass "tanzaku: pushed on past the edge where the hand stops: thrown" || fail "tanzaku: push: '$a' '$b', $(tz_n) (was $n0)"
+# let go of over the box, put down beside it: the box is not hidden
+set -- $(note holder); bx=$2 by=$3 bw=$4 bh=$5
+tz_hold_mid "over the box"
+desk-ctl do pointer $((bx + bw / 2)) $((by + bh / 2)) >/dev/null; sleep 0.4
+note drop >/dev/null; sleep 0.5
+set -- $(tz_top)
+w=${7%x*} h=${7#*x}
+{ [ $(($5 + w)) -le $((bx + 2)) ] || [ "$5" -ge $((bx + bw - 2)) ] || [ $(($6 + h)) -le $((by + 2)) ] || [ "$6" -ge $((by + bh - 2)) ]; } \
+	&& pass "tanzaku: let go of over the box, put down clear of it ($5,$6; the box $bx,$by ${bw}x$bh)" \
+	|| fail "tanzaku: over the box: $(tz_top); the box $bx,$by ${bw}x$bh"
+note delete >/dev/null; note delete >/dev/null; note delete >/dev/null
 settle 2
 note list > /out/tanzaku-before.txt
 # ---- (rr/tanzaku: more after the desk is started again, below) ----

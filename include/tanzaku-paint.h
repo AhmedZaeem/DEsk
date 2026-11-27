@@ -61,7 +61,9 @@ int tz_caret_line(const struct tz_strip *s, double k, int caret, int dir);
 
 #define TZ_HOLDER_W_PT 128.0
 #define TZ_HOLDER_H_PT 214.0
-cairo_surface_t *tz_holder_picture(double k, double scale, int *ox, int *oy, int *pw, int *ph);
+/* lifted: the dye whose end is lifted a little off the others (as a strip that tried to come out
+ * and had nowhere to go), or -1 */
+cairo_surface_t *tz_holder_picture(double k, double scale, int lifted, int *ox, int *oy, int *pw, int *ph);
 /* What is under (lx, ly) from the box's top left: the dye whose end is
  * there, TZ_COLOURS for the box and its lid, or -1 for neither. */
 int tz_holder_hit(double k, double lx, double ly);

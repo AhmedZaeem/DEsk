@@ -11,9 +11,10 @@
  * Taken hold of, a strip comes up off its nail -- its shadow grows and
  * softens, its free end curls a little -- and follows the hand a moment
  * behind it, as paper does; let go of, it settles and is nailed down
- * there. Let go of at an edge of the desk with no screen past it, or
- * Super+Q while writing on it, it is screwed up and thrown away, as a
- * sheet of paper is, and quietly; Super+Shift+Z brings the last one back.
+ * there. Flung off an edge of the desk with no screen past it (or pushed on
+ * past one), or Super+Q while writing on it, it is screwed up and thrown
+ * away, as a sheet of paper is, and quietly; Super+Shift+Z brings the last
+ * one back. Let go of over the box, it is put down beside it.
  *
  * With the shoji open behind the desk (the storm's window), the free ends
  * stir in the draft: a few pictures of each strip bent a little, made one
@@ -56,6 +57,12 @@ extern const struct desk_thing desk_thing_tanzaku;
 #define FLUTTER_BUDGET_S 0.003   /* and no more than this a turn making new ones */
 #define SAVE_MS 1200
 #define CRUMPLE_S 0.42       /* screwed up, as a sheet thrown away is (wm.c THROW_CRUMPLE) */
+#define FLING_S 0.15         /* how fast the hand went: over this long, up to letting go */
+#define FLING_V 900.0        /* thrown, going towards an edge at least this fast (pixels a second, a point 1) */
+#define TRAIL_N 48           /* where the hand has been, at most every TRAIL_GAP_S */
+#define TRAIL_GAP_S 0.008
+#define CUE_S 0.12           /* the strip showing it would be thrown: its shadow going off the desk */
+#define LIFTED_MS 170        /* a dye's end in the box lifted, and dropped back */
 
 struct crumple {
 	struct desk_crumple *c;
@@ -81,6 +88,8 @@ struct strip {
 	double x0, y0, travel_at;
 	double lift, lift_from, lift_to, lift_at, lift_dur;
 	double sway;
+	double cue;                      /* 0 to 1: let go of now, it would be thrown (its shadow off the desk) */
+	int cue_side;                    /* which way: -1 the left, 1 the right, 2 the front */
 	int key;                         /* what its picture was made for: made again when this changes */
 	unsigned phase;                  /* its place in the draft's turn */
 };
@@ -103,6 +112,15 @@ static struct {
 	struct strip *paste_to;   /* the strip Ctrl+V was pressed on, till the paste comes */
 	bool carrying;
 	double press_x, press_y, grab_dx, grab_dy;
+	/* carrying one: where the hand has been lately (to tell a throw), and how far it has pushed
+	 * on past an edge of the screens where it is stopped (desk_hand_lost) */
+	struct { double t, x, y; } trail[TRAIL_N];
+	int trail_n, trail_at;
+	double lost_x, lost_y, push_x, push_y;
+	/* a dye's end lifted in the box, for a moment: nowhere for a strip to go */
+	struct desk_buf *holder_lifted;
+	struct wl_event_source *lifted_timer;
+	unsigned lifts;
 	double last_tick;
 	/* the last one thrown away, for Super+Shift+Z */
 	struct tz_strip gone;
@@ -279,6 +297,20 @@ static int key_of(const struct strip *st)
 	return (st->pinned ? 1 : 0) | l << 1 | s << 4;
 }
 
+/* Its shadow, the picture's top left at x, y: and held where letting go would throw it, going off
+ * the desk past that edge, and fainter (nothing there for it to fall on). */
+static void shade_place(struct strip *st, int x, int y)
+{
+	if (!st->shade) {
+		return;
+	}
+	double d = 26.0 * kpt() * st->cue;
+	int dx = (int)lround(st->cue_side == -1 ? -d : st->cue_side == 1 ? d : 0.0);
+	int dy = (int)lround(st->cue_side == 2 ? d : 0.0);
+	wlr_scene_node_set_position(&st->shade->node, x + dx, y + dy);
+	wlr_scene_buffer_set_opacity(st->shade, (float)(1.0 - 0.92 * st->cue));
+}
+
 /* Its picture as it lies at the moment, made again only if that is not what it was made for. */
 static void strip_show(struct strip *st, bool force)
 {
@@ -314,6 +346,7 @@ static void strip_show(struct strip *st, bool force)
 		/* (the shadow first, under it) */
 		node_show(&st->shade, sb, st->x - ox, st->y - oy, pw, ph);
 		node_show(&st->node, b, st->x - ox, st->y - oy, pw, ph);
+		shade_place(st, (int)lround(st->x - ox), (int)lround(st->y - oy));
 		buf_gone(&st->shade_pic);
 		st->shade_pic = sb;
 		buf_gone(&st->pic);
@@ -322,9 +355,7 @@ static void strip_show(struct strip *st, bool force)
 	} else if (st->node) {
 		int x = (int)lround(st->x - st->pic_ox), y = (int)lround(st->y - st->pic_oy);
 		wlr_scene_node_set_position(&st->node->node, x, y);
-		if (st->shade) {
-			wlr_scene_node_set_position(&st->shade->node, x, y);
-		}
+		shade_place(st, x, y);
 	}
 }
 
@@ -364,7 +395,7 @@ static void holder_show(void)
 		return;
 	}
 	int ox, oy, pw, ph;
-	cairo_surface_t *s = tz_holder_picture(k, sc, &ox, &oy, &pw, &ph);
+	cairo_surface_t *s = tz_holder_picture(k, sc, -1, &ox, &oy, &pw, &ph);
 	struct desk_buf *nb = buf_of(s);
 	cairo_surface_destroy(s);
 	T.hx = hx;
@@ -376,6 +407,43 @@ static void holder_show(void)
 	buf_gone(&T.holder_pic);
 	T.holder_pic = nb;
 	wlr_scene_node_lower_to_bottom(&T.holder->node);
+}
+
+static int lifted_due(void *data)
+{
+	(void)data;
+	if (T.holder && T.holder_pic) {
+		wlr_scene_buffer_set_buffer(T.holder, &T.holder_pic->base);
+	}
+	buf_gone(&T.holder_lifted);
+	return 0;
+}
+
+/* A strip of this dye asked for, and nowhere in sight for it to go (the windows over the places for
+ * it, or the desk has all it can take): its end lifts a little in the box, and drops back. Quietly. */
+static void holder_lift(int dye)
+{
+	if (!T.holder || !T.holder_pic) {
+		return;
+	}
+	struct wlr_output *o = first_output(T.server);
+	double sc = o && o->scale > 0.5 ? o->scale : 1.0;
+	int ox, oy, pw, ph;
+	cairo_surface_t *s = tz_holder_picture(T.hk, sc, dye, &ox, &oy, &pw, &ph);
+	buf_gone(&T.holder_lifted);
+	T.holder_lifted = buf_of(s);
+	T.lifts++;
+	cairo_surface_destroy(s);
+	wlr_scene_buffer_set_buffer(T.holder, &T.holder_lifted->base);
+	if (!T.lifted_timer) {
+		T.lifted_timer = wl_event_loop_add_timer(wl_display_get_event_loop(desk_display(T.server)),
+			lifted_due, NULL);
+	}
+	if (T.lifted_timer) {
+		wl_event_source_timer_update(T.lifted_timer, LIFTED_MS);
+	} else {
+		lifted_due(NULL);
+	}
 }
 
 /* ---- the file -------------------------------------------------------- */
@@ -677,6 +745,12 @@ static void sel_cut(void)
 	T.caret = T.anchor = tz_cut(T.edit->m.text, T.anchor, T.caret);
 }
 
+static bool fits_here(const struct tz_strip *s, void *data)
+{
+	(void)data;
+	return tz_fits(s, kpt());
+}
+
 /* What is typed or pasted, written where the caret is, over what is chosen. Not if it would run off
  * the longest strip there is. */
 static void type_text(const char *in)
@@ -704,32 +778,9 @@ static void type_text(const char *in)
 	int at = T.caret;
 	T.caret = T.anchor = tz_insert(st->m.text, sizeof st->m.text, at, clean);
 	if (!tz_fits(&st->m, kpt())) {
-		/* too much for it: as many whole characters of it as it has room for (halving, so
-		 * that a long paste is measured a few times, not once a letter) */
-		size_t lo = 0, hi = o;
-		while (lo < hi) {
-			size_t mid = (lo + hi + 1) / 2;
-			while (mid > lo && (clean[mid] & 0xc0) == 0x80) {
-				mid--;   /* (never in the middle of a character) */
-			}
-			if (mid == lo) {
-				break;
-			}
-			char part[TZ_TEXT];
-			memcpy(part, clean, mid);
-			part[mid] = '\0';
-			st->m = cut;
-			tz_insert(st->m.text, sizeof st->m.text, at, part);
-			if (tz_fits(&st->m, kpt())) {
-				lo = mid;
-			} else {
-				hi = mid - 1;
-				while (hi > lo && (clean[hi] & 0xc0) == 0x80) {
-					hi--;
-				}
-			}
-		}
+		/* too much for it: as many whole characters of it as it has room for */
 		st->m = cut;
+		size_t lo = tz_fit_prefix(&cut, at, clean, fits_here, NULL);
 		if (lo == 0) {
 			st->m = was;
 			T.caret = wc;
@@ -1361,6 +1412,8 @@ static bool buttons_down(struct desk_server *server)
 	return desk_seat(server)->pointer_state.button_count > 0;
 }
 
+static void trail_add(double x, double y);
+
 static void carry_begin(struct strip *st)
 {
 	struct wlr_cursor *c = desk_cursor(T.server);
@@ -1375,32 +1428,189 @@ static void carry_begin(struct strip *st)
 	st->vx = 0.0;
 	T.grab_dx = c->x - st->x;
 	T.grab_dy = c->y - st->y;
+	T.push_x = T.push_y = 0.0;
+	desk_hand_lost(&T.lost_x, &T.lost_y);
+	T.trail_n = 0;
+	trail_add(c->x, c->y);
+	st->cue = 0.0;
+	st->cue_side = 0;
 	raise_strip(st);
 	lift_to(st, 1.0, LIFT_S);
 	T.last_tick = monotonic_sec();
 }
 
-/* Thrown off at an edge of the screens with no screen past it (not the top, where the desk's own
- * things are): the hand at that edge, and most of the strip (three fifths) past it -- a
- * strip pushed to the edge of the desk to be pinned there stays. -1 the left, 1 the right, 2 the
- * front; 0 not. */
-static int off_edge(const struct strip *st, double x, double y)
+/* Is there no screen past the edge of b on that side (-1 the left, 1 the right, 2 the front), by
+ * the hand at x, y? */
+static bool nothing_past(struct wlr_box b, int side, double x, double y)
 {
-	struct wlr_box b = desk_screen_box_at(T.server, x, y);
 	struct wlr_output_layout *lay = desk_layout(T.server);
-	const double zone = 10.0, past = 0.6;
-	if (x < b.x + zone && st->tx < b.x - st->w * past && !wlr_output_layout_output_at(lay, b.x - 2, y)) {
-		return -1;
+	return side == -1 ? !wlr_output_layout_output_at(lay, b.x - 2, y)
+		: side == 1 ? !wlr_output_layout_output_at(lay, b.x + b.width + 2, y)
+		: !wlr_output_layout_output_at(lay, x, b.y + b.height + 2);
+}
+
+/* Pushed on past an edge where the hand is stopped (dx, dy of the hand's movement the edge
+ * stopped): the strip goes on, past the edge, as far as it is pushed -- up to all of it. Back
+ * from the edge, it is where the hand is again. (Not the top: the desk's own things are there.) */
+static void push_by(struct strip *st, double dx, double dy)
+{
+	struct wlr_cursor *c = desk_cursor(T.server);
+	struct wlr_box b = desk_screen_box_at(T.server, c->x, c->y);
+	bool at_l = c->x < b.x + 1.5 && nothing_past(b, -1, c->x, c->y);
+	bool at_r = c->x > b.x + b.width - 1.5 && nothing_past(b, 1, c->x, c->y);
+	bool at_f = c->y > b.y + b.height - 1.5 && nothing_past(b, 2, c->x, c->y);
+	T.push_x += (at_l && dx < 0.0) || (at_r && dx > 0.0) ? dx : 0.0;
+	T.push_y += at_f && dy > 0.0 ? dy : 0.0;
+	if ((T.push_x < 0.0 && !at_l) || (T.push_x > 0.0 && !at_r)) {
+		T.push_x = 0.0;
 	}
-	if (x > b.x + b.width - zone && st->tx + st->w > b.x + b.width + st->w * past
-			&& !wlr_output_layout_output_at(lay, b.x + b.width + 2, y)) {
-		return 1;
+	if (T.push_y > 0.0 && !at_f) {
+		T.push_y = 0.0;
 	}
-	if (y > b.y + b.height - zone && st->ty + st->h > b.y + b.height + st->h * past
-			&& !wlr_output_layout_output_at(lay, x, b.y + b.height + 2)) {
-		return 2;
+	T.push_x = fmax(-st->w, fmin(st->w, T.push_x));
+	T.push_y = fmax(0.0, fmin(st->h, T.push_y));
+}
+
+/* Where the hand has been, as it carries one: the newest kept at least TRAIL_GAP_S after the one
+ * before it (a mouse says where it is a thousand times a second). */
+static void trail_add(double x, double y)
+{
+	double now = monotonic_sec();
+	int newest = (T.trail_at + TRAIL_N - 1) % TRAIL_N;
+	int before = (T.trail_at + TRAIL_N - 2) % TRAIL_N;
+	if (T.trail_n >= 2 && now - T.trail[before].t < TRAIL_GAP_S) {
+		T.trail[newest].t = now;   /* (too soon after the one before: it is the newest again) */
+		T.trail[newest].x = x;
+		T.trail[newest].y = y;
+		return;
 	}
-	return 0;
+	T.trail[T.trail_at].t = now;
+	T.trail[T.trail_at].x = x;
+	T.trail[T.trail_at].y = y;
+	T.trail_at = (T.trail_at + 1) % TRAIL_N;
+	T.trail_n = T.trail_n < TRAIL_N ? T.trail_n + 1 : TRAIL_N;
+}
+
+/* How fast the hand (and what it pushes past the edge) has gone, these last FLING_S: from where it
+ * was then to where it is now. A hand that stopped before then has not gone at all. */
+static void hand_speed(double *vx, double *vy)
+{
+	*vx = *vy = 0.0;
+	if (T.trail_n < 1) {
+		return;
+	}
+	struct wlr_cursor *c = desk_cursor(T.server);
+	double now = monotonic_sec(), since = now - FLING_S;
+	double hx = c->x + T.push_x, hy = c->y + T.push_y;
+	/* the newest place it was at, at that moment; or the first, if it was taken hold of since */
+	int from = -1;
+	for (int i = 0; i < T.trail_n; i++) {
+		int j = (T.trail_at + TRAIL_N - 1 - i) % TRAIL_N;
+		from = j;
+		if (T.trail[j].t <= since) {
+			break;
+		}
+	}
+	double t0 = fmax(T.trail[from].t, since), dt = fmax(now - t0, 0.03);
+	*vx = (hx - T.trail[from].x) / dt;
+	*vy = (hy - T.trail[from].y) / dt;
+}
+
+/* Let go of now, would it be thrown off an edge of the screens with no screen past it (not the top,
+ * where the desk's own things are)? -1 the left, 1 the right, 2 the front; 0 not.
+ * - flung: the hand at (or nearly at) the edge, and going towards it fast -- however the strip is
+ *   held, by its end or its middle;
+ * - or pushed: most of it (three fifths) past the edge, the hand at it.
+ * A strip brought to the edge and let go of there unhurried is pinned there. *flung: by the first. */
+static int would_throw(const struct strip *st, bool *flung)
+{
+	struct wlr_cursor *c = desk_cursor(T.server);
+	double x = c->x, y = c->y, vx, vy, k = kpt();
+	struct wlr_box b = desk_screen_box_at(T.server, x, y);
+	const double past = 0.6;
+	hand_speed(&vx, &vy);
+	/* (a hand going fast is let off nearer: it would have been at the edge a moment later) */
+	double v = FLING_V * fmax(k, 0.5), zl = fmin(12.0 + fabs(vx) * 0.04, 120.0), zf = fmin(12.0 + fabs(vy) * 0.04, 120.0);
+	if (flung) {
+		*flung = false;
+	}
+	int side = 0;
+	bool fl = false;
+	if (x < b.x + zl && nothing_past(b, -1, x, y) && (-vx >= v || (x < b.x + 10.0 && st->tx < b.x - st->w * past))) {
+		side = -1;
+		fl = -vx >= v;
+	} else if (x > b.x + b.width - zl && nothing_past(b, 1, x, y)
+			&& (vx >= v || (x > b.x + b.width - 10.0 && st->tx + st->w > b.x + b.width + st->w * past))) {
+		side = 1;
+		fl = vx >= v;
+	} else if (y > b.y + b.height - zf && nothing_past(b, 2, x, y)
+			&& (vy >= v || (y > b.y + b.height - 10.0 && st->ty + st->h > b.y + b.height + st->h * past))) {
+		side = 2;
+		fl = vy >= v;
+	}
+	if (flung) {
+		*flung = fl;
+	}
+	return side;
+}
+
+/* Where the one in the hand is going: a moment behind the hand, and past the edge as far as it is
+ * pushed there. And whether letting go of it now would throw it. */
+static void carry_follow(struct strip *st)
+{
+	struct wlr_cursor *c = desk_cursor(T.server);
+	double lx, ly;
+	desk_hand_lost(&lx, &ly);
+	push_by(st, lx - T.lost_x, ly - T.lost_y);
+	T.lost_x = lx;
+	T.lost_y = ly;
+	trail_add(c->x + T.push_x, c->y + T.push_y);
+	st->tx = c->x - T.grab_dx + T.push_x;
+	st->ty = c->y - T.grab_dy + T.push_y;
+	int side = would_throw(st, NULL);
+	if (side) {
+		st->cue_side = side;
+	}
+	if (still()) {
+		/* (nothing moves at 2D: it shows at once) */
+		st->cue = side ? 1.0 : 0.0;
+	}
+}
+
+/* A strip let go of over the box is put down beside it, the nearest place clear of it on its
+ * screen: the box is not hidden under the strips. False if it is clear already (or there is no
+ * room anywhere round it). */
+static bool clear_of_box(const struct strip *st, double *x, double *y)
+{
+	if (!T.holder) {
+		return false;
+	}
+	double k = kpt(), bw = TZ_HOLDER_W_PT * k, bh = TZ_HOLDER_H_PT * k, gap = 10.0 * k;
+	double m = 2.0 * k;   /* (a corner just over its rim is no matter) */
+	bool over = st->x < T.hx + bw - m && st->x + st->w > T.hx + m && st->y < T.hy + bh - m && st->y + st->h > T.hy + m;
+	if (!over) {
+		return false;
+	}
+	struct wlr_box b = desk_screen_box_at(T.server, T.hx + bw * 0.5, T.hy + bh * 0.5);
+	const double to[4][2] = {
+		{ T.hx - st->w - gap, st->y }, { T.hx + bw + gap, st->y },
+		{ st->x, T.hy - st->h - gap }, { st->x, T.hy + bh + gap },
+	};
+	double best = -1.0;
+	for (int i = 0; i < 4; i++) {
+		double cx = to[i][0], cy = to[i][1];
+		clamp_to(b, st->w, st->h, &cx, &cy);
+		if (cx < T.hx + bw - m && cx + st->w > T.hx + m && cy < T.hy + bh - m && cy + st->h > T.hy + m) {
+			continue;   /* (no room that side) */
+		}
+		double d = hypot(cx - st->x, cy - st->y);
+		if (best < 0.0 || d < best) {
+			best = d;
+			*x = cx;
+			*y = cy;
+		}
+	}
+	return best >= 0.0;
 }
 
 static void carry_end(void)
@@ -1411,18 +1621,45 @@ static void carry_end(void)
 	if (!st) {
 		return;
 	}
-	struct wlr_cursor *c = desk_cursor(T.server);
-	int edge = off_edge(st, c->x, c->y);
+	carry_follow(st);
+	bool flung;
+	int edge = would_throw(st, &flung);
+	T.push_x = T.push_y = 0.0;
 	if (edge) {
+		double vx, vy;
+		hand_speed(&vx, &vy);
+		wlr_log(WLR_INFO, "tanzaku: let go of at the %s edge, %s (the hand at %.0f px/s across, %.0f down)",
+			edge == -1 ? "left" : edge == 1 ? "right" : "front", flung ? "flung" : "pushed past it", vx, vy);
 		strip_throw(st, edge == 2 ? 0 : edge);
 		return;
 	}
 	st->lagging = false;
-	/* nailed where it is let go of, all of it on its screen */
+	st->cue = 0.0;
+	st->sway = 0.0;
+	/* nailed where it is let go of, all of it on its screen, and not over the box */
+	double kx = st->x, ky = st->y;
 	st->x = st->tx;
 	st->y = st->ty;
 	model_from_place(st);
+	double nx = 0.0, ny = 0.0;
+	if (clear_of_box(st, &nx, &ny)) {
+		st->x = nx;
+		st->y = ny;
+		model_from_place(st);
+		if (!still()) {
+			/* (and seen going there, from where it was let go of) */
+			st->x = st->x0 = kx;
+			st->y = st->y0 = ky;
+			st->travel = true;
+			st->travel_at = monotonic_sec();
+			strip_show(st, true);
+			server_schedule_frames(T.server);
+			save_soon();
+			return;
+		}
+	}
 	lift_to(st, 0.0, SETTLE_S);
+	strip_show(st, false);
 	save_soon();
 }
 
@@ -1462,7 +1699,11 @@ static bool tz_hand_down(struct desk_server *server, uint32_t button)
 	}
 	int dye = holder_at(c->x, c->y);
 	if (dye >= 0) {
-		strip_take_new(dye < TZ_COLOURS ? dye : T.last_colour, TZ_AUTO);
+		int colour = dye < TZ_COLOURS ? dye : T.last_colour;
+		enum took took = strip_take_new(colour, TZ_AUTO);
+		if (took == TOOK_NONE_COVERED || took == TOOK_NONE_FULL) {
+			holder_lift(colour);   /* (none out, and it is seen that it would not come) */
+		}
 		return true;
 	}
 	return false;
@@ -1480,8 +1721,7 @@ static enum desk_thing_hold tz_drag(struct desk_server *server)
 			carry_begin(st);
 		}
 		if (T.carrying) {
-			st->tx = c->x - T.grab_dx;
-			st->ty = c->y - T.grab_dy;
+			carry_follow(st);
 			if (still()) {
 				st->x = st->tx;
 				st->y = st->ty;
@@ -1578,15 +1818,30 @@ static void tz_tick(struct desk_server *server)
 			st->y += (st->ty - st->y) * a;
 			double v = dt > 0.0 ? (st->x - ox) / dt : 0.0;
 			st->vx += (v - st->vx) * fmin(1.0, dt / 0.12);
-			/* the free end trails the way it is carried, a little */
-			st->sway = fmax(-0.3, fmin(0.3, -st->vx / 2600.0));
 			moved = true;
 			if (fabs(st->tx - st->x) > 0.3 || fabs(st->ty - st->y) > 0.3 || fabs(st->vx) > 20.0) {
 				more = true;
 			} else {
 				st->vx = 0.0;
-				st->sway = 0.0;
 			}
+			/* let go of now, would it be thrown? its shadow goes off the desk past that edge, and
+			 * its free end leans out over it */
+			double want = 0.0;
+			if (T.carrying && st == T.pressed) {
+				bool flung;
+				int side = would_throw(st, &flung);
+				if (side) {
+					st->cue_side = side;
+					want = 1.0;
+				}
+				more = more || flung;   /* (a throw by how fast the hand went is over in FLING_S) */
+			}
+			double step = dt / CUE_S;
+			st->cue = want > st->cue ? fmin(want, st->cue + step) : fmax(want, st->cue - step);
+			more = more || st->cue != want;
+			double lean = st->cue * (st->cue_side == -1 ? -0.3 : st->cue_side == 1 ? 0.3 : 0.0);
+			/* the free end trails the way it is carried, a little */
+			st->sway = fmax(-0.3, fmin(0.3, -st->vx / 2600.0 + lean));
 		}
 		if (st->lifting) {
 			double u = (now - st->lift_at) / fmax(st->lift_dur, 0.001);
@@ -1721,6 +1976,9 @@ static void tz_screen_changed(struct desk_server *server)
 		return;
 	}
 	if (T.carrying) {
+		/* (put down where it is: not thrown by the screens changing under it) */
+		T.trail_n = 0;
+		T.push_x = T.push_y = 0.0;
 		carry_end();
 	}
 	holder_show();
@@ -1756,6 +2014,10 @@ static void tz_quitting(struct desk_server *server)
 	if (T.idle_timer) {
 		wl_event_source_remove(T.idle_timer);
 		T.idle_timer = NULL;
+	}
+	if (T.lifted_timer) {
+		wl_event_source_remove(T.lifted_timer);
+		T.lifted_timer = NULL;
 	}
 }
 
@@ -1940,11 +2202,25 @@ static bool tz_ctl(struct desk_server *server, const char *args, FILE *out)
 			fprintf(out, "error: nothing is held\n");
 			return true;
 		}
-		struct wlr_cursor *c = desk_cursor(server);
-		T.pressed->tx = c->x - T.grab_dx;
-		T.pressed->ty = c->y - T.grab_dy;
 		carry_end();
 		fprintf(out, "ok\n");
+	} else if (!strcmp(verb, "push")) {
+		/* the hand, stopped at an edge of the screens, pushed on past it by DX DY (for tests: what
+		 * a mouse pushed against the edge would do; desk-ctl's pointer cannot leave the screens) */
+		double dx, dy;
+		if (!T.carrying || !T.pressed || sscanf(rest, "%lf %lf", &dx, &dy) != 2) {
+			fprintf(out, "error: push DX DY, with a strip held\n");
+			return true;
+		}
+		push_by(T.pressed, dx, dy);
+		carry_follow(T.pressed);
+		if (still()) {
+			T.pressed->x = T.pressed->tx;
+			T.pressed->y = T.pressed->ty;
+			strip_show(T.pressed, false);
+		}
+		server_schedule_frames(server);
+		fprintf(out, "ok %d\n", would_throw(T.pressed, NULL));
 	} else if (!strcmp(verb, "click")) {
 		/* the left button pressed and let go where the hand is, as far as the tanzaku go: on
 		 * the box, a strip out of it; on a strip, written on there; elsewhere, writing left
@@ -1960,11 +2236,12 @@ static bool tz_ctl(struct desk_server *server, const char *args, FILE *out)
 	} else if (!strcmp(verb, "release")) {
 		fprintf(out, tz_release(server) ? "ok\n" : "ok nothing held\n");
 	} else if (!strcmp(verb, "holder")) {
-		/* where the box is on the layout, and the middle of the top strip in it */
+		/* where the box is on the layout, and the middle of the top strip in it; and how many times
+		 * a dye's end has lifted in it, nowhere for a strip to go */
 		double k = kpt(), tx, ty;
 		tz_holder_top_strip(k, &tx, &ty);
-		fprintf(out, "ok %.0f %.0f %.0f %.0f %.0f %.0f\n", T.hx, T.hy, TZ_HOLDER_W_PT * k, TZ_HOLDER_H_PT * k,
-			T.hx + tx + TZ_W_PT * k * 0.5, T.hy + ty + 20.0 * k);
+		fprintf(out, "ok %.0f %.0f %.0f %.0f %.0f %.0f lifted %u\n", T.hx, T.hy, TZ_HOLDER_W_PT * k, TZ_HOLDER_H_PT * k,
+			T.hx + tx + TZ_W_PT * k * 0.5, T.hy + ty + 20.0 * k, T.lifts);
 	} else if (!strcmp(verb, "list")) {
 		for (int i = 0; i < T.n; i++) {
 			struct strip *st = T.s[i];
@@ -1981,7 +2258,7 @@ static bool tz_ctl(struct desk_server *server, const char *args, FILE *out)
 		fprintf(out, "ok\n");
 	} else {
 		fprintf(out, "error: note [new] [DYE] [down|across], type TEXT, key NAME, done, edit [N], delete [N], "
-			"undo, turn [N], dye NAME [N], move N X Y, hold N, drop, click, holder, list, draft on|off|auto\n");
+			"undo, turn [N], dye NAME [N], move N X Y, hold N, push DX DY, drop, click, holder, list, draft on|off|auto\n");
 	}
 	return true;
 }

@@ -32186,6 +32186,9 @@ static void pointer_over_paper(struct desk_server *server, uint32_t time)
 	}
 }
 
+/* rr/tanzaku: all the movement the edge of the screens has stopped, so far (desk_hand_lost) */
+static double rr_hand_lost_x, rr_hand_lost_y;
+
 /* The pointer moved by (dx, dy): a mouse's own movement, or worked out from
  * where a tablet's or a virtual machine's pointer now is. A game is told
  * the movement as it is; a game that holds the pointer still keeps it
@@ -32222,7 +32225,12 @@ static void pointer_moved(struct desk_server *server, struct wlr_input_device *d
 		dx = cx - sx;
 		dy = cy - sy;
 	}
+	/* rr/tanzaku: what of the movement the screens' edge stopped (desk_hand_lost; thing.h) */
+	double want_x = server->cursor->x + dx, want_y = server->cursor->y + dy;
 	wlr_cursor_move(server->cursor, dev, dx, dy);
+	rr_hand_lost_x += want_x - server->cursor->x;
+	rr_hand_lost_y += want_y - server->cursor->y;
+	/* (end rr/tanzaku) */
 	process_cursor_motion(server, time_msec);
 }
 
@@ -35514,6 +35522,13 @@ bool desk_window_at(struct desk_server *server, double x, double y)
 bool desk_keys_asked(struct desk_server *server)
 {
 	return !server->sw_on && !server->snip_on && keys_asked(server);
+}
+
+/* rr/tanzaku: the movement stopped by the edge of the screens, all of it so far (thing.h) */
+void desk_hand_lost(double *x, double *y)
+{
+	*x = rr_hand_lost_x;
+	*y = rr_hand_lost_y;
 }
 
 /* rr/tanzaku: the storm's window open, a draft across the desk (thing.h) */

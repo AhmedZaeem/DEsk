@@ -181,6 +181,44 @@ kill -0 "$desk_pid" 2>/dev/null && pass "the desk came through the bookcase" \
 	|| fail "the desk died in the bookcase"
 # ---- end rr/shelf-perf ----
 
+# ---- rr/shelf-perf (2): what is printed ahead is what would have been drawn ----
+# With the hand resting on the shelf, the case without what it is on, the
+# pictures the book is taken down from and the still of it lying open are
+# printed ahead; the book that lands must be the same pixels either way.
+desk-ctl do shelf >/dev/null; settle 3
+# the binder at 1283 278 again, taken down at once and then after a rest
+desk-ctl do pointer 1283 278 >/dev/null; settle 6
+desk-ctl do click >/dev/null; settle 3
+shot 23-binder-again
+desk-ctl do shelf >/dev/null; settle 2
+desk-ctl do shelf >/dev/null; settle 3
+# the book of every program (its spine at 1335 300 here): opened straight
+# away, put back, and opened again after the hand has rested on the shelf
+desk-ctl do pointer 1335 300 >/dev/null; sleep 0.05
+desk-ctl do click >/dev/null; settle 4
+shot 25-book-first
+desk-ctl do shelf >/dev/null; settle 2
+desk-ctl do shelf >/dev/null; settle 3
+desk-ctl do pointer 1335 300 >/dev/null; settle 8
+desk-ctl do click >/dev/null; settle 4
+shot 23-book-open-again
+cmp -s /out/25-book-first.png /out/23-book-open-again.png \
+	&& pass "the book opened at once and after a rest (printed ahead) is the same pixels" \
+	|| fail "the book opened again differs (25-book-first, 23-book-open-again)"
+# turned and back, the stills drawn smaller as the leaf goes are not left up
+for i in 1 2 3 4; do desk-ctl do scroll 15 >/dev/null; sleep 0.1; done
+settle 2
+for i in 1 2 3 4 5 6; do desk-ctl do scroll -15 >/dev/null; sleep 0.1; done
+settle 3
+shot 24-book-back
+cmp -s /out/23-book-open-again.png /out/24-book-back.png \
+	&& pass "turned and back, the book is whole again" \
+	|| fail "the book turned and back differs (23, 24)"
+desk-ctl do shelf >/dev/null; settle 2
+kill -0 "$desk_pid" 2>/dev/null && pass "the desk came through the bookcase again" \
+	|| fail "the desk died in the bookcase the second time"
+# ---- end rr/shelf-perf (2) ----
+
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"

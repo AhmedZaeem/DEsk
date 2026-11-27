@@ -240,7 +240,8 @@ executable('desk-preview',
 )
 
 wm_sources = proto_headers + ['src/wm.c', 'src/touch.c', 'src/things.c', 'src/thing-phone.c', 'src/thing-notebook.c', 'src/thing-calc.c', 'src/thing-keyboard.c', 'src/thing-mat.c', 'src/thing-clipboard.c', 'src/clips.c', 'src/handwriting.c', 'src/power.c', 'src/session.c', 'src/lock.c', 'src/orient.c',
-  'src/camera.c', 'src/occasion.c', 'src/cards.c', 'src/rec.c', 'src/tile.c']
+  'src/camera.c', 'src/occasion.c', 'src/cards.c', 'src/rec.c', 'src/tile.c',
+  'src/prof-sample.c']  # rr/shelf-perf: DESK_PROFILE_SAMPLE
 wm_deps = [wlroots, wayland_server, xkbcommon, cairo, fontconfig, freetype, pixman, libdrm, math, threads]
 if have_gpu
   # the release fence for explicit sync (wm.c syncobj_release_fence), and

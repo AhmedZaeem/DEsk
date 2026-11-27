@@ -392,6 +392,10 @@ void desk_draw_book_hot(cairo_t *cr, int w, int h, const struct desk_book_look *
 bool desk_book_hot_box(int w, int h, const struct desk_book_look *look, int part, double box[4]);
 /* all that is drawn of it, x, y, w, h */
 void desk_book_box(int w, int h, const struct desk_book_look *look, double box[4]);
+/* rr/shelf-perf: whether the book held open hides all of box */
+bool desk_book_covers(int w, int h, const double box[4]);
+/* rr/shelf-perf: what the book lying open is drawn on, printed ahead; false: there already */
+bool desk_book_base_warm(int w, int h);
 int desk_book_hit(int w, int h, const struct desk_book_look *look, double x, double y,
 	int *arg);
 /* The index for what is written: the programs that answer to it, as places

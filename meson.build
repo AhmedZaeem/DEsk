@@ -81,7 +81,7 @@ foreach spec : [
   )
 endforeach
 
-draw_sources = ['src/draw.c', 'src/apps.c', 'src/panel.c', 'src/agenda.c', 'src/fonts.c', 'src/i18n.c',
+draw_sources = ['src/draw.c', 'src/book-press.c', 'src/apps.c', 'src/panel.c', 'src/agenda.c', 'src/fonts.c', 'src/i18n.c',
   'src/memo.c', 'src/user.c', 'src/calc.c', 'src/calcart.c', 'src/keyboardart.c', 'src/notebook.c', 'src/nbink.c', 'src/phone.c',
   'src/looks.c', 'src/lookfile.c', 'src/clipart.c']
 draw_deps = [cairo, pangocairo, fontconfig, math, threads]

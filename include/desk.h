@@ -107,6 +107,14 @@ bool desk_shelf_hover_box(int w, int h, int hover, double box[4]);
 /* Print the case's labels now, while nobody is looking, rather than on
  * the first look up at it. False while the room has no shelf yet. */
 bool desk_shelf_prewarm(int w, int h);
+/* rr/shelf-perf: one step of printing the case's labels again, after the
+ * programs changed; false: nothing (left) to print */
+bool desk_shelf_base_step(int w, int h);
+/* rr/shelf-perf: the same, printed on the press's thread (book-press.c);
+ * true while it is being printed, false once it is there */
+bool desk_shelf_base_ahead(int w, int h);
+/* rr/shelf-perf: all of the case a thing taken off the shelf changes */
+bool desk_shelf_thing_box(int w, int h, int thing, double box[4]);
 bool desk_shelf_gadget_box(int w, int h, int gadget, double box[4]);
 void desk_draw_shelf_gadget(cairo_t *cr, int w, int h, int gadget, time_t now);
 uint64_t desk_shelf_gadget_key(int gadget, time_t now);
@@ -417,6 +425,8 @@ bool desk_book_find_box(int w, int h, const struct desk_book_look *look, double 
 /* What it is drawn from as it is taken down and opened, printed ahead a
  * piece a call while the pointer is on it: true while there is more. */
 bool desk_book_warm(int w, int h);
+/* rr/shelf-perf: all of them at once, on a thread of its own (book-press.c) */
+void desk_book_warm_all(int w, int h);
 
 /* A sheet taken out of a binder, in the hand: middle (cx, cy), turned by
  * angle, height 0 (on the desk) to 1 (held up), which sets its shadow. */

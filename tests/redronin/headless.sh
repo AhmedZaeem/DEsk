@@ -166,11 +166,15 @@ kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"
 # ==== rr/dojo-lessons: the dojo's lessons, the first-run guide (src/lessons.c) ====
-# A first login (an empty state directory): the scroll unrolls once the room is up;
+# A first login (a state directory holding only what desk-session and the
+# installer write before desk starts): the scroll unrolls once the room is up;
 # a real terminal opening seals lesson 1; skip-all puts it away and says so in
-# $XDG_STATE_HOME/desk/lessons; the next login shows nothing; desk-ctl replays it.
+# $XDG_STATE_HOME/desk/lessons; the next login shows nothing; desk-ctl replays it,
+# from lesson 1, without counting a terminal opened before the replay.
 export XDG_STATE_HOME=/tmp/state-lessons
-rm -rf "$XDG_STATE_HOME"; mkdir -p "$XDG_STATE_HOME"
+rm -rf "$XDG_STATE_HOME"; mkdir -p "$XDG_STATE_HOME/desk"
+: > "$XDG_STATE_HOME/desk/session.log"; : > "$XDG_STATE_HOME/desk/install.log"
+echo yes > "$XDG_STATE_HOME/desk/look-given"
 lessons_up() {
 	desk --headless --size 1600x1000 >> /out/desk-lessons.log 2>&1 &
 	desk_pid=$!
@@ -188,8 +192,14 @@ ls_wait() {   # ls_wait PATTERN [tries of 0.5 s]
 	ls_st | grep -q "$1"
 }
 lessons_up
-ls_wait '"lessons":"open".*"moving":false' && pass "lessons: a first login unrolls the scroll at lesson 1" \
+ls_wait '"lessons":"open".*"moving":false' && pass "lessons: a first login (session.log already there) unrolls the scroll at lesson 1" \
 	|| fail "lessons: not shown on a first login: $(ls_st)"
+desk-ctl binds 2>/dev/null | grep -q '^SUPER+F1  lessons keys' && pass "lessons: desk-ctl binds lists their Super+F1" \
+	|| fail "lessons: Super+F1 not in desk-ctl binds"
+ls_st | grep -q '"keys":true' && desk-ctl do drawer >/dev/null && sleep 1.5 \
+	&& ls_st | grep -q '"keys":false' && desk-ctl do drawer >/dev/null && sleep 1.5 \
+	&& ls_st | grep -q '"keys":true' && pass "lessons: the scroll leaves Escape and Enter to the drawer while it is out" \
+	|| fail "lessons: the scroll kept the keys over the drawer: $(ls_st)"
 grim /out/lessons-1-first.png 2>/dev/null
 foot -T lesson >/dev/null 2>&1 &
 ls_wait '"lesson":2,.*"marks":"S' 60 && pass "lessons: a real terminal sealed lesson 1 and the scroll rolled on" \
@@ -213,11 +223,21 @@ lessons_up
 sleep 12
 ls_st | grep -q '"lessons":"off"' && [ "$(grep -c 'the scroll unrolls' /out/desk-lessons.log)" = "$unrolled" ] \
 	&& pass "lessons: the next login does not show them" || fail "lessons: shown again: $(ls_st)"
+desk-ctl binds 2>/dev/null | grep -q 'lessons keys' && fail "lessons: Super+F1 listed while they are put away" \
+	|| pass "lessons: Super+F1 is not theirs while they are put away"
+foot -T before-replay >/dev/null 2>&1 &
+sleep 3
 desk-ctl do lessons >/dev/null; ls_wait '"lessons":"open".*"lesson":1,.*"moving":false' 20 \
 	&& pass "lessons: desk-ctl do lessons replays them" || fail "lessons: replay: $(ls_st)"
+sleep 2.5
+ls_st | grep -q '"lesson":1,.*"marks":"\.\.\.\.\.\.\.\.\.\."' \
+	&& pass "lessons: a replay waits for a terminal opened now (not one from before)" \
+	|| fail "lessons: the replay sealed lesson 1 by itself: $(ls_st)"
 desk-ctl do lessons finish >/dev/null; ls_wait '"lessons":"certificate".*"moving":false' 30 \
 	&& grep -q '^menkyo = ' "$XDG_STATE_HOME/desk/lessons" && pass "lessons: all done gives the menkyo" \
 	|| fail "lessons: certificate: $(ls_st)"
+ls_st | grep -q '"marks":"KKKKKKKKKK"' && pass "lessons: finish marks what was not done as skipped, not sealed" \
+	|| fail "lessons: finish faked seals: $(ls_st)"
 grim /out/lessons-4-menkyo.png 2>/dev/null
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-lessons.log | grep -q '^0$' \

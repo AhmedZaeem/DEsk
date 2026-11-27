@@ -24531,6 +24531,13 @@ struct wlr_scene_tree *desk_lessons_top(const struct desk_server *server)
 {
 	return server->layer_top;
 }
+
+bool desk_lessons_keys_elsewhere(const struct desk_server *server)
+{
+	/* a view turned to, the drawer out (and its card of looks), a pulled card,
+	 * the switcher, the snip: each reads Escape and Enter itself */
+	return desk_busy(server) || server->lk_open || card_out(server);
+}
 /* ---- (the dojo's lessons) ---- */
 
 /* A key pressed: the bind for it, if shell.conf has one. syms as typed, and
@@ -24674,6 +24681,11 @@ static int ctl_readable(int fd, uint32_t mask, void *data)
 			char bl[TILE_CMD_MAX + 128];
 			tile_bind_format(&tc->binds[i], bl, sizeof bl);
 			fprintf(f, "%s\n", bl);
+		}
+		/* Red Ronin: the dojo's lessons' own key, while their scroll is out */
+		char ll[128];
+		if (desk_lessons_key_line(c->server, ll, sizeof ll)) {
+			fprintf(f, "%s\n", ll);
 		}
 	} else if (!strncmp(cmd, "do lessons", 10) && (cmd[10] == '\0' || cmd[10] == ' ')) {
 		/* Red Ronin: the dojo's lessons (src/lessons.c); an error is written as one */

@@ -50,7 +50,7 @@ enum lessons_colour {
 	INK_FIBRE,        /* fibres in it, darker ones */
 	INK_SUMI,         /* text: titles, the lines */
 	INK_SUMI_SOFT,    /* the sensei's line, notes */
-	INK_SUMI_FAINT,   /* the smallest notes (still 4.5:1 on the washi) */
+	INK_SUMI_FAINT,   /* the smallest notes (still 4.5:1 on the washi, in the lamp's falloff) */
 	INK_PENCIL,       /* the pencilled square a seal goes in; not text */
 	INK_SHU,          /* the seal's cinnabar */
 	INK_SHU_DARK,     /* its worn edge; vermilion text on washi (5:1) */
@@ -70,8 +70,10 @@ static const double RONIN_NIGHT[INK_COUNT][4] = {
 	[INK_WASHI_EDGE] = { 0.874, 0.839, 0.772, 1.0 }, /* #DFD6C5 */
 	[INK_FIBRE] = { 0.50, 0.43, 0.33, 0.12 },
 	[INK_SUMI] = { 0.118, 0.102, 0.090, 1.0 },       /* #1E1A17: 15:1 on the washi */
-	[INK_SUMI_SOFT] = { 0.290, 0.251, 0.216, 1.0 },  /* #4A4037: 8:1 */
-	[INK_SUMI_FAINT] = { 0.400, 0.357, 0.310, 1.0 }, /* #665B4F: 5.6:1 */
+	/* (the lamp falls off towards the desk's edges: the paper is shown as dark as
+	 * about #ADA89F at the scroll's right end, and these are reckoned there) */
+	[INK_SUMI_SOFT] = { 0.247, 0.212, 0.180, 1.0 },  /* #3F362E: 6.4:1 there, 9.4:1 lit */
+	[INK_SUMI_FAINT] = { 0.290, 0.251, 0.212, 1.0 }, /* #4A4036: 5.7:1 there, 8.3:1 lit */
 	[INK_PENCIL] = { 0.55, 0.50, 0.44, 0.75 },
 	[INK_SHU] = { 0.780, 0.090, 0.080, 1.0 },        /* as the window's seal (draw.c) */
 	[INK_SHU_DARK] = { 0.620, 0.090, 0.070, 1.0 },   /* #9E1712: 6:1 */
@@ -198,15 +200,18 @@ static struct {
 	double anim_t0, anim_dur;
 	enum after after;
 	int wind_from;         /* the section being wound away */
+	unsigned wind_steps;   /* its steps, as they were done */
 	bool stamped_this;     /* the section in hand shows its seal (sealed or left out) */
 	enum btn hover;
 	bool hand_shaped;
 	bool keys;             /* the scroll had the keys when last drawn */
 	bool f1_held;
 	uint32_t taken_key;    /* a keycode whose release is ours too */
-	struct wlr_scene_buffer *node, *cert_node;
 	enum phase cert_back;  /* what the certificate goes back to: off, or rolled at the corner */
 	struct wl_event_source *timer;
+	struct wl_event_source *warm_timer;
+	int warm_next;         /* the next piece of the warming (warm_cb), -1 none to do */
+	int warm_stage;        /* (within a piece done over several moments) */
 	double ready_seen;     /* when the room was first seen ready, 0 not yet */
 	/* where things are, as last laid out (layout coordinates) */
 	struct desk_lessons_facts f;
@@ -217,11 +222,17 @@ static struct {
 	struct box cert;
 	struct box btn[BT_PAPER + 1];
 	int reserving;         /* RESERVE_*: what the windows keep clear of */
+	bool rolled_here;      /* rolled up at the corner in this login (not left so at the last) */
 } L;
 
 enum { RESERVE_NONE, RESERVE_BOTTOM, RESERVE_RIGHT };
 
 static void lessons_timer_arm(struct desk_server *server, int ms);
+/* what warm_cb makes ready, from piece: 0.. before the first unroll; WARM_LESSON..
+ * while a lesson waits to be done, its seal and its sealed section; WARM_CERT..
+ * after the last lesson, the certificate */
+enum { WARM_FIRST = 0, WARM_LESSON = 20, WARM_CERT = 30 };
+static void warm_begin(struct desk_server *server, int first_piece, int after_ms);
 static void paint(struct desk_server *server);
 static void reserve_update(struct desk_server *server);
 static void step_check(struct desk_server *server, const struct tile_action *a, bool ok,
@@ -244,10 +255,32 @@ static bool state_dir(char *out, size_t n)
 	return true;
 }
 
-/* Whether this desk had been used before this login: anything already kept
- * in its state directory when the process started (before it writes there
- * itself). An existing desk is not taught over: its owner has the row in
- * Shell Settings for that. */
+/* What is written in the state directory from outside the desk, before it
+ * starts: desk-session's log (session.log, opened by the shell before desk is
+ * run, and the one before it), install_session.sh's install.log, and
+ * desk-session's look-given. A first login already has these, so they say
+ * nothing of whether the desk has been used. */
+static char g_existing_by[64];   /* what said so, for the log */
+
+static bool written_before_desk(const char *name)
+{
+	static const char *const OUTSIDE[] = { "session.log", "install.log", "look-given", NULL };
+	for (int i = 0; OUTSIDE[i]; i++) {
+		size_t n = strlen(OUTSIDE[i]);
+		/* (and session.log.old, install.log.1 ...) */
+		if (!strncmp(name, OUTSIDE[i], n) && (name[n] == '\0' || name[n] == '.')) {
+			return true;
+		}
+	}
+	size_t n = strlen(name);
+	return n > 4 && !strcmp(name + n - 4, ".log");
+}
+
+/* Whether this desk had been used before this login: anything the desk itself
+ * keeps in its state directory there when the process started (before it
+ * writes there itself) -- not what the login wrapper or the installer put
+ * there. An existing desk is not taught over: its owner has the row in Shell
+ * Settings for that. */
 __attribute__((constructor)) static void lessons_existing_at_start(void)
 {
 	char dir[512];
@@ -260,7 +293,8 @@ __attribute__((constructor)) static void lessons_existing_at_start(void)
 	}
 	struct dirent *e;
 	while ((e = readdir(d))) {
-		if (e->d_name[0] != '.') {
+		if (e->d_name[0] != '.' && !written_before_desk(e->d_name)) {
+			snprintf(g_existing_by, sizeof g_existing_by, "%.63s", e->d_name);
 			L.existing = true;
 			break;
 		}
@@ -333,8 +367,8 @@ static void state_load(void)
 	FILE *f = fopen(path, "re");
 	if (!f) {
 		if (L.existing) {
-			wlr_log(WLR_INFO, "lessons: a desk already in use; not shown (Shell Settings, "
-				"LESSONS, or desk-ctl do lessons)");
+			wlr_log(WLR_INFO, "lessons: a desk already in use (it keeps %s); not shown (Shell "
+				"Settings, The dojo's lessons, or desk-ctl do lessons)", g_existing_by);
 			L.phase = PH_OFF;
 			state_save();
 		} else {
@@ -608,12 +642,125 @@ static PangoLayout *text_layout(cairo_t *cr, enum desk_font font, const char *te
 	return pl;
 }
 
+/* Parts of a section (warm_cb draws them one at a time, to open its faces and
+ * set its glyphs ahead in slices): what is drawn is what is in g_only. */
+enum { SEC_RIGHT = 1, SEC_LEFT = 2, SEC_TITLE = 4, SEC_STEPS = 8, SEC_ALL = 15 };
+static unsigned g_only = SEC_ALL, g_part = SEC_ALL;
+static bool g_warming;     /* drawn ahead, as the scroll will be shown */
+static bool g_warm_keys;   /* (so: with its keys, or without) */
+/* warm_cb's list of the words a picture sets, taken down rather than set */
+enum { RECORDS = 72 };
+static struct {
+	int font, weight;
+	double size, maxw;
+	char *text;
+} g_rec[RECORDS];
+static int g_nrec, g_rec_done;
+static bool g_record;
+
+static void records_drop(void)
+{
+	for (int k = 0; k < g_nrec; k++) {
+		free(g_rec[k].text);
+	}
+	g_nrec = g_rec_done = 0;
+}
+
+static void record(enum desk_font font, const char *text, double size, PangoWeight weight,
+	double maxw)
+{
+	for (int k = 0; k < g_nrec; k++) {
+		if (g_rec[k].font == (int)font && g_rec[k].weight == (int)weight && g_rec[k].size == size
+			&& g_rec[k].maxw == maxw && !strcmp(g_rec[k].text, text)) {
+			return;
+		}
+	}
+	if (g_nrec < RECORDS && (g_rec[g_nrec].text = strdup(text))) {
+		g_rec[g_nrec].font = (int)font;
+		g_rec[g_nrec].weight = (int)weight;
+		g_rec[g_nrec].size = size;
+		g_rec[g_nrec].maxw = maxw;
+		g_nrec++;
+	}
+}
+
+/* Layouts kept: a section is measured and then drawn, and drawn again whenever
+ * a mark or the keys change, with nearly all its words as they were; set once,
+ * they are only laid down after that. Known by everything that sets them. */
+enum { LAYOUTS_KEPT = 128 };
+static struct {
+	PangoLayout *pl;
+	char *text;
+	int font, weight;
+	double size, maxw;
+	unsigned age;
+} g_lay[LAYOUTS_KEPT];
+static unsigned g_lay_age;
+
+static void layouts_drop(void)
+{
+	for (int k = 0; k < LAYOUTS_KEPT; k++) {
+		if (g_lay[k].pl) {
+			g_object_unref(g_lay[k].pl);
+			free(g_lay[k].text);
+		}
+	}
+	memset(g_lay, 0, sizeof g_lay);
+}
+
+/* a layout of this text, kept or set now; the caller unrefs it */
+static PangoLayout *text_layout_kept(cairo_t *cr, enum desk_font font, const char *text,
+	double size, PangoWeight weight, double maxw)
+{
+	int oldest = 0;
+	for (int k = 0; k < LAYOUTS_KEPT; k++) {
+		if (g_lay[k].pl && g_lay[k].font == (int)font && g_lay[k].weight == (int)weight
+			&& g_lay[k].size == size && g_lay[k].maxw == maxw && !strcmp(g_lay[k].text, text)) {
+			g_lay[k].age = ++g_lay_age;
+			/* (the context follows this cairo's scale; a move alone changes nothing) */
+			pango_cairo_update_layout(cr, g_lay[k].pl);
+			return g_object_ref(g_lay[k].pl);
+		}
+		if (!g_lay[k].pl || (g_lay[oldest].pl && g_lay[k].age < g_lay[oldest].age)) {
+			oldest = k;
+		}
+	}
+	PangoLayout *pl = text_layout(cr, font, text, size, weight, maxw);
+	char *copy = strdup(text);
+	if (!copy) {
+		return pl;
+	}
+	if (g_lay[oldest].pl) {
+		g_object_unref(g_lay[oldest].pl);
+		free(g_lay[oldest].text);
+	}
+	g_lay[oldest].pl = g_object_ref(pl);
+	g_lay[oldest].text = copy;
+	g_lay[oldest].font = (int)font;
+	g_lay[oldest].weight = (int)weight;
+	g_lay[oldest].size = size;
+	g_lay[oldest].maxw = maxw;
+	g_lay[oldest].age = ++g_lay_age;
+	return pl;
+}
+
 /* text with its top left at x, y; its size back */
 static void text_at(cairo_t *cr, enum desk_font font, const char *text, double size,
 	PangoWeight weight, double maxw, double x, double y, enum lessons_colour ink, double alpha,
 	double *w, double *h)
 {
-	PangoLayout *pl = text_layout(cr, font, text, size, weight, maxw);
+	if (g_record) {
+		/* (only taken down: sizes made up, which is all right for a list) */
+		record(font, text, size, weight, maxw);
+		if (w) {
+			*w = size * 0.5 * (double)strlen(text);
+		}
+		if (h) {
+			*h = size * 1.3;
+		}
+		return;
+	}
+	PangoLayout *pl = text_layout_kept(cr, font, text, size, weight, maxw);
 	int pw, ph;
 	pango_layout_get_pixel_size(pl, &pw, &ph);
 	if (w) {
@@ -622,7 +769,7 @@ static void text_at(cairo_t *cr, enum desk_font font, const char *text, double s
 	if (h) {
 		*h = ph;
 	}
-	if (ink != INK_COUNT) {
+	if (ink != INK_COUNT && (g_only & g_part)) {
 		cairo_move_to(cr, x, y);
 		lessons_ink(cr, ink, alpha);
 		pango_cairo_show_layout(cr, pl);
@@ -771,6 +918,9 @@ static struct {
 
 static void washi(cairo_t *cr, double x, double y, double w, double h, uint32_t seed)
 {
+	if (g_record) {
+		return;   /* (only the words are being taken down) */
+	}
 	double sc = L.f.scale > 0 ? L.f.scale : 1.0;
 	int k = 0;
 	for (; k < 2; k++) {
@@ -800,6 +950,16 @@ static void washi(cairo_t *cr, double x, double y, double w, double h, uint32_t 
 	blit(cr, g_washi[k].surf, x, y);
 }
 
+/* the scroll's paper made ahead (warm_cb) */
+static void washi_warm(void)
+{
+	cairo_surface_t *t = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+	cairo_t *c = cairo_create(t);
+	washi(c, 0, 0, L.paper.w, L.paper.h, 0x9e3779b9u);
+	cairo_destroy(c);
+	cairo_surface_destroy(t);
+}
+
 /* a soft shadow under a box lying on the desk: offset towards the front, its
  * edge blurred by a few widening steps */
 static void shadow(cairo_t *cr, double x, double y, double w, double h, double r, double depth)
@@ -818,30 +978,71 @@ static void shadow(cairo_t *cr, double x, double y, double w, double h, double r
 	cairo_restore(cr);
 }
 
+/* A seal's square as the stone left it on the paper: its edge not quite straight
+ * where the stone is worn and the paste took unevenly, its corners eased. inset
+ * is how far in from the square of side s (centred on 0, 0). */
+static void worn_square(cairo_t *cr, double s, double inset, uint32_t seed)
+{
+	double h = s / 2 - inset, rc = s * 0.07;
+	uint32_t r = seed * 2654435761u + 1u;
+	enum { PER_SIDE = 9 };
+	for (int side = 0; side < 4; side++) {
+		for (int k = 0; k < PER_SIDE; k++) {
+			double t = (double)k / PER_SIDE;
+			double along = -h + rc + t * (2 * h - 2 * rc);
+			double wob = (rnd(&r) - 0.55) * s * 0.018;
+			double x, y;
+			switch (side) {
+			case 0: x = along; y = -h - wob; break;
+			case 1: x = h + wob; y = along; break;
+			case 2: x = -along; y = h + wob; break;
+			default: x = -h - wob; y = -along; break;
+			}
+			if (side == 0 && k == 0) {
+				cairo_move_to(cr, x, y);
+			} else {
+				cairo_line_to(cr, x, y);
+			}
+		}
+		/* round the corner to the next side */
+		static const double CX[4] = { 1, 1, -1, -1 }, CY[4] = { -1, 1, 1, -1 };
+		double cxk = CX[side] * (h - rc), cyk = CY[side] * (h - rc);
+		double a0 = (side - 1) * M_PI / 2;
+		cairo_arc(cr, cxk, cyk, rc, a0, a0 + M_PI / 2);
+	}
+	cairo_close_path(cr);
+}
+
 /* A seal pressed in cinnabar: the characters cut out of it (hakubun) or left
  * standing (shubun, with a border), its paste uneven at the edge as a seal
  * pressed by hand is. size is its side. */
 static void seal(cairo_t *cr, double cx, double cy, double size, const char *chars, bool shubun,
 	uint32_t seed, double alpha)
 {
+	if (g_record) {
+		return;
+	}
 	double tilt = (((seed >> 4) % 1000) / 1000.0 - 0.5) * 0.09;
 	cairo_save(cr);
 	cairo_translate(cr, cx, cy);
 	cairo_rotate(cr, tilt);
-	double s = size, h = s / 2;
+	double s = size;
 	int n = 0;
 	for (const unsigned char *p = (const unsigned char *)chars; *p; p++) {
 		n += (*p & 0xc0) != 0x80;
 	}
 	if (!shubun) {
-		rounded(cr, -h, -h, s, s, s * 0.08);
+		worn_square(cr, s, 0, seed);
 		lessons_ink(cr, INK_SHU, 0.93 * alpha);
 		cairo_fill(cr);
 	} else {
-		cairo_set_line_width(cr, s * 0.07);
-		rounded(cr, -h + s * 0.04, -h + s * 0.04, s * 0.92, s * 0.92, s * 0.05);
+		/* the border cut standing: the outer and inner edge each worn its own way */
+		cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+		worn_square(cr, s, s * 0.005, seed);
+		worn_square(cr, s, s * 0.075, seed ^ 0x9e37u);
 		lessons_ink(cr, INK_SHU, 0.93 * alpha);
-		cairo_stroke(cr);
+		cairo_fill(cr);
+		cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
 	}
 	/* the characters, one above the other (two: side by side, read from the right) */
 	enum lessons_colour ink = shubun ? INK_SHU : INK_WASHI;
@@ -877,8 +1078,25 @@ static void seal(cairo_t *cr, double cx, double cy, double size, const char *cha
 		cairo_new_path(cr);
 		g_object_unref(pl);
 	}
-	/* where the paste did not take */
+	/* where the stone was pressed less hard: the paste thinner in a patch or two */
 	uint32_t r = seed;
+	cairo_save(cr);
+	worn_square(cr, s, 0, seed);
+	cairo_clip(cr);
+	for (int i = 0; i < 3; i++) {
+		double px = (rnd(&r) - 0.5) * s * 0.8, py = (rnd(&r) - 0.5) * s * 0.8;
+		double rr = s * (0.14 + 0.16 * rnd(&r));
+		cairo_pattern_t *g = cairo_pattern_create_radial(px, py, 0, px, py, rr);
+		const double *w = RONIN_NIGHT[INK_WASHI];
+		cairo_pattern_add_color_stop_rgba(g, 0, w[0], w[1], w[2], 0.20 * alpha);
+		cairo_pattern_add_color_stop_rgba(g, 1, w[0], w[1], w[2], 0.0);
+		cairo_arc(cr, px, py, rr, 0, 2 * M_PI);
+		cairo_set_source(cr, g);
+		cairo_fill(cr);
+		cairo_pattern_destroy(g);
+	}
+	cairo_restore(cr);
+	/* where the paste did not take */
 	for (int i = 0; i < 22; i++) {
 		double px = (rnd(&r) - 0.5) * s * 0.94, py = (rnd(&r) - 0.5) * s * 0.94;
 		cairo_arc(cr, px, py, s * (0.004 + 0.008 * rnd(&r)), 0, 2 * M_PI);
@@ -1192,8 +1410,10 @@ static void shown_for(struct desk_server *server, int i, struct shown *s)
 		s->nsteps = 1;
 		snprintf(s->note, sizeof s->note, "to unroll every key in force. desk-ctl binds prints "
 			"them too.");
-		s->primary = "Finish";
-		s->primary_mark = MK_SKIPPED;
+		/* read and understood, as the lock's: until rr/tools' key scroll is in
+		 * (and then pressing it seals this by itself) Super+/ may do nothing */
+		s->primary = "Understood";
+		s->primary_mark = MK_SEALED;
 		break;
 	}
 	default:
@@ -1228,10 +1448,34 @@ static bool scroll_has_keys(struct desk_server *server)
 		return false;
 	}
 	struct wlr_seat *seat = desk_seat(server);
-	return seat && !seat->keyboard_state.focused_surface && !desk_covered(server);
+	return seat && !seat->keyboard_state.focused_surface && !desk_covered(server)
+		&& !desk_lessons_keys_elsewhere(server);
 }
 
-/* set while section_pic draws a section to keep: its seal is left off, to be pressed over */
+/* Super+F1 is the lessons' while they are not put away -- unless shell.conf
+ * binds it to something of its own, which wins as a bind does. */
+static bool f1_ours(struct desk_server *server)
+{
+	/* (drawn ahead while waiting, it is drawn as it will be once the scroll is out) */
+	if (L.phase == PH_OFF || (L.phase == PH_WAITING && !g_warming)) {
+		return false;
+	}
+	uint32_t sym = XKB_KEY_F1;
+	return !tile_bind_find(desk_lessons_binds(server), WLR_MODIFIER_LOGO, &sym, 1);
+}
+
+bool desk_lessons_key_line(struct desk_server *server, char *out, size_t n)
+{
+	state_load();
+	if (!f1_ours(server)) {
+		return false;
+	}
+	/* as tile_bind_format writes a bind; `desk-ctl do lessons keys` does the same */
+	snprintf(out, n, "SUPER+F1  lessons keys");
+	return true;
+}
+
+/* set while section_get draws a section to keep: its seal is left off, to be pressed over */
 static bool g_seal_over;
 
 /* a word to press on the paper, and the keys it is pressed with */
@@ -1287,8 +1531,9 @@ static void section(cairo_t *cr, struct desk_server *server, int i, double x0, d
 	double u = L.u;
 	struct shown s;
 	shown_for(server, i, &s);
-	bool keys = scroll_has_keys(server);
+	bool keys = g_warming ? g_warm_keys : scroll_has_keys(server);
 	double pad = 22 * u;
+	g_part = SEC_RIGHT;
 	/* right: the lesson's number, big, and its word under it */
 	double rc = 118 * u, rx = x1 - pad - rc;
 	double nw, nh;
@@ -1303,11 +1548,11 @@ static void section(cairo_t *cr, struct desk_server *server, int i, double x0, d
 	text_at(cr, DESK_FONT_PRINT, LESSONS[i].term, 17 * u, PANGO_WEIGHT_NORMAL, 0,
 		rx + (rc - tw) / 2, ty, INK_SUMI_SOFT, 1.0, NULL, NULL);
 	double rw2;
-	double rfs = fmax(11.0, 12.5 * u);
+	double rfs = fmax(12.0, 13 * u);
 	text_at(cr, DESK_FONT_PRINT, LESSONS[i].reading, rfs, PANGO_WEIGHT_NORMAL, 0, 0, 0,
 		INK_COUNT, 1, &rw2, NULL);
 	text_at(cr, DESK_FONT_PRINT, LESSONS[i].reading, rfs, PANGO_WEIGHT_NORMAL, 0,
-		rx + (rc - rw2) / 2, ty + th + 1 * u, INK_SUMI_FAINT, 1.0, NULL, NULL);
+		rx + (rc - rw2) / 2, ty + th + 1 * u, INK_SUMI_SOFT, 1.0, NULL, NULL);
 	/* the ten, under it: each a small square, sealed ones filled */
 	double sq = 7 * u, sg = 3.4 * u, rowx = rx + (rc - (10 * sq + 9 * sg)) / 2;
 	double rowy = y0 + ph - 14 * u - sq;
@@ -1339,11 +1584,12 @@ static void section(cairo_t *cr, struct desk_server *server, int i, double x0, d
 	cairo_stroke(cr);
 
 	/* left: the seal's place, and the buttons */
+	g_part = SEC_LEFT;
 	double lc = 240 * u, lx = x0 + pad;
 	double ss = 74 * u, scx = lx + lc - ss / 2 - 6 * u, scy = y0 + 18 * u + ss / 2;
 	char m = L.marks[i];
 	if (L.stamped_this && m == MK_SEALED) {
-		/* (section_pic presses it over the kept picture) */
+		/* (the seal is a part of its own, pressed over the kept picture) */
 		if (!g_seal_over) {
 			double k = 1.0 + 0.14 * (1.0 - ease_out(stamp_t));
 			seal(cr, scx, scy, ss * 0.86 * k, "\xe6\xb5\xaa", false, hash_str(LESSONS[i].title, 7),
@@ -1375,7 +1621,7 @@ static void section(cairo_t *cr, struct desk_server *server, int i, double x0, d
 	double rowh = nb > 3 ? 25 * u : 30 * u;
 	for (int b = 0; b < nb; b++) {
 		double yy = by + b * rowh;
-		/* (drawn as the hand is not over it: section_pic lays a hovered one over) */
+		/* (drawn as the hand is not over it: paint_scroll lays a hovered one over) */
 		double w = button_draw(cr, &B[b], bx, yy, bh, bfs, keys, false);
 		if (keep) {
 			L.btn[B[b].id] = (struct box){ bx - 4 * u, yy - 2 * u, w + 8 * u, bh + 4 * u };
@@ -1386,16 +1632,18 @@ static void section(cairo_t *cr, struct desk_server *server, int i, double x0, d
 	}
 	/* how the scroll gets the keys, when it has not got them */
 	if (!keys) {
-		struct combo f1;
-		combo_from(TILE_MOD_LOGO, XKB_KEY_F1, &f1);
+		/* (Super+F1, unless shell.conf has it for something else: then a click) */
+		bool f1 = f1_ours(server);
+		struct combo f1c;
+		combo_from(TILE_MOD_LOGO, XKB_KEY_F1, &f1c);
 		double ch = 20 * u, hy = y0 + ph - 12 * u - ch;
-		double kw = combo_draw(cr, &f1, lx, hy, ch, true);
+		double kw = f1 ? combo_draw(cr, &f1c, lx, hy, ch, true) : -7 * u;
 		double hw, hh;
-		const char *hint = "for the scroll's keys";
-		double hfs = fmax(11.5, 13 * u);
+		const char *hint = f1 ? "for the scroll's keys" : "A click on the paper gives it the keys";
+		double hfs = fmax(12.5, 13.5 * u);
 		text_at(cr, DESK_FONT_PRINT, hint, hfs, PANGO_WEIGHT_NORMAL, 0, 0, 0, INK_COUNT, 1, &hw, &hh);
 		text_at(cr, DESK_FONT_PRINT, hint, hfs, PANGO_WEIGHT_NORMAL, 0, lx + kw + 7 * u,
-			hy + (ch - hh) / 2, INK_SUMI_FAINT, 1.0, NULL, NULL);
+			hy + (ch - hh) / 2, INK_SUMI_SOFT, 1.0, NULL, NULL);
 	}
 	cairo_move_to(cr, lx + lc + 8 * u, y0 + 18 * u);
 	cairo_line_to(cr, lx + lc + 8 * u, y0 + ph - 18 * u);
@@ -1404,6 +1652,7 @@ static void section(cairo_t *cr, struct desk_server *server, int i, double x0, d
 	cairo_stroke(cr);
 
 	/* the middle: the title, the sensei's line, what to do */
+	g_part = SEC_TITLE;
 	double cx0 = lx + lc + 30 * u, cx1 = rx - 26 * u, cw = cx1 - cx0;
 	double y = y0 + 15 * u;
 	double tw2, th2;
@@ -1415,6 +1664,7 @@ static void section(cairo_t *cr, struct desk_server *server, int i, double x0, d
 		1.0, &lw, &lh);
 	y += lh + 11 * u;
 	/* the steps, one after another along a line, wrapping */
+	g_part = SEC_STEPS;
 	double capH = 24 * u, fs = 16.5 * u, x = cx0, rowH = capH + 9 * u;
 	for (int k = 0; k < s.nsteps; k++) {
 		const struct step *st = &s.steps[k];
@@ -1505,6 +1755,7 @@ static void section(cairo_t *cr, struct desk_server *server, int i, double x0, d
 				INK_SUMI_FAINT, 1.0, NULL, NULL);
 		}
 	}
+	g_part = SEC_ALL;
 }
 
 /* ================================================================
@@ -1549,6 +1800,7 @@ static void seal_spot(double x0, double y0, double *cx, double *cy, double *ss)
 
 static void pics_drop(void)
 {
+	layouts_drop();
 	for (int k = 0; k < PIC_SLOTS; k++) {
 		if (g_pics[k].surf) {
 			cairo_surface_destroy(g_pics[k].surf);
@@ -1557,27 +1809,32 @@ static void pics_drop(void)
 	}
 }
 
-/* A section with its paper, from the kept picture when it has not changed;
- * as section() (with the paper under it), at x0, y0, pw by ph. */
-static void section_pic(cairo_t *cr, struct desk_server *server, int i, double x0, double y0,
-	double pw, double ph, bool keep, double stamp_t)
+/* A lesson's section with its paper, as it shows with these steps done and
+ * stamped or not: from the kept pictures when it has not changed, else drawn
+ * (as section() draws it, the seal left off) and kept. */
+static struct pic *section_get(struct desk_server *server, int i, unsigned steps, bool stamped,
+	double pw, double ph)
 {
 	double sc = L.f.scale > 0 ? L.f.scale : 1.0;
-	/* a sealed section is kept without its seal, which is pressed over it (on
-	 * its way down while stamp_t < 1) */
-	bool sealed = L.stamped_this && L.marks[i] == MK_SEALED;
-	bool stamped = L.stamped_this;
+	/* what section() reads of the lesson in hand, as this section has it */
+	int cur_saved = L.cur;
+	unsigned steps_saved = L.steps;
+	bool st_saved = L.stamped_this;
+	L.cur = i;
+	L.steps = steps;
+	L.stamped_this = stamped;
 	struct shown sh;
 	shown_for(server, i, &sh);
-	bool keys = scroll_has_keys(server);
+	bool keys = g_warming ? g_warm_keys : scroll_has_keys(server);
 	uint32_t key = hash_bytes(&sh, sizeof sh, 2166136261u);
-	struct { int i; unsigned steps; bool stamped, keys; char marks[N_LESSONS + 1];
+	struct { int i; unsigned steps; bool stamped, keys, f1; char marks[N_LESSONS + 1];
 		double pw, ph, sc, u; } kv;
 	memset(&kv, 0, sizeof kv);
 	kv.i = i;
-	kv.steps = L.steps;
+	kv.steps = steps;
 	kv.stamped = stamped;
 	kv.keys = keys;
+	kv.f1 = f1_ours(server);
 	memcpy(kv.marks, L.marks, sizeof kv.marks);
 	kv.pw = pw;
 	kv.ph = ph;
@@ -1609,12 +1866,9 @@ static void section_pic(cairo_t *cr, struct desk_server *server, int i, double x
 		washi(c2, 0, 0, pw, ph, 0x9e3779b9u);
 		struct box saved[BT_PAPER + 1];
 		memcpy(saved, L.btn, sizeof saved);
-		bool st_saved = L.stamped_this;
-		L.stamped_this = stamped;
 		g_seal_over = true;
 		section(c2, server, i, 0, pw, 0, ph, true, 1.0);
 		g_seal_over = false;
-		L.stamped_this = st_saved;
 		memcpy(pc->btn, L.btn, sizeof pc->btn);
 		memcpy(pc->def, g_btn_def, sizeof pc->def);
 		memcpy(pc->at, g_btn_at, sizeof pc->at);
@@ -1622,55 +1876,180 @@ static void section_pic(cairo_t *cr, struct desk_server *server, int i, double x
 		cairo_destroy(c2);
 		cairo_surface_flush(pc->surf);
 	}
+	L.cur = cur_saved;
+	L.steps = steps_saved;
+	L.stamped_this = st_saved;
 	pc->age = ++g_pic_age;
-	blit(cr, pc->surf, x0, y0);
-	if (keep) {
-		for (int b = 0; b <= BT_PAPER; b++) {
-			struct box bb = pc->btn[b];
-			L.btn[b] = bb.w > 0 ? (struct box){ bb.x + x0, bb.y + y0, bb.w, bb.h }
-				: (struct box){ 0, 0, 0, 0 };
-		}
-	}
-	/* the button the hand is over: its paper laid again, and it drawn lit */
-	if (keep && L.hover >= BT_PRIMARY && L.hover <= BT_SKIP_ALL && pc->btn[L.hover].w > 0) {
-		struct box bb = pc->btn[L.hover];
-		cairo_save(cr);
-		cairo_rectangle(cr, x0 + bb.x, y0 + bb.y, bb.w, bb.h);
-		cairo_clip(cr);
-		washi(cr, x0, y0, pw, ph, 0x9e3779b9u);
-		button_draw(cr, &pc->def[L.hover], x0 + pc->at[L.hover][0], y0 + pc->at[L.hover][1],
-			25 * L.u, 15.5 * L.u, keys, true);
-		cairo_restore(cr);
-	}
-	if (sealed) {
-		double cx, cy, ss;
-		seal_spot(x0, y0, &cx, &cy, &ss);
-		double k = 1.0 + 0.14 * (1.0 - ease_out(stamp_t));
-		seal(cr, cx, cy, ss * 0.86 * k, "\xe6\xb5\xaa", false, hash_str(LESSONS[i].title, 7), 1.0);
-	}
+	return pc;
 }
 
 /* While a seal sits for a beat (nothing moving), the next lesson's section is
- * drawn ahead, so the paper winding on to it costs only a copy. */
+ * drawn ahead, so the paper winding on to it costs nothing to draw. */
 static void prewarm_next(struct desk_server *server)
 {
 	if (L.cur + 1 >= N_LESSONS || L.paper.w <= 0) {
 		return;
 	}
-	cairo_surface_t *t = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
-	cairo_t *c = cairo_create(t);
-	int cur = L.cur;
-	unsigned steps = L.steps;
-	bool st = L.stamped_this;
-	L.cur = cur + 1;
-	L.steps = 0;
-	L.stamped_this = false;
-	section_pic(c, server, L.cur, 0, 0, L.paper.w, L.paper.h, false, 0.0);
-	L.cur = cur;
-	L.steps = steps;
-	L.stamped_this = st;
-	cairo_destroy(c);
-	cairo_surface_destroy(t);
+	(void)section_get(server, L.cur + 1, 0, false, L.paper.w, L.paper.h);
+}
+
+/* ================================================================
+ * In the scene: each part of the scroll (and of the certificate) a picture
+ * of its own, made when what it shows changes and otherwise only moved and
+ * cropped -- so a frame of the paper unrolling, winding on or rolling up
+ * paints nothing but the small roller, and the seal once as it comes down.
+ * ================================================================ */
+
+struct part {
+	struct wlr_scene_buffer *b;
+	uint32_t key;          /* what is on it (0: nothing yet) */
+	int pw, ph;            /* its pixels */
+};
+
+/* (a seal has two parts: at rest, and a little bigger as it comes down -- both
+ * drawn ahead, so the press itself draws nothing) */
+enum { SP_BASE, SP_SEC_IN, SP_SEC, SP_SEAL, SP_SEAL_BIG, SP_HOVER, SP_ROLL, SP_N };
+enum { CP_SHADOW, CP_BODY, CP_SEAL, CP_SEAL_BIG, CP_ROD_TOP, CP_ROD_BOT, CP_N };
+
+static struct { struct wlr_scene_tree *tree; struct part p[SP_N]; } S;   /* the scroll */
+static struct { struct wlr_scene_tree *tree; struct part p[CP_N]; } C;   /* the certificate */
+
+static struct wlr_scene_tree *parts_tree(struct wlr_scene_tree **tree, struct wlr_scene_tree *parent)
+{
+	if (!parent) {
+		return NULL;
+	}
+	if (!*tree) {
+		*tree = wlr_scene_tree_create(parent);
+	} else if ((*tree)->node.parent != parent) {
+		wlr_scene_node_reparent(&(*tree)->node, parent);
+	}
+	return *tree;
+}
+
+static void parts_drop(struct wlr_scene_tree **tree, struct part *p, int n)
+{
+	if (*tree) {
+		wlr_scene_node_destroy(&(*tree)->node);
+		*tree = NULL;
+	}
+	memset(p, 0, sizeof *p * (size_t)n);
+}
+
+/* a picture put on a part, when it is not on it already */
+static void part_set_surface(struct part *pt, struct wlr_scene_tree *tree, cairo_surface_t *surf,
+	uint32_t key)
+{
+	if (pt->b && pt->key == key) {
+		return;
+	}
+	int w = cairo_image_surface_get_width(surf), h = cairo_image_surface_get_height(surf);
+	struct desk_buf *b = buf_create(w, h);
+	cairo_set_operator(b->cr, CAIRO_OPERATOR_SOURCE);
+	cairo_set_source_surface(b->cr, surf, 0, 0);
+	cairo_paint(b->cr);
+	cairo_set_operator(b->cr, CAIRO_OPERATOR_OVER);
+	scene_put(&pt->b, tree, b, 0, 0, NULL);
+	pt->b->point_accepts_input = shadow_accepts;
+	pt->key = key;
+	pt->pw = w;
+	pt->ph = h;
+}
+
+/* a picture just drawn put on a part (scene_put takes it over) */
+static void part_set_buf(struct part *pt, struct wlr_scene_tree *tree, struct desk_buf *b,
+	uint32_t key)
+{
+	pt->pw = b->base.width;
+	pt->ph = b->base.height;
+	scene_put(&pt->b, tree, b, 0, 0, NULL);
+	pt->b->point_accepts_input = shadow_accepts;
+	pt->key = key;
+}
+
+static void part_hide(struct part *pt)
+{
+	if (pt->b) {
+		wlr_scene_node_set_enabled(&pt->b->node, false);
+	}
+}
+
+/* The part's whole picture laid over x, y, w by h (layout), and only what of
+ * it lies in the clip [cx0, cx1) by [cy0, cy1) shown: cropped, not drawn again. */
+static void part_show(struct part *pt, double x, double y, double w, double h, double cx0,
+	double cx1, double cy0, double cy1)
+{
+	if (!pt->b) {
+		return;
+	}
+	long rx0 = lround(x), ry0 = lround(y), rx1 = lround(x + w), ry1 = lround(y + h);
+	long vx0 = rx0 > lround(cx0) ? rx0 : lround(cx0), vx1 = rx1 < lround(cx1) ? rx1 : lround(cx1);
+	long vy0 = ry0 > lround(cy0) ? ry0 : lround(cy0), vy1 = ry1 < lround(cy1) ? ry1 : lround(cy1);
+	if (vx1 <= vx0 || vy1 <= vy0 || rx1 <= rx0 || ry1 <= ry0) {
+		part_hide(pt);
+		return;
+	}
+	double fx = (double)pt->pw / (double)(rx1 - rx0), fy = (double)pt->ph / (double)(ry1 - ry0);
+	if (vx0 == rx0 && vx1 == rx1 && vy0 == ry0 && vy1 == ry1) {
+		wlr_scene_buffer_set_source_box(pt->b, NULL);
+	} else {
+		struct wlr_fbox src = { (double)(vx0 - rx0) * fx, (double)(vy0 - ry0) * fy,
+			(double)(vx1 - vx0) * fx, (double)(vy1 - vy0) * fy };
+		scene_source(pt->b, &src);
+	}
+	wlr_scene_buffer_set_dest_size(pt->b, (int)(vx1 - vx0), (int)(vy1 - vy0));
+	wlr_scene_node_set_position(&pt->b->node, (int)vx0, (int)vy0);
+	wlr_scene_node_set_enabled(&pt->b->node, true);
+}
+
+/* the parts stacked in their order (a no-op once they are) */
+static void parts_order(struct part *p, int n)
+{
+	for (int k = 0; k < n; k++) {
+		if (p[k].b) {
+			wlr_scene_node_raise_to_top(&p[k].b->node);
+		}
+	}
+}
+
+static uint32_t hash_doubles(const double *v, int n, uint32_t seed)
+{
+	return hash_bytes(v, sizeof *v * (size_t)n, seed) | 1u;
+}
+
+/* A seal on a part of its own, drawn at size (and kept at that size), with
+ * room round it for its tilt. */
+enum { SEAL_LESSON, SEAL_DOJO };
+static void seal_part(struct part *pt, struct wlr_scene_tree *tree, int which, int lesson,
+	double size)
+{
+	double sc = L.f.scale > 0 ? L.f.scale : 1.0;
+	double box = ceil(size * 1.16) + 2;
+	double kv[5] = { (double)which, (double)lesson, size, sc, box };
+	uint32_t key = hash_doubles(kv, 5, 0x5ea1u);
+	if (pt->b && pt->key == key) {
+		return;
+	}
+	struct desk_buf *b = buf_create((int)ceil(box * sc), (int)ceil(box * sc));
+	cairo_save(b->cr);
+	cairo_scale(b->cr, sc, sc);
+	if (which == SEAL_DOJO) {
+		seal(b->cr, box / 2, box / 2, size, "\xe9\x81\x93\xe5\xa0\xb4", true, 0x5ea1u, 1.0);
+	} else {
+		seal(b->cr, box / 2, box / 2, size, "\xe6\xb5\xaa", false,
+			hash_str(LESSONS[lesson].title, 7), 1.0);
+	}
+	cairo_restore(b->cr);
+	part_set_buf(pt, tree, b, key);
+}
+
+/* the seal shown with its middle at cx, cy, k times the size it was drawn at */
+static void seal_show(struct part *pt, double cx, double cy, double k, double cx0, double cx1,
+	double cy0, double cy1)
+{
+	double sc = L.f.scale > 0 ? L.f.scale : 1.0;
+	double box = pt->pw / sc * k;
+	part_show(pt, cx - box / 2, cy - box / 2, box, box, cx0, cx1, cy0, cy1);
 }
 
 /* Silk, woven: indigo, a fine twill across it, the lamp along one edge. */
@@ -1727,8 +2106,6 @@ static void bundle(cairo_t *cr, double x, double top, double bottom, double d, d
 	cairo_pattern_destroy(g);
 }
 
-/* The scroll as it is now: how far out (open 0..1), wound how far towards the
- * next section (wind 0..1), the seal how far down (stamp 0..1). */
 /* What lies still while the paper moves: the scroll's shadow on the desk, the
  * silk cover and the stave at its right end, all as when it is fully out;
  * made once for the scroll's place and laid under the paper each frame
@@ -1736,65 +2113,240 @@ static void bundle(cairo_t *cr, double x, double top, double bottom, double d, d
 static struct {
 	cairo_surface_t *surf;
 	double key[6];
+	uint32_t gen;          /* made how many times: what is on the scene's part */
 } g_base;
 
-static void base_pic(cairo_t *cr, int bx, int by, int bw, int bh)
+static void base_make(int bx, int by, int bw, int bh)
 {
 	double sc = L.f.scale > 0 ? L.f.scale : 1.0, u = L.u;
 	double key[6] = { L.scroll.x, L.scroll.y, L.scroll.w, L.scroll.h, sc, u };
-	if (!g_base.surf || memcmp(key, g_base.key, sizeof key)) {
-		if (g_base.surf) {
-			cairo_surface_destroy(g_base.surf);
-		}
-		memcpy(g_base.key, key, sizeof key);
-		g_base.surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)ceil(bw * sc),
-			(int)ceil(bh * sc));
-		cairo_t *c = cairo_create(g_base.surf);
-		cairo_scale(c, sc, sc);
-		cairo_translate(c, -bx, -by);
-		struct box p = L.paper, scb = L.scroll;
-		double x1 = scb.x + scb.w, stave = 7 * u;
-		shadow(c, scb.x, p.y - 2 * u, scb.w, p.h + 4 * u, 4 * u, 9 * u);
-		double sx0 = p.x + p.w, sw2 = x1 - stave - sx0;
-		if (sw2 > 0) {
-			silk(c, sx0, p.y, sw2, p.h, 1.0);
-			/* gold where the paper is pasted to it */
-			cairo_rectangle(c, sx0, p.y, 1.4 * u, p.h);
-			cairo_set_source_rgba(c, 0.66, 0.54, 0.29, 0.85);
-			cairo_fill(c);
-		}
-		cairo_rectangle(c, x1 - stave, p.y - 1, stave, p.h + 2);
-		lessons_ink(c, INK_ROLLER, 1.0);
-		cairo_fill(c);
-		cairo_rectangle(c, x1 - stave + stave * 0.25, p.y - 1, stave * 0.2, p.h + 2);
-		lessons_ink(c, INK_ROLLER_LIT, 0.8);
-		cairo_fill(c);
-		cairo_destroy(c);
-		cairo_surface_flush(g_base.surf);
+	if (g_base.surf && !memcmp(key, g_base.key, sizeof key)) {
+		return;
 	}
-	blit(cr, g_base.surf, bx, by);
+	if (g_base.surf) {
+		cairo_surface_destroy(g_base.surf);
+	}
+	memcpy(g_base.key, key, sizeof key);
+	g_base.surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)ceil(bw * sc),
+		(int)ceil(bh * sc));
+	cairo_t *c = cairo_create(g_base.surf);
+	cairo_scale(c, sc, sc);
+	cairo_translate(c, -bx, -by);
+	struct box p = L.paper, scb = L.scroll;
+	double x1 = scb.x + scb.w, stave = 7 * u;
+	shadow(c, scb.x, p.y - 2 * u, scb.w, p.h + 4 * u, 4 * u, 9 * u);
+	double sx0 = p.x + p.w, sw2 = x1 - stave - sx0;
+	if (sw2 > 0) {
+		silk(c, sx0, p.y, sw2, p.h, 1.0);
+		/* gold where the paper is pasted to it */
+		cairo_rectangle(c, sx0, p.y, 1.4 * u, p.h);
+		cairo_set_source_rgba(c, 0.66, 0.54, 0.29, 0.85);
+		cairo_fill(c);
+	}
+	cairo_rectangle(c, x1 - stave, p.y - 1, stave, p.h + 2);
+	lessons_ink(c, INK_ROLLER, 1.0);
+	cairo_fill(c);
+	cairo_rectangle(c, x1 - stave + stave * 0.25, p.y - 1, stave * 0.2, p.h + 2);
+	lessons_ink(c, INK_ROLLER_LIT, 0.8);
+	cairo_fill(c);
+	cairo_destroy(c);
+	cairo_surface_flush(g_base.surf);
+	g_base.gen++;
 }
 
+/* The roller (jiku) with the paper wound on it, d across, its right side at
+ * br; the paper's curl into it when the paper is out past it; rolled (cover
+ * 1), its silk outside, a slip saying what it is and its cord. On a small
+ * part of its own: this is all that is drawn while the paper moves. */
+static void roller_draw(cairo_t *cr, double bxl, double d, double br, double cover, bool curl,
+	double right);
+static void slip_lay(cairo_t *cr, double bxl, double d, double cover);
+static void slip_draw(cairo_t *cr, double d);
+
+static void roller_part(struct desk_server *server, double bxl, double d, double br,
+	double cover)
+{
+	(void)server;
+	double u = L.u, s = L.f.scale > 0 ? L.f.scale : 1.0;
+	struct box p = L.paper, sc = L.scroll;
+	double gw = 14 * u;
+	double clip_r = p.x + p.w;
+	bool curl = br < clip_r;
+	double right = curl ? fmin(br + gw, clip_r) : bxl + d;
+	int ox = (int)floor(bxl) - 2, oy = (int)floor(sc.y) - 2;
+	int ow = (int)ceil(right) - ox + 2, oh = (int)ceil(sc.y + sc.h) - oy + 2;
+	double kv[9] = { bxl - ox, d, br - ox, cover, u, s, right - ox, (double)ow, (double)oh };
+	uint32_t key = hash_doubles(kv, 9, 0x70113du);
+	struct part *pt = &S.p[SP_ROLL];
+	if (!pt->b || pt->key != key) {
+		struct desk_buf *b = buf_create((int)ceil(ow * s), (int)ceil(oh * s));
+		cairo_save(b->cr);
+		cairo_scale(b->cr, s, s);
+		cairo_translate(b->cr, -ox, -oy);
+		roller_draw(b->cr, bxl, d, br, cover, curl, right);
+		cairo_restore(b->cr);
+		part_set_buf(pt, S.tree, b, key);
+	}
+	part_show(pt, ox, oy, ow, oh, -1e9, 1e9, -1e9, 1e9);
+}
+
+static void roller_draw(cairo_t *cr, double bxl, double d, double br, double cover, bool curl,
+	double right)
+{
+	double u = L.u;
+	struct box p = L.paper, sc = L.scroll;
+	double knob = p.y - sc.y, gw = 14 * u;
+	{
+		if (curl) {
+			/* the paper curving up into the roller */
+			cairo_pattern_t *g = cairo_pattern_create_linear(br, 0, br + gw, 0);
+			cairo_pattern_add_color_stop_rgba(g, 0, 0.25, 0.18, 0.10, 0.22);
+			cairo_pattern_add_color_stop_rgba(g, 1, 0.25, 0.18, 0.10, 0.0);
+			cairo_rectangle(cr, round(br), round(p.y), right - round(br), round(p.h));
+			cairo_set_source(cr, g);
+			cairo_fill(cr);
+			cairo_pattern_destroy(g);
+		}
+		bundle(cr, bxl, p.y - 1, p.y + p.h + 1, d, knob - 1, cover);
+		if (cover > 0) {
+			/* rolled: its slip and cord, drawn once and laid on as it comes round */
+			slip_lay(cr, bxl, d, cover);
+		}
+	}
+}
+
+/* The rolled scroll's slip, pasted on, saying what it is -- 稽古 and, for a
+ * reader of English, "Lessons" up its length -- and its cord tied round:
+ * drawn once at the size it is rolled to and kept. */
+static struct {
+	cairo_surface_t *surf;
+	double key[4];
+	double x0, y0, w, h;   /* where it lies from the roller's left, top */
+} g_slip;
+
+static void slip_lay(cairo_t *cr, double bxl, double d, double cover)
+{
+	double u = L.u, sc = L.f.scale > 0 ? L.f.scale : 1.0;
+	struct box p = L.paper;
+	double jw = p.x - L.scroll.x, dr = jw * 1.9;   /* the roller, rolled up */
+	double key[4] = { dr, p.h, u, sc };
+	if (g_record) {
+		slip_draw(cr, dr);   /* (its words taken down) */
+		return;
+	}
+	if (!g_slip.surf || memcmp(key, g_slip.key, sizeof key)) {
+		if (g_slip.surf) {
+			cairo_surface_destroy(g_slip.surf);
+		}
+		memcpy(g_slip.key, key, sizeof key);
+		g_slip.x0 = -2;
+		g_slip.y0 = 0;
+		g_slip.w = dr + 4;
+		g_slip.h = p.h;
+		g_slip.surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)ceil(g_slip.w * sc),
+			(int)ceil(g_slip.h * sc));
+		cairo_t *c = cairo_create(g_slip.surf);
+		cairo_scale(c, sc, sc);
+		cairo_translate(c, -g_slip.x0, 0);
+		slip_draw(c, dr);
+		cairo_destroy(c);
+		cairo_surface_flush(g_slip.surf);
+	}
+	/* (centred on the roller, which is within a hair of its rolled size by now) */
+	cairo_save(cr);
+	double x = bxl + (d - dr) / 2 + g_slip.x0, y = p.y;
+	cairo_translate(cr, x, y);
+	cairo_scale(cr, 1.0 / sc, 1.0 / sc);
+	cairo_set_source_surface(cr, g_slip.surf, 0, 0);
+	cairo_paint_with_alpha(cr, cover);
+	cairo_restore(cr);
+}
+
+/* the slip and cord on a roller d across, its left at 0 and the paper's top at 0 */
+static void slip_draw(cairo_t *cr, double d)
+{
+	double u = L.u, bxl = 0;
+	struct box p = L.paper;
+	p.y = 0;
+	double cover = 1.0;
+	{
+		{
+			double slw = d * 0.56, slh = p.h * 0.64;
+			double slx = bxl + (d - slw) / 2, sly = p.y + p.h * 0.07;
+			cairo_rectangle(cr, slx, sly, slw, slh);
+			lessons_ink(cr, INK_WASHI, cover);
+			cairo_fill(cr);
+			cairo_rectangle(cr, slx + 0.5, sly + 0.5, slw - 1, slh - 1);
+			lessons_ink(cr, INK_WASHI_EDGE, cover);
+			cairo_set_line_width(cr, 1.0);
+			cairo_stroke(cr);
+			double fs = fmin(slw * 0.70, slh / 5.6);
+			double ky = sly + 4 * u;
+			for (int k = 0; k < 2; k++) {
+				const char *ch = k == 0 ? "\xe7\xa8\xbd" : "\xe5\x8f\xa4";
+				double cw2, chh;
+				text_at(cr, DESK_FONT_PRINT, ch, fs, PANGO_WEIGHT_BOLD, 0, 0, 0, INK_COUNT, 1, &cw2,
+					&chh);
+				text_at(cr, DESK_FONT_PRINT, ch, fs, PANGO_WEIGHT_BOLD, 0, slx + (slw - cw2) / 2,
+					ky, INK_SUMI, cover, NULL, NULL);
+				ky += fs * 1.12;
+			}
+			/* the English along the slip, read from the bottom up */
+			double efs = fmax(11.0, fmin(slw * 0.62, 12.5 * u));
+			double ew, eh;
+			text_at(cr, DESK_FONT_PRINT, "Lessons", efs, PANGO_WEIGHT_NORMAL, 0, 0, 0, INK_COUNT, 1,
+				&ew, &eh);
+			double room = sly + slh - 4 * u - (ky + 3 * u);
+			if (ew <= room) {
+				cairo_save(cr);
+				cairo_translate(cr, slx + (slw - eh) / 2, sly + slh - 4 * u - (room - ew) / 2);
+				cairo_rotate(cr, -M_PI / 2);
+				text_at(cr, DESK_FONT_PRINT, "Lessons", efs, PANGO_WEIGHT_NORMAL, 0, 0, 0,
+					INK_SUMI_SOFT, cover, NULL, NULL);
+				cairo_restore(cr);
+			}
+			double cy = sly + slh + p.h * 0.07;
+			for (int k = 0; k < 2; k++) {
+				cairo_rectangle(cr, bxl - 0.5, cy + k * 4.6 * u, d + 1, 2.6 * u);
+				lessons_ink(cr, INK_SHU_DARK, cover);
+				cairo_fill(cr);
+			}
+		}
+	}
+}
+
+/* a section on a part: the one in hand, or (winding) the one going or coming;
+ * the other slot has it already when it was the other a moment ago */
+static struct pic *section_part(struct desk_server *server, int slot, int i, unsigned steps,
+	bool stamped)
+{
+	struct pic *pc = section_get(server, i, steps, stamped, L.paper.w, L.paper.h);
+	int other = slot == SP_SEC ? SP_SEC_IN : SP_SEC;
+	if (S.p[slot].key != pc->key && S.p[other].b && S.p[other].key == pc->key) {
+		struct part t = S.p[slot];
+		S.p[slot] = S.p[other];
+		S.p[other] = t;
+	}
+	part_set_surface(&S.p[slot], S.tree, pc->surf, pc->key);
+	return pc;
+}
+
+/* The scroll as it is now: how far out (open 0..1), wound how far towards the
+ * next section (wind 0..1), the seal how far down (stamp 0..1). */
 static void paint_scroll(struct desk_server *server, double open, double wind, double stamp)
 {
-	double u = L.u, s = L.f.scale > 0 ? L.f.scale : 1.0;
+	if (!parts_tree(&S.tree, desk_on_desk(server))) {
+		return;
+	}
+	double u = L.u;
 	struct box sc = L.scroll;
 	double padx = 22 * u, pady = 16 * u;
 	int bx = (int)floor(sc.x - padx), by = (int)floor(sc.y - pady);
 	int bw = (int)ceil(sc.w + 2 * padx), bh = (int)ceil(sc.h + 2 * pady);
-	struct desk_buf *b = buf_create((int)ceil(bw * s), (int)ceil(bh * s));
-	if (!b) {
-		return;
-	}
-	cairo_t *cr = b->cr;
-	cairo_save(cr);
-	cairo_scale(cr, s, s);
-	cairo_translate(cr, -bx, -by);
 	struct box p = L.paper;
-	double jw = p.x - sc.x, knob = p.y - sc.y;
+	double jw = p.x - sc.x;
 	double x1 = sc.x + sc.w;
 	double tail = x1 - (p.x + p.w);          /* the silk cover and the stave */
-	double stave = 7 * u, silk_w = tail - stave;
 	/* the roller travels from the paper's right end (rolled) to its left (out);
 	 * as it nears the end, it takes up the silk cover too */
 	double d = jw * (1.0 + 0.9 * (1.0 - open));
@@ -1805,86 +2357,89 @@ static void paint_scroll(struct desk_server *server, double open, double wind, d
 	double bxl = br - d;
 	double cover = open < 0.06 ? (0.06 - open) / 0.06 : 0.0;
 	/* what lies still, right of the roller (and its shadow a little left of it) */
-	cairo_save(cr);
-	cairo_rectangle(cr, floor(bxl - 6 * u), by, bx + bw - floor(bxl - 6 * u), bh);
-	cairo_clip(cr);
-	base_pic(cr, bx, by, bw, bh);
-	cairo_restore(cr);
-	if (br < p.x + p.w) {
-		cairo_save(cr);
-		cairo_rectangle(cr, round(br), round(p.y), round(p.x + p.w) - round(br), round(p.h));
-		cairo_clip(cr);
-		if (L.cur >= N_LESSONS) {
-			washi(cr, p.x, p.y, p.w, p.h, 0x9e3779b9u);
+	base_make(bx, by, bw, bh);
+	part_set_surface(&S.p[SP_BASE], S.tree, g_base.surf, g_base.gen | 1u);
+	part_show(&S.p[SP_BASE], bx, by, bw, bh, floor(bxl - 6 * u), 1e9, -1e9, 1e9);
+	/* the paper out of the roller: the sections, cropped to it */
+	double wx0 = round(br), wx1 = round(p.x + p.w), wy0 = round(p.y), wy1 = round(p.y + p.h);
+	bool paper_out = br < p.x + p.w && L.cur < N_LESSONS;
+	bool held = open >= 1.0 && wind <= 0.0;
+	struct pic *in_hand = NULL;
+	if (paper_out && L.anim == AN_WIND && L.wind_from >= 0) {
+		double off = round(ease_in_out(wind) * p.w);
+		/* the one in hand goes on under the cover; the next comes out of the roller */
+		section_part(server, SP_SEC, L.wind_from, L.wind_steps, true);
+		part_show(&S.p[SP_SEC], p.x + off, p.y, p.w, p.h, wx0, wx1, wy0, wy1);
+		section_part(server, SP_SEC_IN, L.cur, L.steps, false);
+		part_show(&S.p[SP_SEC_IN], p.x + off - p.w, p.y, p.w, p.h, wx0, wx1, wy0, wy1);
+		if (L.marks[L.wind_from] == MK_SEALED) {
+			double cx, cy, ss;
+			seal_spot(p.x + off, p.y, &cx, &cy, &ss);
+			seal_part(&S.p[SP_SEAL], S.tree, SEAL_LESSON, L.wind_from, ss * 0.86);
+			seal_show(&S.p[SP_SEAL], cx, cy, 1.0, wx0, wx1, wy0, wy1);
+		} else {
+			part_hide(&S.p[SP_SEAL]);
 		}
-		/* the sections (each with its paper): the one in hand, and while winding, the next coming out
-		 * from the roller as the one in hand goes on under the cover */
-		double off = ease_in_out(wind) * p.w;
-		int cur = L.cur;
-		if (L.anim == AN_WIND && L.wind_from >= 0) {
-			bool keep_stamp = L.stamped_this;
-			L.stamped_this = true;
-			int saved = L.cur;
-			L.cur = L.wind_from;
-			section_pic(cr, server, L.wind_from, p.x + off, p.y, p.w, p.h, false, 1.0);
-			L.cur = saved;
-			L.stamped_this = false;
-			unsigned st = L.steps;
-			L.steps = 0;
-			if (cur < N_LESSONS) {
-				section_pic(cr, server, cur, p.x + off - p.w, p.y, p.w, p.h, false, 0.0);
-			}
-			L.steps = st;
-			L.stamped_this = keep_stamp;
-		} else if (cur < N_LESSONS) {
-			section_pic(cr, server, cur, p.x, p.y, p.w, p.h, open >= 1.0 && wind <= 0.0, stamp);
+		part_hide(&S.p[SP_SEAL_BIG]);
+		part_hide(&S.p[SP_HOVER]);
+	} else if (paper_out) {
+		in_hand = section_part(server, SP_SEC, L.cur, L.steps, L.stamped_this);
+		part_show(&S.p[SP_SEC], p.x, p.y, p.w, p.h, wx0, wx1, wy0, wy1);
+		part_hide(&S.p[SP_SEC_IN]);
+		if (L.stamped_this && L.marks[L.cur] == MK_SEALED) {
+			double cx, cy, ss;
+			seal_spot(p.x, p.y, &cx, &cy, &ss);
+			/* pressed down: from a little above the paper (bigger) to it, drawn once
+			 * at the biggest and only shown smaller; drawn again at its own size there */
+			bool coming = L.anim == AN_STAMP && stamp < 1.0;
+			double k = 1.0 + 0.14 * (1.0 - ease_out(stamp));
+			struct part *on = &S.p[coming ? SP_SEAL_BIG : SP_SEAL];
+			seal_part(on, S.tree, SEAL_LESSON, L.cur, ss * 0.86 * (coming ? 1.14 : 1.0));
+			seal_show(on, cx, cy, coming ? k / 1.14 : 1.0, wx0, wx1, wy0, wy1);
+			part_hide(&S.p[coming ? SP_SEAL : SP_SEAL_BIG]);
+		} else {
+			part_hide(&S.p[SP_SEAL]);
+			part_hide(&S.p[SP_SEAL_BIG]);
 		}
-		/* the paper curving up into the roller */
-		double gw = 14 * u;
-		cairo_pattern_t *g = cairo_pattern_create_linear(br, 0, br + gw, 0);
-		cairo_pattern_add_color_stop_rgba(g, 0, 0.25, 0.18, 0.10, 0.22);
-		cairo_pattern_add_color_stop_rgba(g, 1, 0.25, 0.18, 0.10, 0.0);
-		cairo_rectangle(cr, br, p.y, gw, p.h);
-		cairo_set_source(cr, g);
-		cairo_fill(cr);
-		cairo_pattern_destroy(g);
-		cairo_restore(cr);
+	} else {
+		part_hide(&S.p[SP_SEC]);
+		part_hide(&S.p[SP_SEC_IN]);
+		part_hide(&S.p[SP_SEAL]);
+		part_hide(&S.p[SP_SEAL_BIG]);
 	}
-	(void)silk_w;
-	bundle(cr, bxl, p.y - 1, p.y + p.h + 1, d, knob - 1, cover);
-	if (cover > 0) {
-		/* rolled: a slip pasted on it saying what it is, and its cord tied round */
-		double slw = d * 0.52, slh = p.h * 0.52;
-		double slx = bxl + (d - slw) / 2, sly = p.y + p.h * 0.10;
-		cairo_rectangle(cr, slx, sly, slw, slh);
-		lessons_ink(cr, INK_WASHI, cover);
-		cairo_fill(cr);
-		cairo_rectangle(cr, slx + 0.5, sly + 0.5, slw - 1, slh - 1);
-		lessons_ink(cr, INK_WASHI_EDGE, cover);
-		cairo_set_line_width(cr, 1.0);
-		cairo_stroke(cr);
-		double fs = fmin(slw * 0.74, slh / 2.5);
-		for (int k = 0; k < 2; k++) {
-			const char *ch = k == 0 ? "\xe7\xa8\xbd" : "\xe5\x8f\xa4";
-			double cw2, chh;
-			text_at(cr, DESK_FONT_PRINT, ch, fs, PANGO_WEIGHT_BOLD, 0, 0, 0, INK_COUNT, 1, &cw2,
-				&chh);
-			text_at(cr, DESK_FONT_PRINT, ch, fs, PANGO_WEIGHT_BOLD, 0, slx + (slw - cw2) / 2,
-				sly + (slh - fs * 2.2) / 2 + k * fs * 1.14, INK_SUMI, cover, NULL, NULL);
-		}
-		double cy = sly + slh + p.h * 0.12;
-		for (int k = 0; k < 2; k++) {
-			cairo_rectangle(cr, bxl - 0.5, cy + k * 4.6 * u, d + 1, 2.6 * u);
-			lessons_ink(cr, INK_SHU_DARK, cover);
-			cairo_fill(cr);
+	/* the buttons where the hand can reach them; the one it is over drawn lit */
+	if (held && in_hand) {
+		for (int b = 0; b <= BT_PAPER; b++) {
+			struct box bb = in_hand->btn[b];
+			L.btn[b] = bb.w > 0 ? (struct box){ bb.x + p.x, bb.y + p.y, bb.w, bb.h }
+				: (struct box){ 0, 0, 0, 0 };
 		}
 	}
-	cairo_restore(cr);
-	scene_put(&L.node, desk_on_desk(server), b, bx, by, NULL);
-	wlr_scene_buffer_set_dest_size(L.node, bw, bh);
-	L.node->point_accepts_input = shadow_accepts;
-	wlr_scene_node_set_enabled(&L.node->node, true);
-	wlr_scene_node_raise_to_top(&L.node->node);
+	if (held && in_hand && L.hover >= BT_PRIMARY && L.hover <= BT_SKIP_ALL
+		&& in_hand->btn[L.hover].w > 0) {
+		struct box bb = in_hand->btn[L.hover];
+		double s = L.f.scale > 0 ? L.f.scale : 1.0;
+		uint32_t key = hash_bytes(&L.hover, sizeof L.hover, in_hand->key) | 1u;
+		struct part *hp = &S.p[SP_HOVER];
+		if (!hp->b || hp->key != key) {
+			struct desk_buf *b = buf_create((int)ceil(bb.w * s), (int)ceil(bb.h * s));
+			cairo_save(b->cr);
+			cairo_scale(b->cr, s, s);
+			cairo_translate(b->cr, -bb.x, -bb.y);
+			washi(b->cr, 0, 0, p.w, p.h, 0x9e3779b9u);
+			button_draw(b->cr, &in_hand->def[L.hover], in_hand->at[L.hover][0],
+				in_hand->at[L.hover][1], 25 * L.u, 15.5 * L.u, scroll_has_keys(server), true);
+			cairo_restore(b->cr);
+			part_set_buf(hp, S.tree, b, key);
+		}
+		part_show(hp, p.x + bb.x, p.y + bb.y, bb.w, bb.h, wx0, wx1, wy0, wy1);
+	} else {
+		part_hide(&S.p[SP_HOVER]);
+	}
+	roller_part(server, bxl, d, br, cover);
+	parts_order(S.p, SP_N);
+	wlr_scene_node_set_enabled(&S.tree->node, true);
+	wlr_scene_node_raise_to_top(&S.tree->node);
 }
 
 /* ================================================================
@@ -1944,22 +2499,42 @@ static void menkyo_dates(char *en, size_t ne, char *ja, size_t nj)
  * full name; never the login name */
 static void menkyo_name(char *out, size_t n)
 {
-	out[0] = '\0';
-	char login[128], name[256];
-	desk_lock_user(login, sizeof login, name, sizeof name);
-	const char *given = getenv("DESK_LOCK_NAME");
-	if ((given && *given) || (name[0] && strcmp(name, login))) {
-		snprintf(out, n, "%.*s", (int)(n > 0 ? n - 1 : 0), name);
+	/* asked of the system once (a user database can be slow to answer) */
+	static bool asked;
+	static char kept[256];
+	if (!asked) {
+		asked = true;
+		char login[128], name[256];
+		desk_lock_user(login, sizeof login, name, sizeof name);
+		const char *given = getenv("DESK_LOCK_NAME");
+		if ((given && *given) || (name[0] && strcmp(name, login))) {
+			snprintf(kept, sizeof kept, "%s", name);
+		}
 	}
+	snprintf(out, n, "%.*s", (int)(n > 0 ? n - 1 : 0), kept);
+}
+
+/* the certificate's title, 免許皆伝, brushed down its right side */
+#define CERT_TITLE "\xe5\x85\x8d\xe8\xa8\xb1\xe7\x9a\x86\xe4\xbc\x9d"
+#define CERT_TITLE_SEED 0xc0ffee11u
+
+static double cert_title_size(struct box c)
+{
+	return (c.w - 2 * 18 * L.u) * 0.155;   /* (the paper's width inside its mount) */
 }
 
 /* The large characters in a column, brushed: heavy, and the brush running dry
- * across them in streaks of the paper's colour (kasure). */
-static void brushed_column(cairo_t *cr, const char *chars, double cx, double y, double size,
-	uint32_t seed)
+ * across them in streaks of the paper's colour (kasure). Only those from the
+ * from-th, count of them, are drawn (each lies where it would in the whole). */
+static void brushed_draw(cairo_t *cr, const char *chars, double cx, double y, double size,
+	uint32_t seed, int from, int count)
 {
 	const char *p = chars;
 	double yy = y;
+	int nth = 0;
+	/* a Mincho, whose strokes keep the brush's entry, press and lift, at its
+	 * heaviest; the desk's own wide face where there is none */
+	char fam[256];
 	while (*p) {
 		const char *q = p + 1;
 		while (*q && ((unsigned char)*q & 0xc0) == 0x80) {
@@ -1968,27 +2543,55 @@ static void brushed_column(cairo_t *cr, const char *chars, double cx, double y, 
 		char one[8];
 		snprintf(one, sizeof one, "%.*s", (int)(q - p), p);
 		p = q;
+		if (nth < from || nth >= from + count) {
+			yy += size * 1.04;
+			nth++;
+			continue;
+		}
+		snprintf(fam, sizeof fam, "Noto Serif CJK JP,Source Han Serif JP,IPAexMincho,%s",
+			desk_font_family_wide(DESK_FONT_PRINT, one));
 		PangoLayout *pl = pango_cairo_create_layout(cr);
 		PangoFontDescription *d = pango_font_description_new();
-		pango_font_description_set_family(d, desk_font_family_wide(DESK_FONT_PRINT, one));
+		pango_font_description_set_family(d, fam);
 		pango_font_description_set_absolute_size(d, size * PANGO_SCALE);
-		pango_font_description_set_weight(d, PANGO_WEIGHT_HEAVY);
+		pango_font_description_set_weight(d, PANGO_WEIGHT_ULTRAHEAVY);
 		pango_layout_set_font_description(pl, d);
 		pango_font_description_free(d);
 		pango_layout_set_text(pl, one, -1);
 		int pw, ph;
 		pango_layout_get_pixel_size(pl, &pw, &ph);
+		uint32_t r = seed ^ (uint32_t)(yy * 13);
 		cairo_save(cr);
-		cairo_move_to(cr, cx - pw / 2.0, yy);
+		/* set down by hand: each a little off the line and turned */
+		double gx = cx + (rnd(&r) - 0.5) * size * 0.05, gy = yy + ph / 2.0;
+		cairo_translate(cr, gx, gy);
+		cairo_rotate(cr, (rnd(&r) - 0.5) * 0.05);
+		cairo_translate(cr, -pw / 2.0, -ph / 2.0);
+		cairo_move_to(cr, 0, 0);
 		pango_cairo_layout_path(cr, pl);
-		lessons_ink(cr, INK_SUMI, 1.0);
+		cairo_path_t *glyph = cairo_copy_path(cr);
+		/* the ink soaking a hair into the paper round the stroke */
+		for (int k = 0; k < 3; k++) {
+			cairo_save(cr);
+			cairo_new_path(cr);
+			cairo_translate(cr, (rnd(&r) - 0.5) * size * 0.012, (rnd(&r) - 0.5) * size * 0.012);
+			cairo_append_path(cr, glyph);
+			lessons_ink(cr, INK_SUMI, 0.16);
+			cairo_fill(cr);
+			cairo_restore(cr);
+		}
+		/* and the brush drying as it goes down the column */
+		cairo_new_path(cr);
+		cairo_append_path(cr, glyph);
+		lessons_ink(cr, INK_SUMI, 1.0 - 0.05 * nth);
 		cairo_fill_preserve(cr);
 		cairo_clip(cr);
-		/* the dry streaks, along the stroke's way: down and a little across */
-		uint32_t r = seed ^ (uint32_t)(yy * 13);
+		cairo_path_destroy(glyph);
+		/* the dry streaks (kasure), along the stroke's way: down and a little
+		 * across, more of them as the brush runs dry */
 		cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-		for (int k = 0; k < 9; k++) {
-			double sx = cx - pw / 2.0 + rnd(&r) * pw, sy = yy + rnd(&r) * ph * 0.7;
+		for (int k = 0; k < 6 + 2 * nth; k++) {
+			double sx = rnd(&r) * pw, sy = rnd(&r) * ph * 0.7;
 			double len = size * (0.25 + 0.5 * rnd(&r)), ang = 0.35 + 0.5 * rnd(&r);
 			cairo_move_to(cr, sx, sy);
 			cairo_line_to(cr, sx + cos(ang) * len, sy + sin(ang) * len);
@@ -1999,7 +2602,61 @@ static void brushed_column(cairo_t *cr, const char *chars, double cx, double y, 
 		cairo_restore(cr);
 		g_object_unref(pl);
 		yy += size * 1.04;
+		nth++;
 	}
+}
+
+/* The column kept as a picture: made a character at a time (warm_cb spreads
+ * that over a few moments) and laid down whole. True once it is whole. */
+static struct {
+	cairo_surface_t *surf;
+	uint32_t key;
+	int done, n;
+	double w, h, pad;
+} g_brush;
+
+static bool brush_make(const char *chars, double size, uint32_t seed, int more)
+{
+	double sc = L.f.scale > 0 ? L.f.scale : 1.0;
+	double kv[3] = { size, sc, (double)seed };
+	uint32_t key = hash_doubles(kv, 3, hash_str(chars, 0xb7u));
+	if (!g_brush.surf || g_brush.key != key) {
+		if (g_brush.surf) {
+			cairo_surface_destroy(g_brush.surf);
+		}
+		int n = 0;
+		for (const unsigned char *q = (const unsigned char *)chars; *q; q++) {
+			n += (*q & 0xc0) != 0x80;
+		}
+		g_brush.key = key;
+		g_brush.n = n;
+		g_brush.done = 0;
+		g_brush.pad = size * 0.25;
+		g_brush.w = size * 1.5;
+		g_brush.h = n * size * 1.04 + 2 * g_brush.pad;
+		g_brush.surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)ceil(g_brush.w * sc),
+			(int)ceil(g_brush.h * sc));
+	}
+	if (more > 0 && g_brush.done < g_brush.n) {
+		int count = more < g_brush.n - g_brush.done ? more : g_brush.n - g_brush.done;
+		cairo_t *c = cairo_create(g_brush.surf);
+		cairo_scale(c, sc, sc);
+		brushed_draw(c, chars, g_brush.w / 2, g_brush.pad, size, seed, g_brush.done, count);
+		cairo_destroy(c);
+		g_brush.done += count;
+		cairo_surface_flush(g_brush.surf);
+	}
+	return g_brush.done >= g_brush.n;
+}
+
+static void brushed_column(cairo_t *cr, const char *chars, double cx, double y, double size,
+	uint32_t seed)
+{
+	if (g_record) {
+		return;
+	}
+	brush_make(chars, size, seed, 1 << 20);
+	blit(cr, g_brush.surf, cx - g_brush.w / 2, y - g_brush.pad);
 }
 
 /* The certificate drawn in its box, unrolled downwards to open (0..1); its
@@ -2016,9 +2673,8 @@ static void cert_body(cairo_t *cr, struct box c)
 	struct box pa = { c.x + m, c.y + band, c.w - 2 * m, c.h - 2 * band };
 	washi(cr, pa.x, pa.y, pa.w, pa.h, 0x51ed270bu);
 	/* the title, down the right */
-	double ts = pa.w * 0.155;
-	brushed_column(cr, "\xe5\x85\x8d\xe8\xa8\xb1\xe7\x9a\x86\xe4\xbc\x9d",
-		pa.x + pa.w - ts * 0.78, pa.y + 26 * u, ts, 0xc0ffee11u);
+	double ts = cert_title_size(c);
+	brushed_column(cr, CERT_TITLE, pa.x + pa.w - ts * 0.78, pa.y + 26 * u, ts, CERT_TITLE_SEED);
 	/* the English, left of it */
 	double tx = pa.x + 34 * u, tw = pa.w - ts * 1.55 - 50 * u, y = pa.y + 40 * u;
 	double w, h;
@@ -2109,25 +2765,36 @@ static void cert_body(cairo_t *cr, struct box c)
 		INK_SUMI_SOFT, 1.0, &w, &h);
 }
 
+/* The certificate's body, kept: drawn in CERT_BANDS bands across, so the
+ * drawing can be spread over a few moments (warm_cb); it is whole once every
+ * band is in. */
+enum { CERT_BANDS = 3 };
 static struct {
 	cairo_surface_t *surf;
 	uint32_t key;
+	int bands;             /* how many are drawn */
 } g_cert_pic;
 
-static void cert_body_pic(cairo_t *cr, struct box c)
+static uint32_t cert_key(struct box c)
 {
-	double sc = L.f.scale > 0 ? L.f.scale : 1.0;
 	char name[200];
 	menkyo_name(name, sizeof name);
 	struct { double w, h, sc, u; char marks[N_LESSONS + 1]; char menkyo[16]; } kv;
 	memset(&kv, 0, sizeof kv);
 	kv.w = c.w;
 	kv.h = c.h;
-	kv.sc = sc;
+	kv.sc = L.f.scale > 0 ? L.f.scale : 1.0;
 	kv.u = L.u;
 	memcpy(kv.marks, L.marks, sizeof kv.marks);
 	memcpy(kv.menkyo, L.menkyo, sizeof kv.menkyo);
-	uint32_t key = hash_bytes(&kv, sizeof kv, hash_str(name, 2166136261u)) | 1u;
+	return hash_bytes(&kv, sizeof kv, hash_str(name, 2166136261u)) | 1u;
+}
+
+/* one more band of it (all that are left, when upto is CERT_BANDS) */
+static void cert_body_bands(struct box c, int upto)
+{
+	double sc = L.f.scale > 0 ? L.f.scale : 1.0;
+	uint32_t key = cert_key(c);
 	if (!g_cert_pic.surf || g_cert_pic.key != key) {
 		if (g_cert_pic.surf) {
 			cairo_surface_destroy(g_cert_pic.surf);
@@ -2135,90 +2802,156 @@ static void cert_body_pic(cairo_t *cr, struct box c)
 		g_cert_pic.surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)ceil(c.w * sc),
 			(int)ceil(c.h * sc));
 		g_cert_pic.key = key;
+		g_cert_pic.bands = 0;
+	}
+	while (g_cert_pic.bands < upto && g_cert_pic.bands < CERT_BANDS) {
+		int k = g_cert_pic.bands++;
 		cairo_t *c2 = cairo_create(g_cert_pic.surf);
 		cairo_scale(c2, sc, sc);
+		/* (each band is all of it drawn through a slot: what falls outside costs
+		 * little, its words already set) */
+		double y0 = floor(c.h * k / CERT_BANDS), y1 = k == CERT_BANDS - 1 ? c.h + 1
+			: floor(c.h * (k + 1) / CERT_BANDS);
+		cairo_rectangle(c2, 0, y0, c.w + 1, y1 - y0);
+		cairo_clip(c2);
 		cert_body(c2, (struct box){ 0, 0, c.w, c.h });
+		/* under the paper, on the silk: what to do with it, in the paper's colour
+		 * (it comes into sight only as the paper is all down) */
+		double u = L.u, band = 46 * u, fw, fh;
+		const char *foot = "Click it, or press Enter, to roll it up.";
+		text_at(c2, DESK_FONT_PRINT, foot, 13 * u, PANGO_WEIGHT_NORMAL, 0, 0, 0, INK_COUNT, 1, &fw,
+			&fh);
+		text_at(c2, DESK_FONT_PRINT, foot, 13 * u, PANGO_WEIGHT_NORMAL, 0, (c.w - fw) / 2,
+			c.h - band + (band - fh) / 2, INK_WASHI, 0.92, NULL, NULL);
 		cairo_destroy(c2);
-		cairo_surface_flush(g_cert_pic.surf);
 	}
-	blit(cr, g_cert_pic.surf, c.x, c.y);
+	cairo_surface_flush(g_cert_pic.surf);
 }
 
-static void cert_draw(cairo_t *cr, struct box c, double open, double seal_t, bool show_seal)
+static void cert_body_pic(struct box c)
+{
+	cert_body_bands(c, CERT_BANDS);
+}
+
+/* one of the certificate's rods, with its knobs (the bottom one) and the
+ * shadow it lays on the desk below it (the bottom one) */
+static void rod_draw(cairo_t *cr, double x0, double x1, double y, double rod, bool bottom)
 {
 	double u = L.u;
-	double rod = 16 * u;
-	double sh = c.h * open;
-	/* the silk mount behind the paper: top and bottom bands */
-	shadow(cr, c.x, c.y, c.w, sh + rod, 3 * u, 14 * u);
-	cairo_save(cr);
-	cairo_rectangle(cr, c.x - 2, c.y - 2, c.w + 4, sh + 2);
-	cairo_clip(cr);
-	cert_body_pic(cr, c);
-	double m = 18 * u, band = 46 * u;
-	struct box pa = { c.x + m, c.y + band, c.w - 2 * m, c.h - 2 * band };
-	double ss = fmin(118 * u, pa.w * 0.26);
-	double fy = pa.y + pa.h - 34 * u - ss;
-	(void)m;
-	if (show_seal) {
-		double k = 1.0 + 0.14 * (1.0 - ease_out(seal_t));
-		seal(cr, pa.x + pa.w - ss * 0.5 - 30 * u, fy + ss * 0.5, ss * k,
-			"\xe9\x81\x93\xe5\xa0\xb4", true, 0x5ea1u, 1.0);
+	if (bottom) {
+		for (int i = 4; i >= 1; i--) {
+			double g = 3.2 * u * i;
+			rounded(cr, x0 - (bottom ? 12 * u : 0), y + rod * 0.5, x1 - x0 + 24 * u, rod * 0.5 + g,
+				rod * 0.3 + g * 0.5);
+			lessons_ink(cr, INK_SHADOW, 0.06);
+			cairo_fill(cr);
+		}
 	}
-	double fw, fh;
-	const char *foot = "Click it, or press Enter, to roll it up. It keeps on the bookcase.";
-	text_at(cr, DESK_FONT_PRINT, foot, 13 * u, PANGO_WEIGHT_NORMAL, 0, 0, 0, INK_COUNT, 1, &fw, &fh);
-	cairo_restore(cr);
-	/* under the paper, on the silk: what to do with it, in the paper's colour */
-	if (open >= 1.0) {
-		text_at(cr, DESK_FONT_PRINT, foot, 13 * u, PANGO_WEIGHT_NORMAL, 0, c.x + (c.w - fw) / 2,
-			c.y + c.h - band + (band - fh) / 2, INK_WASHI, 0.92, NULL, NULL);
-	}
-	/* the rods: at the top, and the one the paper comes down on */
-	for (int e = 0; e < 2; e++) {
-		double ry = e == 0 ? c.y - rod * 0.6 : c.y + sh - rod * 0.4;
-		double rx0 = c.x - 10 * u, rx1 = c.x + c.w + 10 * u;
-		cairo_pattern_t *g = cairo_pattern_create_linear(0, ry, 0, ry + rod);
-		const double *k = RONIN_NIGHT[INK_ROLLER], *l = RONIN_NIGHT[INK_ROLLER_LIT];
-		cairo_pattern_add_color_stop_rgb(g, 0.0, k[0], k[1], k[2]);
-		cairo_pattern_add_color_stop_rgb(g, 0.3, l[0], l[1], l[2]);
-		cairo_pattern_add_color_stop_rgb(g, 1.0, k[0] * 0.6, k[1] * 0.6, k[2] * 0.6);
-		cairo_rectangle(cr, rx0, ry, rx1 - rx0, rod);
-		cairo_set_source(cr, g);
-		cairo_fill(cr);
-		cairo_pattern_destroy(g);
-		if (e == 1) {
-			for (int s2 = 0; s2 < 2; s2++) {
-				double kx = s2 == 0 ? rx0 - 12 * u : rx1;
-				rounded(cr, kx, ry + rod * 0.1, 12 * u, rod * 0.8, 3 * u);
-				lessons_ink(cr, INK_KNOB, 1.0);
-				cairo_fill(cr);
-			}
+	cairo_pattern_t *g = cairo_pattern_create_linear(0, y, 0, y + rod);
+	const double *k = RONIN_NIGHT[INK_ROLLER], *l = RONIN_NIGHT[INK_ROLLER_LIT];
+	cairo_pattern_add_color_stop_rgb(g, 0.0, k[0], k[1], k[2]);
+	cairo_pattern_add_color_stop_rgb(g, 0.3, l[0], l[1], l[2]);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, k[0] * 0.6, k[1] * 0.6, k[2] * 0.6);
+	cairo_rectangle(cr, x0, y, x1 - x0, rod);
+	cairo_set_source(cr, g);
+	cairo_fill(cr);
+	cairo_pattern_destroy(g);
+	if (bottom) {
+		for (int s2 = 0; s2 < 2; s2++) {
+			double kx = s2 == 0 ? x0 - 12 * u : x1;
+			rounded(cr, kx, y + rod * 0.1, 12 * u, rod * 0.8, 3 * u);
+			lessons_ink(cr, INK_KNOB, 1.0);
+			cairo_fill(cr);
 		}
 	}
 }
 
-static void paint_cert(struct desk_server *server, double open, double seal_t, bool show_seal)
+/* a rod's picture, made once for the certificate's size */
+static void rod_part(struct part *pt, bool bottom)
+{
+	double u = L.u, s = L.f.scale > 0 ? L.f.scale : 1.0, rod = 16 * u;
+	struct box c = L.cert;
+	double w = ceil(c.w + 20 * u + 24 * u) + 2, h = ceil(rod + (bottom ? rod * 0.5 + 14 * u : 0)) + 2;
+	double kv[6] = { c.w, u, s, w, h, bottom ? 1.0 : 0.0 };
+	uint32_t key = hash_doubles(kv, 6, 0x60d5u);
+	if (pt->b && pt->key == key) {
+		return;
+	}
+	struct desk_buf *b = buf_create((int)ceil(w * s), (int)ceil(h * s));
+	cairo_save(b->cr);
+	cairo_scale(b->cr, s, s);
+	/* x0 of the rod at 12u + 1 in, so the left knob fits */
+	rod_draw(b->cr, 12 * u + 1, 12 * u + 1 + c.w + 20 * u, 1, rod, bottom);
+	cairo_restore(b->cr);
+	part_set_buf(pt, C.tree, b, key);
+}
+
+/* the certificate's shadow on the desk, its full size: shown cropped to what
+ * has come down */
+static void cert_shadow_part(struct part *pt, int bx, int by, int bw, int bh)
 {
 	double u = L.u, s = L.f.scale > 0 ? L.f.scale : 1.0;
 	struct box c = L.cert;
-	double pad = 34 * u;
-	int bx = (int)floor(c.x - pad), by = (int)floor(c.y - pad);
-	int bw = (int)ceil(c.w + 2 * pad), bh = (int)ceil(c.h + 2 * pad);
-	struct desk_buf *b = buf_create((int)ceil(bw * s), (int)ceil(bh * s));
-	if (!b) {
+	double kv[7] = { c.x - bx, c.y - by, c.w, c.h, u, s, (double)bw * 10000 + bh };
+	uint32_t key = hash_doubles(kv, 7, 0x5ad0u);
+	if (pt->b && pt->key == key) {
 		return;
 	}
+	struct desk_buf *b = buf_create((int)ceil(bw * s), (int)ceil(bh * s));
 	cairo_save(b->cr);
 	cairo_scale(b->cr, s, s);
 	cairo_translate(b->cr, -bx, -by);
-	cert_draw(b->cr, c, open, seal_t, show_seal);
+	shadow(b->cr, c.x, c.y, c.w, c.h + 16 * u, 3 * u, 14 * u);
 	cairo_restore(b->cr);
-	scene_put(&L.cert_node, desk_lessons_top(server), b, bx, by, NULL);
-	wlr_scene_buffer_set_dest_size(L.cert_node, bw, bh);
-	L.cert_node->point_accepts_input = shadow_accepts;
-	wlr_scene_node_set_enabled(&L.cert_node->node, true);
-	wlr_scene_node_raise_to_top(&L.cert_node->node);
+	part_set_buf(pt, C.tree, b, key);
+}
+
+/* The certificate as it is now: unrolled downwards to open (0..1), its seal
+ * down by seal_t. Moved and cropped; nothing on it drawn again as it moves. */
+static void paint_cert(struct desk_server *server, double open, double seal_t, bool show_seal)
+{
+	if (!parts_tree(&C.tree, desk_lessons_top(server))) {
+		return;
+	}
+	double u = L.u, s = L.f.scale > 0 ? L.f.scale : 1.0;
+	struct box c = L.cert;
+	double pad = 34 * u, rod = 16 * u;
+	int bx = (int)floor(c.x - pad), by = (int)floor(c.y - pad);
+	int bw = (int)ceil(c.w + 2 * pad), bh = (int)ceil(c.h + 2 * pad);
+	double sh = c.h * open;
+	double ybot = c.y + sh - rod * 0.4;      /* the bottom rod's top */
+	cert_shadow_part(&C.p[CP_SHADOW], bx, by, bw, bh);
+	part_show(&C.p[CP_SHADOW], bx, by, bw, bh, -1e9, 1e9, -1e9, ybot + rod * 0.5);
+	cert_body_pic(c);
+	part_set_surface(&C.p[CP_BODY], C.tree, g_cert_pic.surf, g_cert_pic.key);
+	part_show(&C.p[CP_BODY], c.x, c.y, c.w, c.h, -1e9, 1e9, c.y - 2, c.y + sh);
+	if (show_seal) {
+		double m = 18 * u, band = 46 * u;
+		struct box pa = { c.x + m, c.y + band, c.w - 2 * m, c.h - 2 * band };
+		double ss = fmin(118 * u, pa.w * 0.26);
+		double fy = pa.y + pa.h - 34 * u - ss;
+		bool coming = L.anim == AN_CERT_SEAL && seal_t < 1.0;
+		double k = 1.0 + 0.14 * (1.0 - ease_out(seal_t));
+		struct part *on = &C.p[coming ? CP_SEAL_BIG : CP_SEAL];
+		part_hide(&C.p[coming ? CP_SEAL : CP_SEAL_BIG]);
+		seal_part(on, C.tree, SEAL_DOJO, 0, ss * (coming ? 1.14 : 1.0));
+		seal_show(on, pa.x + pa.w - ss * 0.5 - 30 * u, fy + ss * 0.5,
+			coming ? k / 1.14 : 1.0, -1e9, 1e9, c.y - 2, c.y + sh);
+	} else {
+		part_hide(&C.p[CP_SEAL]);
+		part_hide(&C.p[CP_SEAL_BIG]);
+	}
+	/* the rods: at the top, and the one the paper comes down on */
+	double rx = c.x - 10 * u - 12 * u - 1;
+	rod_part(&C.p[CP_ROD_TOP], false);
+	part_show(&C.p[CP_ROD_TOP], rx, c.y - rod * 0.6 - 1, C.p[CP_ROD_TOP].pw / s,
+		C.p[CP_ROD_TOP].ph / s, -1e9, 1e9, -1e9, 1e9);
+	rod_part(&C.p[CP_ROD_BOT], true);
+	part_show(&C.p[CP_ROD_BOT], rx, ybot - 1, C.p[CP_ROD_BOT].pw / s, C.p[CP_ROD_BOT].ph / s,
+		-1e9, 1e9, -1e9, 1e9);
+	parts_order(C.p, CP_N);
+	wlr_scene_node_set_enabled(&C.tree->node, true);
+	wlr_scene_node_raise_to_top(&C.tree->node);
 }
 
 /* ================================================================
@@ -2236,16 +2969,25 @@ static double anim_t(void)
 
 static void hide_scroll(void)
 {
-	if (L.node) {
-		wlr_scene_node_set_enabled(&L.node->node, false);
+	if (S.tree) {
+		wlr_scene_node_set_enabled(&S.tree->node, false);
 	}
 }
 
 static void hide_cert(void)
 {
-	if (L.cert_node) {
-		wlr_scene_node_set_enabled(&L.cert_node->node, false);
+	if (C.tree) {
+		wlr_scene_node_set_enabled(&C.tree->node, false);
 	}
+}
+
+/* wall time, for the slow-paint log: the desk's own (monotonic_sec) runs slower
+ * under DESK_SLOW and stands still in 2D */
+static double wall_sec(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (double)ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
 static void paint(struct desk_server *server)
@@ -2253,7 +2995,7 @@ static void paint(struct desk_server *server)
 	if (!desk_on_desk(server)) {
 		return;
 	}
-	double p0 = monotonic_sec();
+	double p0 = wall_sec();
 	struct timespec c0, c1;
 	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c0);
 	layout(server);
@@ -2295,10 +3037,24 @@ static void paint(struct desk_server *server)
 		hide_cert();
 		break;
 	}
+	/* what a movement cost, frame by frame, in the log when it is over: one line */
+	static double dearest;
+	static int frames;
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c1);
+	double work = (c1.tv_sec - c0.tv_sec) * 1e3 + (c1.tv_nsec - c0.tv_nsec) / 1e6;
+	if (L.anim != AN_NONE && L.anim != AN_HOLD) {
+		frames++;
+		dearest = fmax(dearest, work);
+	} else if (frames) {
+		wlr_log(WLR_INFO, "lessons: a movement of %d frames, the dearest %.2f ms of work",
+			frames, dearest);
+		frames = 0;
+		dearest = 0;
+	}
 	/* (a picture that held the desk up, in the log: at most one line a second) */
 	static double said_at;
-	double took = (monotonic_sec() - p0) * 1000.0;
-	if (took > 8.0 && p0 - said_at >= 1.0) {
+	double took = (wall_sec() - p0) * 1000.0;
+	if (took > 4.0 && p0 - said_at >= 1.0) {
 		said_at = p0;
 		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c1);
 		double cpu = (c1.tv_sec - c0.tv_sec) * 1e3 + (c1.tv_nsec - c0.tv_nsec) / 1e6;
@@ -2309,11 +3065,13 @@ static void paint(struct desk_server *server)
 
 /* What the windows keep off: the strip along the front while the paper is out (and
  * while it rolls up, so that is seen), and the rolled scroll at the corner while
- * it waits there -- a narrow strip at the right, so it can be found and opened. */
+ * it waits there after Later in this login -- a narrow strip at the right, so it
+ * can be found and opened. Left rolled at an earlier login, it lies on the desk
+ * without a strip (windows may lie over it); Super+F1 still opens it. */
 static void reserve_update(struct desk_server *server)
 {
-	int want = L.phase == PH_OPEN ? RESERVE_BOTTOM : L.phase == PH_PAUSED ? RESERVE_RIGHT
-		: RESERVE_NONE;
+	int want = L.phase == PH_OPEN ? RESERVE_BOTTOM
+		: L.phase == PH_PAUSED && L.rolled_here ? RESERVE_RIGHT : RESERVE_NONE;
 	if (want != L.reserving) {
 		L.reserving = want;
 		desk_lessons_area_changed(server);
@@ -2383,6 +3141,19 @@ static void lesson_mark(struct desk_server *server, enum mark m)
 	}
 	L.marks[L.cur] = (char)m;
 	L.stamped_this = true;
+	if (L.cur == N_LESSONS - 1) {
+		/* the last: the certificate dated, and made ready while this one is seen */
+		if (!L.menkyo[0]) {
+			time_t t = time(NULL);
+			struct tm tm;
+			localtime_r(&t, &tm);
+			strftime(L.menkyo, sizeof L.menkyo, "%Y-%m-%d", &tm);
+		}
+		warm_begin(server, WARM_CERT, 120);
+	}
+	if (L.cur == LS_TERMINAL) {
+		L.terminal_seen = false;   /* (it has done its work) */
+	}
 	state_save();
 	wlr_log(WLR_INFO, "lessons: lesson %d %s", L.cur + 1,
 		m == MK_SEALED ? "sealed" : m == MK_OMITTED ? "left out (not for this desk)" : "skipped");
@@ -2416,6 +3187,7 @@ static void wind_on(struct desk_server *server)
 		return;
 	}
 	L.wind_from = from;
+	L.wind_steps = L.steps;
 	lesson_begin(server);
 	state_save();
 	anim_begin(server, AN_WIND, 0.46);
@@ -2569,10 +3341,15 @@ static void anim_end(struct desk_server *server)
 		paint(server);
 		/* whatever is already so counts at once (two windows open, say) */
 		step_check(server, NULL, false, NULL);
+		/* and while the lesson waits to be done, its seal made ready */
+		if (L.phase == PH_OPEN && !L.stamped_this && L.anim == AN_NONE) {
+			warm_begin(server, WARM_LESSON, 250);
+		}
 		return;
 	case AN_ROLLUP:
 		if (L.after == AF_PAUSE) {
 			L.phase = PH_PAUSED;
+			L.rolled_here = true;
 			L.hover = BT_NONE;
 			state_save();
 			wlr_log(WLR_INFO, "lessons: rolled up at the corner, for later");
@@ -2592,6 +3369,7 @@ static void anim_end(struct desk_server *server)
 				cairo_surface_destroy(g_base.surf);
 				g_base.surf = NULL;
 			}
+			parts_drop(&S.tree, S.p, SP_N);
 			wlr_log(WLR_INFO, "lessons: put away");
 		}
 		L.after = AF_NOTHING;
@@ -2604,13 +3382,13 @@ static void anim_end(struct desk_server *server)
 		L.phase = L.cert_back;
 		L.cert_back = PH_OFF;
 		state_save();
-		wlr_log(WLR_INFO, "lessons: the menkyo rolled up; it keeps on the bookcase");
+		wlr_log(WLR_INFO, "lessons: the menkyo rolled up (desk-ctl do lessons certificate "
+			"shows it again)");
 		hide_cert();
 		pics_drop();
-		if (g_cert_pic.surf) {
-			cairo_surface_destroy(g_cert_pic.surf);
-			g_cert_pic.surf = NULL;
-		}
+		parts_drop(&C.tree, C.p, CP_N);
+		/* (its picture is kept: taken down from the bookcase again, it is only
+		 * put up, not drawn) */
 		focus_next(server);
 		break;
 	default:
@@ -2634,6 +3412,274 @@ static void lessons_tick(struct desk_server *server)
 	}
 }
 
+/* Before the first unroll, while the room settles: what it will draw first made
+ * ready a piece at a time, each well under a frame's worth -- the faces it sets
+ * its words in opened, the paper, the still parts, the first section -- so the
+ * scroll's first frames are not held up by any of it. */
+/* somewhere to draw what is drawn only to be ready: as big as what is drawn
+ * on it (cairo leaves alone glyphs that would fall off a surface), at the
+ * screen's scale, and thrown away */
+static cairo_t *scratch(double w, double h)
+{
+	double sc = L.f.scale > 0 ? L.f.scale : 1.0;
+	cairo_surface_t *t = cairo_image_surface_create(CAIRO_FORMAT_A8, (int)ceil(w * sc),
+		(int)ceil(h * sc));
+	cairo_t *c = cairo_create(t);
+	cairo_surface_destroy(t);   /* (the cairo_t keeps it) */
+	cairo_scale(c, sc, sc);
+	return c;
+}
+
+
+/* The words taken down set, a few at a time: each face opened and its glyphs
+ * made at the size it is shown, by what is drawn here onto nothing much.
+ * True while there are more. */
+static bool warm_records(const struct timespec *c0)
+{
+	struct timespec c1;
+	while (g_rec_done < g_nrec) {
+		int k = g_rec_done++;
+		double w = g_rec[k].maxw > 0 ? g_rec[k].maxw : 1400;
+		cairo_t *c = scratch(w, g_rec[k].size * 4);
+		text_at(c, (enum desk_font)g_rec[k].font, g_rec[k].text, g_rec[k].size,
+			(PangoWeight)g_rec[k].weight, g_rec[k].maxw, 0, 0, INK_SUMI, 1.0, NULL, NULL);
+		cairo_destroy(c);
+		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c1);
+		if ((c1.tv_sec - c0->tv_sec) * 1e3 + (c1.tv_nsec - c0->tv_nsec) / 1e6 > 2.5) {
+			break;
+		}
+	}
+	return g_rec_done < g_nrec;
+}
+
+
+static int warm_cb(void *data)
+{
+	struct desk_server *server = data;
+	bool go = L.warm_next >= WARM_CERT ? L.phase == PH_OPEN || L.phase == PH_CERT
+		: L.warm_next >= WARM_LESSON ? L.phase == PH_OPEN && !L.stamped_this
+			&& L.anim == AN_NONE
+		: L.phase == PH_WAITING;
+	if (L.warm_next < 0 || !go) {
+		L.warm_next = -1;
+		records_drop();
+		return 0;
+	}
+	double t0 = wall_sec();
+	struct timespec c0, c1;
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c0);
+	layout(server);
+	int i = L.cur < N_LESSONS ? L.cur : 0;
+	int piece = L.warm_next++;
+	switch (piece) {
+	case 0: {
+		/* the words the first frames set: taken down, not set */
+		records_drop();
+		cairo_t *c = scratch(1, 1);
+		g_record = g_warming = true;
+		/* (with the keys, and without: a window opened takes them) */
+		g_warm_keys = false;
+		section(c, server, i, 0, L.paper.w, 0, L.paper.h, false, 1.0);
+		g_warm_keys = true;
+		section(c, server, i, 0, L.paper.w, 0, L.paper.h, false, 1.0);
+		double jw = L.paper.x - L.scroll.x, x1 = L.scroll.x + L.scroll.w;
+		roller_draw(c, x1 - jw * 1.9, jw * 1.9, x1, 1.0, false, x1);
+		g_record = g_warming = false;
+		cairo_destroy(c);
+		break;
+	}
+	case 1:
+		/* then set, a few at a time */
+		if (warm_records(&c0)) {
+			L.warm_next = 1;   /* more to set: the next slice */
+		}
+		break;
+	case 2: {
+		/* the seal's face, at its weight and the two sizes it is drawn at */
+		double cx, cy, ss;
+		seal_spot(0, 0, &cx, &cy, &ss);
+		cairo_t *c = scratch(ss * 1.3, ss * 1.3);
+		seal(c, ss * 0.65, ss * 0.65, ss * 0.86, "\xe6\xb5\xaa", false, 7, 1.0);
+		seal(c, ss * 0.65, ss * 0.65, ss * 0.86 * 1.14, "\xe6\xb5\xaa", false, 7, 1.0);
+		cairo_destroy(c);
+		break;
+	}
+	case 3: {
+		washi_warm();
+		/* and the slip the scroll has rolled up */
+		cairo_t *c = scratch(1, 1);
+		slip_lay(c, 0, (L.paper.x - L.scroll.x) * 1.9, 1.0);
+		cairo_destroy(c);
+		break;
+	}
+	case 4: {
+		struct box sc = L.scroll;
+		double padx = 22 * L.u, pady = 16 * L.u;
+		base_make((int)floor(sc.x - padx), (int)floor(sc.y - pady), (int)ceil(sc.w + 2 * padx),
+			(int)ceil(sc.h + 2 * pady));
+		break;
+	}
+	case 5:
+		/* and the section itself, as it will first be shown */
+		g_warming = g_warm_keys = true;
+		(void)section_get(server, i, 0, false, L.paper.w, L.paper.h);
+		g_warming = false;
+		L.warm_next = -1;
+		break;
+	case WARM_LESSON: {
+		/* the section in hand as it will be when sealed: on the spare part,
+		 * hidden, so the press finds it there */
+		if (!S.tree || L.cur >= N_LESSONS) {
+			break;
+		}
+		struct shown sh;
+		shown_for(server, L.cur, &sh);
+		unsigned all = sh.nsteps > 0 ? (1u << sh.nsteps) - 1u : 0u;
+		char was = L.marks[L.cur];
+		L.marks[L.cur] = MK_SEALED;
+		/* (a lesson done by opening a window is sealed as that window takes the keys) */
+		g_warming = true;
+		g_warm_keys = L.cur == LS_TERMINAL || L.cur == LS_TILE ? false : scroll_has_keys(server);
+		struct pic *pc = section_get(server, L.cur, sh.nsteps > 1 ? all : (L.steps | 1u), true,
+			L.paper.w, L.paper.h);
+		g_warming = false;
+		L.marks[L.cur] = was;
+		if (S.p[SP_SEC].key != pc->key) {
+			part_set_surface(&S.p[SP_SEC_IN], S.tree, pc->surf, pc->key);
+			part_hide(&S.p[SP_SEC_IN]);
+		}
+		break;
+	}
+	case WARM_LESSON + 1:
+	case WARM_LESSON + 2: {
+		/* its seal, at rest and (the next moment) coming down */
+		if (!S.tree || L.cur >= N_LESSONS) {
+			break;
+		}
+		double cx, cy, ss;
+		seal_spot(0, 0, &cx, &cy, &ss);
+		bool big = piece == WARM_LESSON + 2;
+		struct part *pt = &S.p[big ? SP_SEAL_BIG : SP_SEAL];
+		seal_part(pt, S.tree, SEAL_LESSON, L.cur, ss * 0.86 * (big ? 1.14 : 1.0));
+		part_hide(pt);
+		if (big) {
+			L.warm_next = -1;
+		}
+		break;
+	}
+	case WARM_CERT: {
+		/* the certificate's words, taken down */
+		records_drop();
+		cairo_t *c = scratch(1, 1);
+		g_record = true;
+		cert_body(c, (struct box){ 0, 0, L.cert.w, L.cert.h });
+		g_record = false;
+		cairo_destroy(c);
+		break;
+	}
+	case WARM_CERT + 1:
+		/* set a few at a time, as before the first unroll */
+		if (warm_records(&c0)) {
+			L.warm_next = WARM_CERT + 1;
+		}
+		break;
+	case WARM_CERT + 2: {
+		double m = 18 * L.u, band = 46 * L.u;
+		cairo_t *c = scratch(1, 1);
+		washi(c, 0, 0, L.cert.w - 2 * m, L.cert.h - 2 * band, 0x51ed270bu);
+		cairo_destroy(c);
+		break;
+	}
+	case WARM_CERT + 3:
+		/* the title brushed, a character at a time */
+		layout(server);
+		if (!brush_make(CERT_TITLE, cert_title_size(L.cert), CERT_TITLE_SEED, 1)) {
+			L.warm_next = WARM_CERT + 3;
+		}
+		break;
+	case WARM_CERT + 4:
+		layout(server);
+		cert_body_bands(L.cert, g_cert_pic.key == cert_key(L.cert) ? g_cert_pic.bands + 1 : 1);
+		if (g_cert_pic.bands < CERT_BANDS) {
+			L.warm_next = WARM_CERT + 4;   /* the next band, the next moment */
+		}
+		break;
+	case WARM_CERT + 5:
+		/* the parts the certificate is held up on, hidden till then */
+		layout(server);
+		if (parts_tree(&C.tree, desk_lessons_top(server))) {
+			bool shown = C.tree->node.enabled && L.phase == PH_CERT;
+			if (!shown) {
+				wlr_scene_node_set_enabled(&C.tree->node, false);
+			}
+			double u = L.u, pad = 34 * u;
+			struct box c = L.cert;
+			double mm = 18 * u, ss = fmin(118 * u, (c.w - 2 * mm) * 0.26);
+			switch (L.warm_stage++) {
+			case 0:
+				cert_shadow_part(&C.p[CP_SHADOW], (int)floor(c.x - pad), (int)floor(c.y - pad),
+					(int)ceil(c.w + 2 * pad), (int)ceil(c.h + 2 * pad));
+				break;
+			case 1:
+				rod_part(&C.p[CP_ROD_TOP], false);
+				rod_part(&C.p[CP_ROD_BOT], true);
+				break;
+			case 2:
+				seal_part(&C.p[CP_SEAL], C.tree, SEAL_DOJO, 0, ss);
+				break;
+			case 3:
+				seal_part(&C.p[CP_SEAL_BIG], C.tree, SEAL_DOJO, 0, ss * 1.14);
+				break;
+			default:
+				/* the body itself onto its part (when it is all drawn) */
+				if (g_cert_pic.surf && g_cert_pic.bands >= CERT_BANDS
+					&& g_cert_pic.key == cert_key(c)) {
+					part_set_surface(&C.p[CP_BODY], C.tree, g_cert_pic.surf, g_cert_pic.key);
+				}
+				break;
+			}
+			if (!shown) {
+				for (int k = 0; k < CP_N; k++) {
+					part_hide(&C.p[k]);
+				}
+				wlr_scene_node_set_enabled(&C.tree->node, true);
+			}
+		} else {
+			L.warm_stage = 5;
+		}
+		L.warm_next = L.warm_stage < 5 ? WARM_CERT + 5 : -1;
+		break;
+	default:
+		L.warm_next = -1;
+		records_drop();
+		return 0;
+	}
+	double ms = (wall_sec() - t0) * 1000.0;
+	if (ms > 4.0) {
+		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c1);
+		double cpu = (c1.tv_sec - c0.tv_sec) * 1e3 + (c1.tv_nsec - c0.tv_nsec) / 1e6;
+		wlr_log(WLR_INFO, "lessons: warming piece %d took %.1f ms (%.1f ms of it working)",
+			piece, ms, cpu);
+	}
+	if (L.warm_next >= 0) {
+		wl_event_source_timer_update(L.warm_timer, 40);
+	}
+	return 0;
+}
+
+static void warm_begin(struct desk_server *server, int first_piece, int after_ms)
+{
+	if (!L.warm_timer) {
+		L.warm_timer = wl_event_loop_add_timer(wl_display_get_event_loop(desk_display(server)),
+			warm_cb, server);
+	}
+	if (L.warm_timer) {
+		L.warm_next = first_piece;
+		L.warm_stage = 0;
+		wl_event_source_timer_update(L.warm_timer, after_ms);
+	}
+}
+
 /* once a second: the first run begun when the room is up; what can only be
  * looked at (a view turned to, the shoji) looked at */
 static void lessons_say(struct desk_server *server)
@@ -2648,6 +3694,7 @@ static void lessons_say(struct desk_server *server)
 		double now = monotonic_sec();
 		if (L.ready_seen <= 0) {
 			L.ready_seen = now;
+			warm_begin(server, WARM_FIRST, 30);
 			return;
 		}
 		/* a breath after the lamp is up, before the scroll comes */
@@ -2656,7 +3703,7 @@ static void lessons_say(struct desk_server *server)
 		}
 		return;
 	}
-	if (L.phase == PH_PAUSED && !L.node && desk_on_desk(server)) {
+	if (L.phase == PH_PAUSED && !S.tree && desk_on_desk(server)) {
 		desk_lessons_facts(server, &L.f);
 		if (L.f.room_ready) {
 			paint(server);   /* paused at the last logout: rolled at the corner */
@@ -2670,7 +3717,7 @@ static void lessons_say(struct desk_server *server)
 		desk_lessons_facts(server, &L.f);
 		if (L.f.locked) {
 			hide_cert();
-		} else if (L.cert_node && !L.cert_node->node.enabled) {
+		} else if (C.tree && !C.tree->node.enabled) {
 			paint(server);
 		}
 	}
@@ -2728,7 +3775,7 @@ static enum btn hit(struct desk_server *server)
 {
 	struct wlr_cursor *c = desk_cursor(server);
 	double x = c->x, y = c->y;
-	if (L.phase == PH_CERT && L.cert_node && L.cert_node->node.enabled) {
+	if (L.phase == PH_CERT && C.tree && C.tree->node.enabled) {
 		return box_has(&L.cert, x, y) ? BT_CERT : BT_NONE;
 	}
 	if (desk_busy(server) || desk_window_under(server)) {
@@ -2818,7 +3865,7 @@ static bool lessons_key(struct desk_server *server, uint32_t keycode, xkb_keysym
 		return false;
 	}
 	/* Super+F1: the scroll's keys, or the rolled scroll opened */
-	if (sym == XKB_KEY_F1 && (mods & WLR_MODIFIER_LOGO)) {
+	if (sym == XKB_KEY_F1 && (mods & WLR_MODIFIER_LOGO) && f1_ours(server)) {
 		L.taken_key = keycode;
 		if (L.phase == PH_PAUSED) {
 			open_scroll(server, false);
@@ -2948,16 +3995,19 @@ void desk_lessons_replay(struct desk_server *server)
 		L.phase = PH_OFF;
 	}
 	L.anim = AN_NONE;
+	/* a terminal opened earlier in this login counted for the first unroll
+	 * only: a replay waits for one opened now */
+	L.terminal_seen = false;
 	open_scroll(server, true);
 }
 
-static void status(FILE *out)
+static void status(struct desk_server *server, FILE *out)
 {
 	static const char *const PH[] = { "off", "waiting", "open", "paused", "certificate" };
 	fprintf(out, "{\"lessons\":\"%s\",\"lesson\":%d,\"title\":\"%s\",\"marks\":\"%s\","
-		"\"steps\":%u,\"moving\":%s,\"menkyo\":\"%s\"}\n",
+		"\"steps\":%u,\"moving\":%s,\"menkyo\":\"%s\",\"keys\":%s}\n",
 		PH[L.phase], L.cur + 1, L.cur < N_LESSONS ? LESSONS[L.cur].title : "", L.marks, L.steps,
-		L.anim != AN_NONE ? "true" : "false", L.menkyo);
+		L.anim != AN_NONE ? "true" : "false", L.menkyo, scroll_has_keys(server) ? "true" : "false");
 }
 
 bool desk_lessons_ctl(struct desk_server *server, const char *args, FILE *out)
@@ -2969,7 +4019,7 @@ bool desk_lessons_ctl(struct desk_server *server, const char *args, FILE *out)
 	if (!*args || !strcmp(args, "replay")) {
 		desk_lessons_replay(server);
 	} else if (!strcmp(args, "status")) {
-		status(out);
+		status(server, out);
 		return true;
 	} else if (!strcmp(args, "pause")) {
 		if (L.phase != PH_OPEN) {
@@ -3020,13 +4070,16 @@ bool desk_lessons_ctl(struct desk_server *server, const char *args, FILE *out)
 		}
 		desk_lessons_show_certificate(server);
 	} else if (!strcmp(args, "finish")) {
-		/* every lesson sealed at once: for trying the certificate */
+		/* to the certificate at once: every lesson not yet sealed is marked
+		 * skipped (略), so the menkyo says only what was really done */
 		if (L.phase != PH_OPEN) {
 			fprintf(out, "error: the scroll is not open\n");
 			return false;
 		}
 		for (int i = 0; i < N_LESSONS; i++) {
-			L.marks[i] = MK_SEALED;
+			if (L.marks[i] == MK_NONE) {
+				L.marks[i] = MK_SKIPPED;
+			}
 		}
 		L.cur = N_LESSONS - 1;
 		L.stamped_this = true;
@@ -3037,7 +4090,7 @@ bool desk_lessons_ctl(struct desk_server *server, const char *args, FILE *out)
 			"certificate|dismiss|finish]\n");
 		return false;
 	}
-	status(out);
+	status(server, out);
 	return true;
 }
 

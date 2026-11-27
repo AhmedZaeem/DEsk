@@ -100,5 +100,11 @@ const struct tile_conf *desk_lessons_binds(const struct desk_server *server);
 void desk_lessons_area_changed(struct desk_server *server);
 /* the tree the certificate is held up in: over the windows and the views, under the lock */
 struct wlr_scene_tree *desk_lessons_top(const struct desk_server *server);
+/* something else drawn by the desk reads the keys now (the drawer, its cards,
+ * a view): the scroll leaves Escape, Tab and Enter to it */
+bool desk_lessons_keys_elsewhere(const struct desk_server *server);
+/* the line `desk-ctl binds` gives the lessons' own key (Super+F1) while it is
+ * theirs, as "SUPER+F1  lessons keys"; false when it is not */
+bool desk_lessons_key_line(struct desk_server *server, char *out, size_t n);
 
 #endif

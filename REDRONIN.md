@@ -94,6 +94,11 @@ every GPU and setup.
   ![The drawer, Android Studio as a jade netsuke among the desk's things](docs/redronin/drawer-netsuke.jpg)
 
 ### Small things
+- **The dojo's lessons:** on the first login a sensei's scroll unrolls on the desk and teaches
+  ten things by waiting for you to really do them (a terminal, the launcher, tiling, focus,
+  workspaces, screens, the shoji, the panel and bookcase, the lock, the key scroll), each
+  shown with the keys in force; a menkyo certificate at the end. Replay from Shell Settings
+  or `desk-ctl do lessons` ([docs/redronin/LESSONS.md](docs/redronin/LESSONS.md)).
 - **Super+Escape** opens a power menu (`desk-power-menu`) instead of logging out at once.
   Super+Shift+Escape still logs out.
 - **The login screen's session list** shows the session you chose. *Why:* the old theme always

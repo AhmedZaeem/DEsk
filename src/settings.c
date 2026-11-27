@@ -255,6 +255,9 @@ static const char *const RESTORE_WORDS[] = { "Restore \xe2\x80\xba", NULL };
 static const char *const RESTORE_VALS[] = { "restore" };
 static const char *const PREVIEW_WORDS[] = { "Show me \xe2\x80\xba", NULL };
 static const char *const PREVIEW_VALS[] = { "preview" };
+/* Red Ronin: the dojo's lessons, replayed (wm.c termites_requests) */
+static const char *const LESSONS_WORDS[] = { "Replay \xe2\x80\xba", NULL };
+static const char *const LESSONS_VALS[] = { "lessons" };
 static const char *const SOUND_WORDS[] = { "Off", "Quiet", "Normal", NULL };
 static const char *const SOUND_VALS[] = { "off", "quiet", "normal" };
 /* each language in its own words, as a language is always offered */
@@ -419,6 +422,10 @@ static const struct setting SETTINGS[] = {
 		RESTORE_WORDS, RESTORE_VALS, 1, NULL },
 	{ S_ASK, NULL, "See them now", "They come out at once, and run off when the pointer "
 		"moves.", PREVIEW_WORDS, PREVIEW_VALS, 1, NULL },
+	/* ---- Red Ronin: the dojo's lessons (src/lessons.c; wm.c termites_requests) ---- */
+	{ S_ASK, NULL, "The dojo's lessons", "The sensei's scroll unrolled on the desk again, "
+		"from the first lesson.", LESSONS_WORDS, LESSONS_VALS, 1, NULL },
+	/* ---- (the dojo's lessons) ---- */
 	{ S_SECTION, NULL, "MATERIAL", "What the desk is made of, ordered as from a joiner: a wood "
 		"and a colour ticked from the samples, and the order signed.", NULL, NULL, 0, NULL },
 	{ S_CHOICE, "desk_wood", "What the desk is made of", "Its top, sides and drawer.",

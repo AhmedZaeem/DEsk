@@ -9,6 +9,9 @@ pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 
 export XDG_RUNTIME_DIR=/tmp/xdg XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/desk-cache
+# (a desk whose lessons are done: the dojo's scroll has its own block at the end)
+export XDG_STATE_HOME=/tmp/state
+mkdir -p "$XDG_STATE_HOME/desk" && printf 'state = done\n' > "$XDG_STATE_HOME/desk/lessons"
 export WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland LANG=C.UTF-8
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/desk" "$XDG_CACHE_HOME" /out
 chmod 700 "$XDG_RUNTIME_DIR"
@@ -162,5 +165,64 @@ q | grep -q "\"title\":\"$t\"[^}]*\"focused\":true" && pass "the keys follow the
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"
+# ==== rr/dojo-lessons: the dojo's lessons, the first-run guide (src/lessons.c) ====
+# A first login (an empty state directory): the scroll unrolls once the room is up;
+# a real terminal opening seals lesson 1; skip-all puts it away and says so in
+# $XDG_STATE_HOME/desk/lessons; the next login shows nothing; desk-ctl replays it.
+export XDG_STATE_HOME=/tmp/state-lessons
+rm -rf "$XDG_STATE_HOME"; mkdir -p "$XDG_STATE_HOME"
+lessons_up() {
+	desk --headless --size 1600x1000 >> /out/desk-lessons.log 2>&1 &
+	desk_pid=$!
+	i=0
+	while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 600 ]; do
+		sleep 0.5; i=$((i + 1))
+	done
+	ctl=$(ls "$XDG_RUNTIME_DIR"/desk-*.ctl 2>/dev/null | head -n 1)
+	d=${ctl##*/desk-}; export WAYLAND_DISPLAY=${d%.ctl}
+}
+ls_st() { desk-ctl do lessons status 2>/dev/null; }
+ls_wait() {   # ls_wait PATTERN [tries of 0.5 s]
+	i=0
+	while ! ls_st | grep -q "$1" && [ $i -lt "${2:-240}" ]; do sleep 0.5; i=$((i + 1)); done
+	ls_st | grep -q "$1"
+}
+lessons_up
+ls_wait '"lessons":"open".*"moving":false' && pass "lessons: a first login unrolls the scroll at lesson 1" \
+	|| fail "lessons: not shown on a first login: $(ls_st)"
+grim /out/lessons-1-first.png 2>/dev/null
+foot -T lesson >/dev/null 2>&1 &
+ls_wait '"lesson":2,.*"marks":"S' 60 && pass "lessons: a real terminal sealed lesson 1 and the scroll rolled on" \
+	|| fail "lessons: the terminal lesson did not advance: $(ls_st)"
+grim /out/lessons-2-sealed.png 2>/dev/null
+desk-ctl do lessons skip >/dev/null; ls_wait '"lesson":3,.*"moving":false' 20 \
+	&& ls_st | grep -q '"marks":"SK' && pass "lessons: skip marks the lesson and moves on" \
+	|| fail "lessons: skip: $(ls_st)"
+desk-ctl do lessons pause >/dev/null; ls_wait '"lessons":"paused".*"moving":false' 20 \
+	&& pass "lessons: Later rolls it up at the corner" || fail "lessons: pause: $(ls_st)"
+grim /out/lessons-3-paused.png 2>/dev/null
+desk-ctl do lessons resume >/dev/null; ls_wait '"lessons":"open".*"lesson":3,.*"moving":false' 20 \
+	&& pass "lessons: the rolled scroll opens again where it was" || fail "lessons: resume: $(ls_st)"
+desk-ctl do lessons skip-all >/dev/null; ls_wait '"lessons":"off".*"moving":false' 20 \
+	&& grep -q '^state = done' "$XDG_STATE_HOME/desk/lessons" \
+	&& pass "lessons: skip all puts it away and keeps it so" \
+	|| fail "lessons: skip-all: $(ls_st); $(cat "$XDG_STATE_HOME/desk/lessons" 2>/dev/null)"
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+unrolled=$(grep -c 'the scroll unrolls' /out/desk-lessons.log)
+lessons_up
+sleep 12
+ls_st | grep -q '"lessons":"off"' && [ "$(grep -c 'the scroll unrolls' /out/desk-lessons.log)" = "$unrolled" ] \
+	&& pass "lessons: the next login does not show them" || fail "lessons: shown again: $(ls_st)"
+desk-ctl do lessons >/dev/null; ls_wait '"lessons":"open".*"lesson":1,.*"moving":false' 20 \
+	&& pass "lessons: desk-ctl do lessons replays them" || fail "lessons: replay: $(ls_st)"
+desk-ctl do lessons finish >/dev/null; ls_wait '"lessons":"certificate".*"moving":false' 30 \
+	&& grep -q '^menkyo = ' "$XDG_STATE_HOME/desk/lessons" && pass "lessons: all done gives the menkyo" \
+	|| fail "lessons: certificate: $(ls_st)"
+grim /out/lessons-4-menkyo.png 2>/dev/null
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-lessons.log | grep -q '^0$' \
+	&& pass "lessons: no crash in the log" || fail "lessons: crash in log"
+# ==== (rr/dojo-lessons) ====
+
 echo "== $fails failed"
 exit "$fails"

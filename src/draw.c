@@ -27504,7 +27504,18 @@ static void cc_lever3(cairo_t *cr, const struct cc_view *v, int i, double throw,
 	vec3 a = cc_view_at(v, u0, n0, s0);
 	vec3 b = cc_view_at(v, u0 + L * sin(phi), n0 + L * cos(phi), s0);
 	double at = RM_CC_SKIN + 0.06;
-	cc_view_rod_shadow(cr, v, a, b, 0.045, at, 0.42);
+	/* rr/console: the shadow falls on the lever's own plate and stops at its edge, where
+	 * the plate stands proud of the panel -- it does not run on across the black as a bar */
+	/* (the raised plate is 0.80 of the face's half-width: the face runs on under the bevel) */
+	double pu = CC[i].hu * 0.80, ps = CC[i].hs * 0.80;
+	vec3 pl[4] = { cc_view_at(v, u0 - pu, at, s0 - ps), cc_view_at(v, u0 + pu, at, s0 - ps),
+		cc_view_at(v, u0 + pu, at, s0 + ps), cc_view_at(v, u0 - pu, at, s0 + ps) };
+	cairo_save(cr);
+	if (cc_view_poly(cr, v, pl, 4)) {
+		cairo_clip(cr);
+		cc_view_rod_shadow(cr, v, a, b, 0.045, at, 0.42);
+	}
+	cairo_restore(cr);
 	cc_view_rod(cr, v, a, b, 0.050, 0.030, IRON, 0.55);
 	cc_view_ball(cr, v, b, 0.068, BRASS, 0.30);
 }
@@ -28665,7 +28676,9 @@ static void console_piece_paint(cairo_t *cr, int screen_h, struct room_render *r
 	} else if (p == DESK_CCP_GUARD) {
 		cc_lid_paint(cr, rr, ox, oy, scale, aspect, st, hover, m, warm);
 	} else if (p == DESK_CCP_ANTENNA) {
-		cc_antenna(cr, rr, ox, oy, scale, aspect, st ? st->antenna : 1.0);
+		/* rr/console: a tansu has no aerial: the radio set's telescopic whip is not drawn
+		 * (cc_antenna stays, unused, for the set it came from) */
+		(void)cc_antenna;
 	}
 }
 
@@ -29935,13 +29948,13 @@ void desk_draw_cab(cairo_t *cr, int w, int h, const struct desk_cab_state *st)
 	cairo_text_extents_t te;
 	cairo_text_extents(cr, CAB_NAME[st->which], &te);
 	cairo_restore(cr);
-	show_text_as(cr, DESK_FONT_PRINT, wifi ? TR("Wi-Fi networks") : TR("Bluetooth devices"),
+	show_text_as(cr, DESK_FONT_PRINT, wifi ? TR("Wi-Fi") : TR("Bluetooth"),
 		l.fx0 + te.x_advance + l.head_h * 0.30, hb, l.head_h * 0.30, false, CAB_INK, 0.58, -1);
 	if (wifi && st->present) {
 		cab_tab(cr, l.scan_x, l.scan_y, l.scan_w, l.scan_h, "\xE6\x8E\xA2" /* 探 */,
 			st->scanning ? TR("looking") : TR("rescan"), st->pressed == DESK_CAB_HIT_RESCAN);
 	} else if (!wifi && st->present && st->radio) {
-		show_text_as(cr, DESK_FONT_PRINT, st->scanning ? TR("looking round") : "",
+		show_text_as(cr, DESK_FONT_PRINT, st->scanning ? TR("searching") : "",
 			l.fx1, hb, l.head_h * 0.30, false, CAB_INK, 0.50, 1);
 	}
 	sumi_rule(cr, l.fx0, l.fx1, l.head_y + l.head_h + l.row_h * 0.05, fmax(1.2, H * 0.004),
@@ -30086,15 +30099,16 @@ void desk_draw_cab(cairo_t *cr, int w, int h, const struct desk_cab_state *st)
 		if (same) {
 			/* 照合: the number BlueZ gave both ends, cut in gold, to be read against the
 			 * device's own; the pairing waits for the hand */
+			/* 照合 on the left, the number cut large on the right of the same line, and
+			 * the question on a line of its own, so nothing runs into the tabs */
 			cab_chinkin(cr, "\xE7\x85\xA7\xE5\x90\x88" /* 照合 */, sx + pad,
-				sy + pad + sh * 0.20, sh * 0.20, -1, 0.9);
+				sy + pad + sh * 0.16, sh * 0.17, -1, 0.9);
+			show_text_as(cr, DESK_FONT_PRINT, st->slip_code, sx + sw - pad,
+				sy + pad + sh * 0.18, sh * 0.22, true, CAB_GOLD, 0.96, 1);
 			char about[128];
 			snprintf(about, sizeof about, TR("is %s showing this number?"), st->slip_for);
-			show_text_fit_as(cr, DESK_FONT_PRINT, about, sx + pad + sh * 0.52,
-				sy + pad + sh * 0.17, sh * 0.13, false, CAB_GOLD, 0.75, -1,
-				sw - pad * 2 - sh * 0.52);
-			show_text_as(cr, DESK_FONT_PRINT, st->slip_code, sx + pad, sy + sh * 0.66,
-				sh * 0.26, true, CAB_GOLD, 0.96, -1);
+			show_text_fit_as(cr, DESK_FONT_PRINT, about, sx + pad, sy + sh * 0.47,
+				sh * 0.105, false, CAB_GOLD, 0.75, -1, sw - pad * 2);
 			cab_tab(cr, l.no_x, l.ok_y, l.ok_w, l.ok_h, "\xE9\x81\x95" /* 違 */,
 				TR("differs"), st->pressed == DESK_CAB_HIT_SLIP_CANCEL);
 			cab_tab(cr, l.ok_x, l.ok_y, l.ok_w, l.ok_h, "\xE5\x90\x88" /* 合 */,
@@ -30102,13 +30116,14 @@ void desk_draw_cab(cairo_t *cr, int w, int h, const struct desk_cab_state *st)
 		}
 		if (!same) {
 			cab_chinkin(cr, "\xE5\x90\x88\xE8\xA8\x80\xE8\x91\x89" /* 合言葉 */, sx + pad,
-				sy + pad + sh * 0.20, sh * 0.20, -1, 0.9);
+				sy + pad + sh * 0.16, sh * 0.17, -1, 0.9);
 			char about[128];
 			snprintf(about, sizeof about, TR("the key to %s"), st->slip_for);
-			show_text_fit_as(cr, DESK_FONT_PRINT, about, sx + pad + sh * 0.78, sy + pad + sh * 0.17,
-				sh * 0.13, false, CAB_GOLD, 0.75, -1, sw - pad * 2 - sh * 0.78);
-			/* the field: a groove, the dots in gold, the caret in vermilion */
-			double gx = sx + pad, gy = sy + sh * 0.44, gw = sw - pad * 2, gh = sh * 0.20;
+			show_text_fit_as(cr, DESK_FONT_PRINT, about, sx + pad + sh * 0.66, sy + pad + sh * 0.14,
+				sh * 0.115, false, CAB_GOLD, 0.75, -1, sw - pad * 2 - sh * 0.66);
+			/* the field: a groove, the dots in gold, the caret in vermilion -- clear of the
+			 * tabs below it (l.ok_y is 0.58 of the slip down) */
+			double gx = sx + pad, gy = sy + sh * 0.37, gw = sw - pad * 2, gh = sh * 0.16;
 			cairo_rectangle(cr, gx, gy, gw, gh);
 			cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.55);
 			cairo_fill(cr);

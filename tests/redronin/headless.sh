@@ -273,6 +273,21 @@ else
 	saw 'BZ StopDiscovery' && pass "rr/console: putting the drawer back stops looking" || fail "rr/console: no StopDiscovery"
 	saw 'BZ UnregisterAgent' && pass "rr/console: putting it back hands the default agent back" \
 		|| fail "rr/console: the agent was kept with the drawer shut"
+	# BlueZ restarted under the desk, so it has a new unique name: the agent must answer the
+	# new one (not the name it first looked up), and the drawer must look round again
+	kill "$mock_pid" 2>/dev/null; wait "$mock_pid" 2>/dev/null; settle 1
+	mlog2=/out/mock-netbt-2.log
+	"$mock" "$mlog2" > /out/mock-netbt-2.out 2>&1 &
+	mock_pid=$!
+	i=0; while ! grep -q 'MOCK ready' "$mlog2" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+	settle 2
+	desk-ctl do cabinet bt >/dev/null; settle 4
+	click "$(rowv 'Shamisen Speaker' x)" "$(rowv 'Shamisen Speaker' y)"; settle 2
+	desk-ctl do cabinet enter >/dev/null; settle 3
+	grep -q 'BZ StartDiscovery' "$mlog2" && grep -q 'BZ Pair name=Shamisen Speaker agent-confirmed' "$mlog2" \
+		&& pass "rr/console: after BlueZ restarts, the drawer looks round and its agent answers the new BlueZ" \
+		|| fail "rr/console: after a BlueZ restart: $(cat "$mlog2")"
+	desk-ctl do cabinet shut >/dev/null; settle 2
 	kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 	kill "$mock_pid" "$(cat /tmp/rr-mockbus.pid)" 2>/dev/null
 	grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-console.log | grep -q '^0$' \

@@ -279,11 +279,15 @@ struct desk_cab_state {
 	bool radio;         /* its radio is on */
 	bool scanning;
 	char foot[96];      /* what it last said, worth saying */
-	/* the lacquer slip a network's key is typed on */
+	/* the lacquer slip a network's key is typed on (DESK_CAB_SLIP_KEY), or the one a
+	 * Bluetooth pairing's number is put on, to compare with the device's (_SAME) */
 	bool slip;
+	int slip_kind;
 	char slip_for[64];
+	char slip_code[16];  /* _SAME: the number, "482 913" */
 	int slip_dots;
 };
+enum { DESK_CAB_SLIP_KEY = 0, DESK_CAB_SLIP_SAME };
 enum {
 	DESK_CAB_HIT_NONE = 0,
 	DESK_CAB_HIT_ROW,        /* join, pair, connect, let go */

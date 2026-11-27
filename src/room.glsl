@@ -779,13 +779,18 @@ hit3 cc_button(vec3 q, float ring, float cap, float dome, float base, int mat)
 /* rr/console: the tansu's kanagu (draw.c cc_kanagu) */
 float cc_kanagu(vec3 q)
 {
-	const float hw = RM_CC_CHEEK * 0.5 + 0.015, leg = 0.30, t = 0.022, r = 0.012;
-	float d = sd_round_box(q - vec3(0.0, RM_CC_PY1 - leg, RM_CC_PZ0 + 0.012), vec3(hw, leg, t), r);
-	d = min(d, sd_round_box(q - vec3(0.0, RM_CC_PY1 + 0.012, RM_CC_PZ0 - leg), vec3(hw, t, leg), r));
-	d = min(d, sd_round_box(q - vec3(0.0, RM_CC_PLINTH + leg, RM_CC_PZ0 + 0.012), vec3(hw, leg, t),
-		r));
-	d = min(d, sd_round_box(q - vec3(0.0, RM_CC_TY1 - leg, RM_CC_PZ1 + 0.012), vec3(hw, leg, t), r));
-	d = min(d, sd_round_box(q - vec3(0.0, RM_CC_TY1 + 0.012, RM_CC_PZ1 - leg), vec3(hw, t, leg), r));
+	const float hw = RM_CC_CHEEK * 0.5 + 0.012, leg = 0.24, t = 0.014, r = 0.008;
+	float d = 1e9;
+	for (int i = 0; i < 3; i++) {
+		float fy = i == 0 ? RM_CC_PY1 - leg : i == 1 ? RM_CC_PLINTH + leg : RM_CC_TY1 - leg;
+		float fz = (i == 2 ? RM_CC_PZ1 : RM_CC_PZ0) + 0.010;
+		d = min(d, sd_round_box(q - vec3(0.0, fy, fz), vec3(hw, leg, t), r));
+		float ry = fy + (i == 1 ? -leg : leg) * 0.35;
+		d = min(d, sd_sphere(q - vec3(-hw * 0.52, ry, fz + t), 0.026));
+		d = min(d, sd_sphere(q - vec3(hw * 0.52, ry, fz + t), 0.026));
+	}
+	d = min(d, sd_round_box(q - vec3(0.0, RM_CC_PY1 + 0.010, RM_CC_PZ0 - leg), vec3(hw, t, leg), r));
+	d = min(d, sd_round_box(q - vec3(0.0, RM_CC_TY1 + 0.010, RM_CC_PZ1 - leg), vec3(hw, t, leg), r));
 	return d;
 }
 
@@ -2040,13 +2045,14 @@ mtl icon_material(int id, vec3 pw)
 		float t = room_fbm(w.x * 18.0, (w.y + w.z) * 18.0);
 		float rust = clampf(room_fbm2(w.x * 3.1 + 21.0, (w.y + w.z) * 3.1) * 1.6 - 0.55,
 			0.0, 1.0);
-		m.albedo = mix(vec3(0.120, 0.114, 0.106), vec3(0.205, 0.196, 0.182), t);
-		m.albedo = mix(m.albedo, vec3(0.160, 0.072, 0.034), rust * 0.45);
-		m.rough = clampf(0.30 + t * 0.12 + rust * 0.30, 0.05, 1.0);
-		m.metal = 0.85 * (1.0 - rust * 0.6);
+		m.albedo = mix(vec3(0.090, 0.086, 0.082), vec3(0.170, 0.162, 0.150), t);
+		m.albedo = mix(m.albedo, vec3(0.160, 0.072, 0.034), rust * 0.40);
+		m.rough = clampf(0.22 + t * 0.10 + rust * 0.30, 0.05, 1.0);
+		m.metal = 0.90 * (1.0 - rust * 0.6);
 		m.bump_freq = 60.0;
-		m.bump_amp = 0.050;
-		m.dust = 0.8;
+		m.bump_amp = 0.040;
+		m.dust = 0.6;
+		m.edge = 2.8;
 		break;
 	}
 	/* ---- end rr/console ---- */
@@ -2087,15 +2093,16 @@ mtl icon_material(int id, vec3 pw)
 		float t = room_fbm(w.x * 5.0, (w.y + w.z) * 5.0);
 		float rub = room_fbm2(w.x * 2.4 + 3.0, (w.y - w.z) * 2.4);
 		float fine = room_noise(w.x * 23.0, (w.y + w.z) * 23.0);
-		float thru = smoothstepf(0.70, 0.86, rub + fine * 0.06);
-		vec3 shu = mix(vec3(0.236, 0.034, 0.018), vec3(0.318, 0.052, 0.027), t);
+		float thru = smoothstepf(0.86, 0.97, rub + fine * 0.04) * 0.55;
+		vec3 shu = mix(vec3(0.262, 0.040, 0.020), vec3(0.318, 0.056, 0.028), t);
 		m.albedo = mix(shu, vec3(0.024, 0.015, 0.012), thru);
-		m.rough = 0.40 + thru * 0.14;
-		m.coat = 0.46 * (1.0 - thru * 0.4);
-		m.coat_rough = 0.16 + t * 0.05;
+		m.rough = 0.36 + thru * 0.14;
+		m.coat = 0.52 * (1.0 - thru * 0.4);
+		m.coat_rough = 0.12 + t * 0.05;
 		m.bump_freq = 26.0;
-		m.bump_amp = 0.016;
-		m.dust = 0.7;
+		m.bump_amp = 0.012;
+		m.dust = 0.6;
+		m.edge = 2.6;
 		break;
 	}
 	case MID_POST_RED: {
@@ -2245,7 +2252,16 @@ void surface_material(vec3 p, int id, vec3 n_geo, float curv, out mtl m, out vec
 	n = perturb_normal(n_geo, scene_local(p, id), m.bump_freq, m.bump_amp);
 	if (m.dust > 0.0 || m.metal > 0.5) {
 		float wear = clampf(curv * 1.4 * m.edge, 0.0, 1.0);
-		if (m.metal > 0.5) {
+		if (id == MID_CC_CHEEK) {
+			/* rr/console: negoro goes through to the black at its arrises */
+			float thru = smoothstepf(0.10, 0.55, wear);
+			m.albedo = mix(m.albedo, vec3(0.020, 0.013, 0.011), thru * 0.92);
+			m.coat *= 1.0 - thru * 0.35;
+		} else if (id == MID_CC_IRON) {
+			/* rr/console: blackened iron rubs back to bright steel */
+			m.rough = max(0.10, m.rough - wear * 0.14);
+			m.albedo = mix(m.albedo, vec3(0.52, 0.50, 0.47), wear * 0.55);
+		} else if (m.metal > 0.5) {
 			m.rough = max(0.045, m.rough - wear * 0.11);
 			m.albedo = mix(m.albedo, vec3(0.95, 0.80, 0.42), wear * 0.45);
 		} else {

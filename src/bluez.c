@@ -34,9 +34,12 @@
 #define AGENT_PATH "/org/desk/bluez_agent"
 #define WATCH_S 6.0
 #define SETTLE_S 0.4
-#define SLOW_USEC (60ull * 1000000ull)
+/* a Pair waits on the other device too, and on whoever is holding it (sd-bus would give up
+ * at 25 s, while BlueZ was still pairing) */
+#define SLOW_USEC (90ull * 1000000ull)
+#define SEEN_MAX 160
 
-enum cmd_kind { CMD_ACTIVATE = 1, CMD_REMOVE, CMD_DISCOVER, CMD_UNDISCOVER };
+enum cmd_kind { CMD_ACTIVATE = 1, CMD_REMOVE, CMD_DISCOVER, CMD_UNDISCOVER, CMD_YES, CMD_NO };
 struct cmd {
 	enum cmd_kind kind;
 	char path[96];
@@ -59,13 +62,17 @@ static struct {
 	sd_bus *bus;
 	bool dirty;
 	char adapter[64];
-	char owner[64];         /* BlueZ's unique name: the only caller the agent answers */
+	char owner[64];         /* BlueZ's unique name: the only caller the agent answers;
+	                         * forgotten whenever BlueZ goes, looked up again after */
 	struct bz_state st;
 	char pairing[96];       /* the device a Pair was asked of here, until it answers */
 	unsigned passkey;
 	bool show_passkey;
+	sd_bus_message *asking; /* RequestConfirmation, held until the hand answers it */
 	char busy[4][96];       /* devices with a slow call out */
 	bool discovering_asked;
+	bool agent_on;          /* registered, and the default: only while the drawer is out
+	                         * (or a pairing asked from it is still going) */
 } g = { .mu = PTHREAD_MUTEX_INITIALIZER, .wake_fd = -1, .tell_fd = -1 };
 
 static double now_s(void)
@@ -225,11 +232,17 @@ static int dev_order(const void *a, const void *b)
 	return strcasecmp(x->name, y->name);
 }
 
+static void bluez_gone(void);
+
 static void refresh(void)
 {
 	struct bz_state *st = &g.st;
 	sd_bus_error err = SD_BUS_ERROR_NULL;
 	sd_bus_message *reply = NULL;
+	/* everything seen, sorted, and only then cut to what the drawer holds: in a crowded
+	 * room the user's own earbuds must not lose their place to a stranger's watch */
+	static struct bz_dev seen[SEEN_MAX];
+	int ns = 0;
 	st->n = 0;
 	st->present = false;
 	if (sd_bus_call_method(g.bus, BZ, "/", "org.freedesktop.DBus.ObjectManager",
@@ -237,6 +250,7 @@ static void refresh(void)
 		snprintf(st->said, sizeof st->said, "%s", "BlueZ is not running");
 		sd_bus_error_free(&err);
 		g.adapter[0] = '\0';
+		bluez_gone();
 		publish();
 		return;
 	}
@@ -269,8 +283,8 @@ static void refresh(void)
 				st->powered = o.powered;
 				st->discovering = o.discovering;
 			}
-			if (o.device && st->n < BZ_DEVS_MAX && (o.paired || o.has_name)) {
-				struct bz_dev *d = &st->dev[st->n++];
+			if (o.device && ns < SEEN_MAX && (o.paired || o.has_name)) {
+				struct bz_dev *d = &seen[ns++];
 				memset(d, 0, sizeof *d);
 				snprintf(d->path, sizeof d->path, "%s", path);
 				snprintf(d->name, sizeof d->name, "%s", o.alias[0] ? o.alias : o.name);
@@ -283,6 +297,7 @@ static void refresh(void)
 				if (!strcmp(path, g.pairing) && g.show_passkey) {
 					d->passkey = g.passkey;
 					d->show_passkey = true;
+					d->asking = g.asking != NULL;
 				}
 			}
 		}
@@ -293,7 +308,9 @@ static void refresh(void)
 	if (!st->present) {
 		snprintf(st->said, sizeof st->said, "%s", "no Bluetooth adapter");
 	}
-	qsort(st->dev, st->n, sizeof st->dev[0], dev_order);
+	qsort(seen, ns, sizeof seen[0], dev_order);
+	st->n = ns < BZ_DEVS_MAX ? ns : BZ_DEVS_MAX;
+	memcpy(st->dev, seen, sizeof seen[0] * (size_t)st->n);
 	publish();
 }
 
@@ -321,6 +338,47 @@ static int reject(sd_bus_message *m, const char *why)
 	return sd_bus_reply_method_errorf(m, "org.bluez.Error.Rejected", "%s", why);
 }
 
+/* the number on both ends, answered: yes, no, or (BlueZ gave up on it) not at all */
+static void answer(int yes)
+{
+	if (!g.asking) {
+		return;
+	}
+	if (yes > 0) {
+		wlr_log(WLR_INFO, "bluez agent: the numbers matched; the pairing goes on");
+		sd_bus_reply_method_return(g.asking, "");
+	} else if (yes == 0) {
+		reject(g.asking, "the numbers were not the same");
+	}
+	sd_bus_message_unref(g.asking);
+	g.asking = NULL;
+	g.dirty = true;
+}
+
+/* BlueZ went away (or never came): the name it had, the agent it held, the discovery it ran
+ * are all gone with it, and are asked for again when it is back */
+static void bluez_gone(void)
+{
+	g.owner[0] = '\0';
+	g.agent_on = false;
+	g.discovering_asked = false;
+	answer(-1);
+	g.show_passkey = false;
+}
+
+static int on_owner(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data;
+	(void)err;
+	const char *name = NULL, *was = NULL, *now = NULL;
+	if (sd_bus_message_read(m, "sss", &name, &was, &now) >= 0 && name && !strcmp(name, BZ)) {
+		wlr_log(WLR_INFO, "bluez: BlueZ %s", now && now[0] ? "is (back) on the bus" : "went");
+		bluez_gone();
+		g.dirty = true;
+	}
+	return 0;
+}
+
 /* is this the device the drawer asked to pair? */
 static bool ours(sd_bus_message *m, const char **dev)
 {
@@ -340,12 +398,16 @@ static int ag_confirm(sd_bus_message *m, void *data, sd_bus_error *err)
 	if (!ours(m, &dev) || sd_bus_message_read(m, "u", &key) < 0) {
 		return reject(m, "not a pairing asked for here");
 	}
-	/* the number is shown in the drawer as the device shows it */
+	/* The number goes up in the drawer beside the one the device shows, and the answer
+	 * waits for the hand: 合 when they are the same, 違 when they are not. Saying yes
+	 * here unasked would throw away what the number is for (a relay in the middle). */
+	answer(0);
 	g.passkey = key;
 	g.show_passkey = true;
+	g.asking = sd_bus_message_ref(m);
 	g.dirty = true;
-	wlr_log(WLR_INFO, "bluez agent: confirmed the pairing asked for in the drawer");
-	return sd_bus_reply_method_return(m, "");
+	wlr_log(WLR_INFO, "bluez agent: a number to compare, put to the drawer");
+	return 1;
 }
 
 static int ag_authorize(sd_bus_message *m, void *data, sd_bus_error *err)
@@ -430,6 +492,7 @@ static int ag_nothing(sd_bus_message *m, void *data, sd_bus_error *err)
 {
 	(void)data;
 	(void)err;
+	answer(-1);   /* Cancel: BlueZ has given up asking */
 	g.show_passkey = false;
 	g.dirty = true;
 	return sd_bus_reply_method_return(m, "");
@@ -449,26 +512,52 @@ static const sd_bus_vtable AGENT[] = {
 	SD_BUS_VTABLE_END
 };
 
-static void agent_register(void)
+/* The agent is there only while the drawer is out, or a pairing asked from it is still
+ * going: registered and made the default as it comes out, unregistered as it goes back --
+ * which hands the default back to blueman's applet, or bluetoothctl's, or whoever had it, so
+ * a phone pairing with the laptop later asks them, not a drawer that is shut. */
+static void agent_sync(bool want)
 {
+	if (!g.adapter[0]) {
+		return;
+	}
 	sd_bus_error err = SD_BUS_ERROR_NULL;
-	/* DisplayYesNo: a number can be shown and agreed to, nothing typed */
-	if (sd_bus_call_method(g.bus, BZ, "/org/bluez", BZ_AGENT_MGR, "RegisterAgent", &err, NULL,
-			"os", AGENT_PATH, "DisplayYesNo") < 0) {
-		wlr_log(WLR_INFO, "bluez: no agent registered: %s", err.message ? err.message : "?");
-	} else {
-		wlr_log(WLR_INFO, "bluez: the drawer's pairing agent is registered");
+	if (want && !g.agent_on) {
+		/* DisplayYesNo: a number can be shown and agreed to, nothing typed */
+		if (sd_bus_call_method(g.bus, BZ, "/org/bluez", BZ_AGENT_MGR, "RegisterAgent", &err,
+				NULL, "os", AGENT_PATH, "DisplayYesNo") < 0
+			&& !sd_bus_error_has_name(&err, "org.bluez.Error.AlreadyExists")) {
+			wlr_log(WLR_INFO, "bluez: no agent registered: %s", err.message ? err.message : "?");
+		} else {
+			g.agent_on = true;
+			sd_bus_call_method(g.bus, BZ, "/org/bluez", BZ_AGENT_MGR, "RequestDefaultAgent",
+				NULL, NULL, "o", AGENT_PATH);
+			wlr_log(WLR_INFO, "bluez: the drawer's pairing agent is registered");
+		}
+	} else if (!want && g.agent_on) {
+		answer(0);
+		sd_bus_call_method(g.bus, BZ, "/org/bluez", BZ_AGENT_MGR, "UnregisterAgent", NULL,
+			NULL, "o", AGENT_PATH);
+		g.agent_on = false;
+		wlr_log(WLR_INFO, "bluez: the drawer's pairing agent is let go");
 	}
 	sd_bus_error_free(&err);
-	/* the default agent only while the drawer is out (bluez_watch): another desktop's agent,
-	 * or bluetoothctl, keeps its own the rest of the time */
 }
 
-static void agent_default(bool on)
+/* looking round while the drawer is out (and BlueZ is there, powered) */
+static void discovery_sync(bool want)
 {
-	if (on) {
-		sd_bus_call_method(g.bus, BZ, "/org/bluez", BZ_AGENT_MGR, "RequestDefaultAgent", NULL,
-			NULL, "o", AGENT_PATH);
+	if (want && g.adapter[0] && g.st.powered && !g.discovering_asked) {
+		if (sd_bus_call_method(g.bus, BZ, g.adapter, BZ_ADAPTER, "StartDiscovery", NULL, NULL,
+				"") >= 0) {
+			g.discovering_asked = true;
+		}
+	} else if (!want && g.discovering_asked) {
+		if (g.adapter[0]) {
+			sd_bus_call_method(g.bus, BZ, g.adapter, BZ_ADAPTER, "StopDiscovery", NULL, NULL,
+				"");
+		}
+		g.discovering_asked = false;
 	}
 }
 
@@ -497,11 +586,14 @@ static void call_slow(const char *path, const char *method, sd_bus_message_handl
 		return;
 	}
 	busy_set(path, true);
-	if (sd_bus_call_method_async(g.bus, NULL, BZ, path, BZ_DEVICE, method, cb, p, "") < 0) {
+	sd_bus_message *call = NULL;
+	if (sd_bus_message_new_method_call(g.bus, &call, BZ, path, BZ_DEVICE, method) < 0
+		|| sd_bus_call_async(g.bus, NULL, call, cb, p, SLOW_USEC) < 0) {
 		busy_set(path, false);
 		free(p);
 		said("BlueZ would not take it", NULL);
 	}
+	sd_bus_message_unref(call);
 	g.dirty = true;
 }
 
@@ -513,6 +605,7 @@ static int paired_cb(sd_bus_message *m, void *data, sd_bus_error *e)
 	busy_set(path, false);
 	g.pairing[0] = '\0';
 	g.show_passkey = false;
+	answer(-1);
 	if (err) {
 		said("could not pair", err);
 	} else {
@@ -563,20 +656,13 @@ static void run(const struct cmd *c)
 		}
 		break;
 	case CMD_DISCOVER:
-		agent_default(true);
-		if (g.adapter[0] && g.st.powered && !g.discovering_asked) {
-			if (sd_bus_call_method(g.bus, BZ, g.adapter, BZ_ADAPTER, "StartDiscovery", &err,
-					NULL, "") >= 0) {
-				g.discovering_asked = true;
-			}
-		}
-		break;
 	case CMD_UNDISCOVER:
-		if (g.adapter[0] && g.discovering_asked) {
-			sd_bus_call_method(g.bus, BZ, g.adapter, BZ_ADAPTER, "StopDiscovery", NULL, NULL,
-				"");
+		break;   /* the loop brings the agent and discovery round to g.watch */
+	case CMD_YES:
+	case CMD_NO:
+		if (g.asking && !strcmp(c->path, g.pairing)) {
+			answer(c->kind == CMD_YES);
 		}
-		g.discovering_asked = false;
 		break;
 	}
 	sd_bus_error_free(&err);
@@ -603,13 +689,12 @@ static void *thread_main(void *arg)
 	}
 	sd_bus_add_object_vtable(g.bus, NULL, AGENT_PATH, BZ ".Agent1", AGENT, NULL);
 	sd_bus_add_match(g.bus, NULL, "type='signal',sender='" BZ "'", on_signal, NULL);
+	sd_bus_add_match(g.bus, NULL, "type='signal',sender='org.freedesktop.DBus',"
+		"interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='" BZ "'", on_owner,
+		NULL);
 	refresh();
-	if (g.st.present) {
-		agent_register();
-	}
 	g.dirty = false;
 	double last = now_s();
-	bool had = g.st.present;
 	while (true) {
 		struct cmd todo[8];
 		pthread_mutex_lock(&g.mu);
@@ -622,19 +707,23 @@ static void *thread_main(void *arg)
 		g.qn = 0;
 		bool watch = g.watch;
 		pthread_mutex_unlock(&g.mu);
+		/* shut: a number still waiting on the hand is a no */
+		if (!watch) {
+			answer(0);
+		}
 		for (int i = 0; i < nt; i++) {
 			run(&todo[i]);
 		}
 		bool busy = g.pairing[0] || g.busy[0][0] || g.busy[1][0] || g.busy[2][0]
 			|| g.busy[3][0];
+		agent_sync(watch || g.pairing[0]);
+		discovery_sync(watch);
 		double now = now_s();
 		if ((watch || busy || nt) && (g.dirty || now - last > WATCH_S)
 			&& now - last >= SETTLE_S) {
 			refresh();
-			if (g.st.present && !had) {
-				agent_register();   /* BlueZ came (back) */
-			}
-			had = g.st.present;
+			agent_sync(watch || g.pairing[0]);   /* BlueZ may have come (back) */
+			discovery_sync(watch);
 			g.dirty = false;
 			last = now_s();
 			now = last;
@@ -668,11 +757,9 @@ static void *thread_main(void *arg)
 			;
 		}
 	}
-	if (g.discovering_asked && g.adapter[0]) {
-		sd_bus_call_method(g.bus, BZ, g.adapter, BZ_ADAPTER, "StopDiscovery", NULL, NULL, "");
-	}
-	sd_bus_call_method(g.bus, BZ, "/org/bluez", BZ_AGENT_MGR, "UnregisterAgent", NULL, NULL,
-		"o", AGENT_PATH);
+	discovery_sync(false);
+	agent_sync(false);
+	answer(0);
 	sd_bus_flush_close_unref(g.bus);
 	g.bus = NULL;
 	return NULL;
@@ -771,6 +858,11 @@ void bluez_remove(const char *path)
 	queue(CMD_REMOVE, path);
 }
 
+void bluez_confirm(const char *path, bool same)
+{
+	queue(same ? CMD_YES : CMD_NO, path);
+}
+
 #else
 
 bool bluez_start(struct wl_event_loop *loop, void (*changed)(void *data), void *data)
@@ -804,5 +896,11 @@ void bluez_activate(const char *path)
 void bluez_remove(const char *path)
 {
 	(void)path;
+}
+
+void bluez_confirm(const char *path, bool same)
+{
+	(void)path;
+	(void)same;
 }
 #endif

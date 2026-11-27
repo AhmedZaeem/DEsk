@@ -603,6 +603,9 @@ static int agent_mgr(sd_bus_message *m, void *data, sd_bus_error *err)
 		snprintf(agent_path, sizeof agent_path, "%s", path);
 		note("BZ RegisterAgent capability=%s", cap);
 	} else {
+		if (!strcmp(member, "UnregisterAgent")) {
+			agent_owner[0] = '\0';   /* as BlueZ: an agent let go is asked nothing more */
+		}
 		note("BZ %s", member);
 	}
 	return sd_bus_reply_method_return(m, "");

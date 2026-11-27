@@ -1646,7 +1646,7 @@ struct desk_server {
 	 * A lever goes over in CC_LEVER_S with a settle at the end of its throw (cc_lever_at). A
 	 * drawer comes out to you along one curve, and the slot it left stays dark; what is in it
 	 * is netman.c's and bluez.c's, copied in as it changes (cab_fill). */
-	double cc_lever[2], cc_lever_from[2], cc_lever_start[2];
+	double cc_lever[2], cc_lever_from[2], cc_lever_start[2], cc_lever_to[2];
 	bool cc_lever_moving[2];
 	struct desk_cab_state cab;
 	int cab_to;                     /* the drawer asked for: DESK_CAB_*, 0 none */
@@ -1657,6 +1657,7 @@ struct desk_server {
 	char cab_path[DESK_CAB_ROWS][96];   /* Bluetooth: each row's device */
 	char cab_psk[128];              /* the key being typed on the slip; wiped once used */
 	int cab_psk_len;
+	char cab_same_path[96];         /* Bluetooth: the device whose number is on the slip */
 	struct desk_sprite cab_sprite, cab_fronts;
 	unsigned cab_nm_serial, cab_bz_serial;
 	/* ---- end rr/console ---- */
@@ -9982,12 +9983,14 @@ static double cc_lever_ease(double u)
 static bool cc_lever_step(struct desk_server *server, int k, double now)
 {
 	double to = (k == 0 ? server->cc_wifi : server->cc_bt) ? 1.0 : 0.0;
-	if (!server->cc_lever_moving[k]) {
-		if (fabs(server->cc_lever[k] - to) < 1e-6) {
+	if (!server->cc_lever_moving[k] || server->cc_lever_to[k] != to) {
+		if (!server->cc_lever_moving[k] && fabs(server->cc_lever[k] - to) < 1e-6) {
 			return false;
 		}
-		/* thrown -- by a hand, or by AIRPLANE dropping both */
+		/* thrown -- by a hand, or by AIRPLANE dropping both; thrown back before it had
+		 * landed, it turns back from where it is, not from where it set out */
 		server->cc_lever_from[k] = server->cc_lever[k];
+		server->cc_lever_to[k] = to;
 		server->cc_lever_start[k] = now;
 		server->cc_lever_moving[k] = true;
 	}
@@ -10019,6 +10022,9 @@ static void cab_slip_shut(struct desk_server *server)
 	cab_wipe_key(server);
 	server->cab.slip = false;
 	server->cab.slip_for[0] = '\0';
+	server->cab.slip_kind = DESK_CAB_SLIP_KEY;
+	server->cab.slip_code[0] = '\0';
+	server->cab_same_path[0] = '\0';
 }
 
 static int cab_bars(int strength)
@@ -10076,6 +10082,7 @@ static void cab_fill(struct desk_server *server)
 			c->radio = c->radio && st.powered;
 			c->scanning = st.discovering;
 			snprintf(c->foot, sizeof c->foot, "%s", st.said);
+			bool asked = false;
 			for (int i = 0; i < st.n && c->n < DESK_CAB_ROWS; i++) {
 				struct desk_cab_row *r = &c->row[c->n];
 				memset(r, 0, sizeof *r);
@@ -10089,6 +10096,21 @@ static void cab_fill(struct desk_server *server)
 				r->on = st.dev[i].connected;
 				r->saved = st.dev[i].paired;
 				r->busy = st.dev[i].busy;
+				if (st.dev[i].asking && !asked) {
+					/* the pairing waits on the hand: the number on a slip, to compare */
+					asked = true;
+					if (c->slip_kind != DESK_CAB_SLIP_SAME
+						|| strcmp(server->cab_same_path, st.dev[i].path)) {
+						cab_wipe_key(server);
+						c->slip = true;
+						c->slip_kind = DESK_CAB_SLIP_SAME;
+						snprintf(c->slip_for, sizeof c->slip_for, "%s", st.dev[i].name);
+						snprintf(c->slip_code, sizeof c->slip_code, "%03u %03u",
+							st.dev[i].passkey / 1000 % 1000, st.dev[i].passkey % 1000);
+						snprintf(server->cab_same_path, sizeof server->cab_same_path, "%s",
+							st.dev[i].path);
+					}
+				}
 				if (st.dev[i].show_passkey) {
 					snprintf(r->note, sizeof r->note, "%06u", st.dev[i].passkey);
 					r->passkey = true;
@@ -10098,6 +10120,9 @@ static void cab_fill(struct desk_server *server)
 				} else if (r->saved && !r->on) {
 					snprintf(r->note, sizeof r->note, "%s", TR("paired"));
 				}
+			}
+			if (!asked && c->slip && c->slip_kind == DESK_CAB_SLIP_SAME) {
+				cab_slip_shut(server);   /* answered, or BlueZ stopped asking */
 			}
 		} else {
 			snprintf(c->foot, sizeof c->foot, "%s", TR("asking BlueZ"));
@@ -10264,8 +10289,23 @@ static void cab_join(struct desk_server *server, const char *ssid, const char *p
 	}
 }
 
+/* the numbers on the slip and on the device: the same (合), or not (違) */
+static void cab_same(struct desk_server *server, bool same)
+{
+	if (server->cab.slip && server->cab.slip_kind == DESK_CAB_SLIP_SAME) {
+		bluez_confirm(server->cab_same_path, same);
+		snprintf(server->cab.foot, sizeof server->cab.foot, "%s",
+			same ? TR("The numbers agree: pairing") : TR("Not paired: the numbers differed"));
+		cab_slip_shut(server);
+	}
+}
+
 static void cab_slip_submit(struct desk_server *server)
 {
+	if (server->cab.slip && server->cab.slip_kind == DESK_CAB_SLIP_SAME) {
+		cab_same(server, true);
+		return;
+	}
 	if (!server->cab.slip || server->cab_psk_len == 0) {
 		return;
 	}
@@ -10319,7 +10359,11 @@ static void cab_act(struct desk_server *server, int part, int row)
 		cab_slip_submit(server);
 		break;
 	case DESK_CAB_HIT_SLIP_CANCEL:
-		cab_slip_shut(server);
+		if (c->slip_kind == DESK_CAB_SLIP_SAME) {
+			cab_same(server, false);
+		} else {
+			cab_slip_shut(server);
+		}
 		break;
 	default:
 		return;
@@ -10403,7 +10447,18 @@ static void cab_key(struct desk_server *server, struct xkb_state *xkb, uint32_t 
 		return;
 	}
 	struct desk_cab_state *c = &server->cab;
-	if (c->slip) {
+	if (c->slip && c->slip_kind == DESK_CAB_SLIP_SAME) {
+		/* nothing is typed on this one: Enter says the same, Escape says not */
+		if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+			cab_pressed(server, DESK_CAB_HIT_SLIP_OK, -1);
+			cab_same(server, true);
+		} else if (sym == XKB_KEY_Escape) {
+			cab_pressed(server, DESK_CAB_HIT_SLIP_CANCEL, -1);
+			cab_same(server, false);
+		} else {
+			return;
+		}
+	} else if (c->slip) {
 		char utf8[8] = "";
 		xkb_state_key_get_utf8(xkb, keycode + 8, utf8, sizeof utf8);
 		switch (sym) {
@@ -10432,8 +10487,8 @@ static void cab_key(struct desk_server *server, struct xkb_state *xkb, uint32_t 
 				return;
 			}
 			size_t n = strlen(utf8);
-			/* WPA's passphrase is 8..63 characters */
-			if (server->cab_psk_len + (int)n < 64) {
+			/* WPA's passphrase is 8..63 characters, or the raw key in 64 hex digits */
+			if (server->cab_psk_len + (int)n <= 64) {
 				memcpy(server->cab_psk + server->cab_psk_len, utf8, n);
 				server->cab_psk_len += (int)n;
 				server->cab_psk[server->cab_psk_len] = '\0';
@@ -10619,7 +10674,7 @@ static bool cab_ctl(struct desk_server *server, const char *cmd)
 		return false;
 	}
 	if (!strcmp(verb, "type") && server->cab.slip) {
-		for (const char *p = rest; *p && server->cab_psk_len < 63; p++) {
+		for (const char *p = rest; *p && server->cab_psk_len < 64; p++) {
 			server->cab_psk[server->cab_psk_len++] = *p;
 			server->cab.slip_dots++;
 		}
@@ -10627,7 +10682,9 @@ static bool cab_ctl(struct desk_server *server, const char *cmd)
 	} else if (!strcmp(verb, "enter") && server->cab.slip) {
 		cab_slip_submit(server);
 	} else if (!strcmp(verb, "escape")) {
-		if (server->cab.slip) {
+		if (server->cab.slip && server->cab.slip_kind == DESK_CAB_SLIP_SAME) {
+			cab_same(server, false);
+		} else if (server->cab.slip) {
 			cab_slip_shut(server);
 		} else {
 			cab_pull(server, DESK_CAB_NONE);
@@ -10646,10 +10703,11 @@ static void cab_query(struct desk_server *server, FILE *f)
 	const struct desk_cab_state *c = &server->cab;
 	int w = server->desk_w, h = server->desk_h;
 	fprintf(f, ",\"cabinet\":{\"drawer\":\"%s\",\"out\":%.3f,\"present\":%s,\"radio\":%s,"
-		"\"slip\":%s,\"dots\":%d,\"foot\":",
+		"\"slip\":%s,\"slip_kind\":\"%s\",\"code\":\"%s\",\"dots\":%d,\"foot\":",
 		c->which == DESK_CAB_WIFI ? "wifi" : c->which == DESK_CAB_BT ? "bt" : "",
 		c->out, c->present ? "true" : "false", c->radio ? "true" : "false",
-		c->slip ? "true" : "false", c->slip_dots);
+		c->slip ? "true" : "false", c->slip_kind == DESK_CAB_SLIP_SAME ? "same" : "key",
+		c->slip_kind == DESK_CAB_SLIP_SAME ? c->slip_code : "", c->slip_dots);
 	json_str(f, c->foot);
 	double box[4], slot[4];
 	fprintf(f, ",\"fronts\":[");
@@ -39879,6 +39937,9 @@ int main(int argc, char **argv)
 	 * scene, the allocator and the renderer are still there */
 	wst_stop(&server, NULL);
 	storm_drop(&server);
+	/* rr/console: the drawers' threads, which let go of the agent and the discovery */
+	netman_stop();
+	bluez_stop();
 	wl_display_destroy_clients(server.wl_display);
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_xcursor_manager_destroy(server.cursor_mgr);

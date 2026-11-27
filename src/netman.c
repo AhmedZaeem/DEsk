@@ -400,9 +400,22 @@ static void refresh(void)
 		}
 		if (k == st->n) {
 			if (st->n >= NM_APS_MAX) {
-				continue;
+				/* full, in a crowded block: the weakest goes to make room, never the
+				 * one in use -- and the one in use always gets in */
+				int weak = -1;
+				for (int j = 0; j < st->n; j++) {
+					if (!st->ap[j].active && (weak < 0
+							|| st->ap[j].strength < st->ap[weak].strength)) {
+						weak = j;
+					}
+				}
+				if (weak < 0 || (!is_active && a.strength <= st->ap[weak].strength)) {
+					continue;
+				}
+				k = weak;
+			} else {
+				st->n++;
 			}
-			st->n++;
 			memset(&st->ap[k], 0, sizeof st->ap[k]);
 			memset(&g.where[k], 0, sizeof g.where[k]);
 			snprintf(st->ap[k].ssid, sizeof st->ap[k].ssid, "%s", a.ssid);

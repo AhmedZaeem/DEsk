@@ -1960,13 +1960,20 @@ static hit3 cc_button(vec3 q, double ring, double cap, double dome, double base,
  * front, and the top of the tall back. q is in the cheek's own frame (its middle across). */
 static double cc_kanagu(vec3 q)
 {
-	const double hw = RM_CC_CHEEK * 0.5 + 0.015, leg = 0.30, t = 0.022, r = 0.012;
-	double d = sd_round_box(vsub(q, v3(0, RM_CC_PY1 - leg, RM_CC_PZ0 + 0.012)), v3(hw, leg, t), r);
-	d = fmin(d, sd_round_box(vsub(q, v3(0, RM_CC_PY1 + 0.012, RM_CC_PZ0 - leg)), v3(hw, t, leg), r));
-	d = fmin(d, sd_round_box(vsub(q, v3(0, RM_CC_PLINTH + leg, RM_CC_PZ0 + 0.012)), v3(hw, leg, t),
-		r));
-	d = fmin(d, sd_round_box(vsub(q, v3(0, RM_CC_TY1 - leg, RM_CC_PZ1 + 0.012)), v3(hw, leg, t), r));
-	d = fmin(d, sd_round_box(vsub(q, v3(0, RM_CC_TY1 + 0.012, RM_CC_PZ1 - leg)), v3(hw, t, leg), r));
+	/* thin forged plate, not a block: 3 mm of iron, two domed rivets in each front leg */
+	const double hw = RM_CC_CHEEK * 0.5 + 0.012, leg = 0.24, t = 0.014, r = 0.008;
+	const double fy[3] = { RM_CC_PY1 - leg, RM_CC_PLINTH + leg, RM_CC_TY1 - leg };
+	const double fz[3] = { RM_CC_PZ0 + 0.010, RM_CC_PZ0 + 0.010, RM_CC_PZ1 + 0.010 };
+	double d = 1e9;
+	for (int i = 0; i < 3; i++) {
+		d = fmin(d, sd_round_box(vsub(q, v3(0, fy[i], fz[i])), v3(hw, leg, t), r));
+		for (int k = -1; k <= 1; k += 2) {
+			d = fmin(d, sd_sphere(vsub(q, v3(k * hw * 0.52, fy[i] + (i == 1 ? -leg : leg) * 0.35,
+				fz[i] + t)), 0.026));
+		}
+	}
+	d = fmin(d, sd_round_box(vsub(q, v3(0, RM_CC_PY1 + 0.010, RM_CC_PZ0 - leg)), v3(hw, t, leg), r));
+	d = fmin(d, sd_round_box(vsub(q, v3(0, RM_CC_TY1 + 0.010, RM_CC_PZ1 - leg)), v3(hw, t, leg), r));
 	return d;
 }
 
@@ -3886,13 +3893,14 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 		double t = room_fbm(w.x * 18.0, (w.y + w.z) * 18.0);
 		double rust = clampf(room_fbm2(w.x * 3.1 + 21.0, (w.y + w.z) * 3.1) * 1.6 - 0.55,
 			0.0, 1.0);
-		m->albedo = vmix(v3(0.120, 0.114, 0.106), v3(0.205, 0.196, 0.182), t);
-		m->albedo = vmix(m->albedo, v3(0.160, 0.072, 0.034), rust * 0.45);
-		m->rough = clampf(0.30 + t * 0.12 + rust * 0.30, 0.05, 1.0);
-		m->metal = 0.85 * (1.0 - rust * 0.6);
+		m->albedo = vmix(v3(0.090, 0.086, 0.082), v3(0.170, 0.162, 0.150), t);
+		m->albedo = vmix(m->albedo, v3(0.160, 0.072, 0.034), rust * 0.40);
+		m->rough = clampf(0.22 + t * 0.10 + rust * 0.30, 0.05, 1.0);
+		m->metal = 0.90 * (1.0 - rust * 0.6);
 		m->bump_freq = 60.0;
-		m->bump_amp = 0.050;
-		m->dust = 0.8;
+		m->bump_amp = 0.040;
+		m->dust = 0.6;
+		m->edge = 2.8;
 		break;
 	}
 	/* ---- end rr/console ---- */
@@ -3946,18 +3954,22 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 		 * through where hands have taken hold of the cabinet for a century,
 		 * the black coming up in soft-edged islands -- which is the whole
 		 * of what negoro is prized for. */
+		/* The field stays whole vermilion, deepened where the coats lie thick; the
+		 * black ground comes up at the arrises (shade_surface, from the curvature) and
+		 * only in a few soft, small worn places on the faces -- never as blotches. */
 		double t = room_fbm(w.x * 5.0, (w.y + w.z) * 5.0);
 		double rub = room_fbm2(w.x * 2.4 + 3.0, (w.y - w.z) * 2.4);
 		double fine = room_noise(w.x * 23.0, (w.y + w.z) * 23.0);
-		double thru = smoothstepf(0.70, 0.86, rub + fine * 0.06);
-		vec3 shu = vmix(v3(0.236, 0.034, 0.018), v3(0.318, 0.052, 0.027), t);
+		double thru = smoothstepf(0.86, 0.97, rub + fine * 0.04) * 0.55;
+		vec3 shu = vmix(v3(0.262, 0.040, 0.020), v3(0.318, 0.056, 0.028), t);
 		m->albedo = vmix(shu, v3(0.024, 0.015, 0.012), thru);
-		m->rough = 0.40 + thru * 0.14;
-		m->coat = 0.46 * (1.0 - thru * 0.4);
-		m->coat_rough = 0.16 + t * 0.05;
+		m->rough = 0.36 + thru * 0.14;
+		m->coat = 0.52 * (1.0 - thru * 0.4);
+		m->coat_rough = 0.12 + t * 0.05;
 		m->bump_freq = 26.0;
-		m->bump_amp = 0.016;
-		m->dust = 0.7;
+		m->bump_amp = 0.012;
+		m->dust = 0.6;
+		m->edge = 2.6;
 		break;
 	}
 	case MID_POST_RED: {
@@ -4114,7 +4126,17 @@ static vec3 shade_surface(vec3 p, vec3 n_geo, vec3 rd, int kind, int id,
 	if (m.dust > 0.0 || m.metal > 0.5) {
 		double curv = scene_curvature(p, kind);
 		double wear = clampf(curv * 1.4 * m.edge, 0.0, 1.0);
-		if (m.metal > 0.5) {
+		if (id == MID_CC_CHEEK) {
+			/* rr/console: negoro wears where hands and knocks reach -- the arrises go
+			 * through the vermilion to the black ground, and nowhere else much */
+			double thru = smoothstepf(0.10, 0.55, wear);
+			m.albedo = vmix(m.albedo, v3(0.020, 0.013, 0.011), thru * 0.92);
+			m.coat *= 1.0 - thru * 0.35;
+		} else if (id == MID_CC_IRON) {
+			/* rr/console: blackened iron rubs back to bright steel, not to brass */
+			m.rough = fmax(0.10, m.rough - wear * 0.14);
+			m.albedo = vmix(m.albedo, v3(0.52, 0.50, 0.47), wear * 0.55);
+		} else if (m.metal > 0.5) {
 			m.rough = fmax(0.045, m.rough - wear * 0.11);
 			m.albedo = vmix(m.albedo, v3(0.95, 0.80, 0.42), wear * 0.45);
 		} else {
@@ -26397,399 +26419,169 @@ static void cc_scale_arc(cairo_t *cr, double cx, double cy, double rad, int tick
 
 /* The faces, each drawn into its own little surface and laid onto the quad
  * the bake left for it. */
-/* ---- the tube ---------------------------------------------------
- *
- * What makes a cathode ray tube read as one is not that it is green. It is
- * that the picture is drawn by a beam:
- *
- *   the phosphor is brightest where the beam dwells and dimmest where it is
- *   travelling fast, so a flat part of a trace is bright and a steep part
- *   is thin and faint;
- *   it goes on glowing after the beam has left, so what was drawn a moment
- *   ago is still there, fading;
- *   a hot spot on the phosphor bleeds into its neighbours, so every bright
- *   thing has a halo around it and the core of it goes past green to white;
- *   the raster is combed into scan lines;
- *   and the glass is a bottle, so the whole picture bows outward.
- *
- * None of that is expensive. All of it is the difference between a tube and
- * a green rectangle with a graph in it.
- * ================================================================ */
-
-#define CRT_BOW 0.10
-
-/* The bottle. Everything drawn on the phosphor goes through here first. */
-static void crt_warp(double w, double h, double *x, double *y)
+/* rr/console: the radio set's green tube (crt_*) went with the tube; the drum is below. */
+/* ---- rr/console: the drum ----------------------------------------------------------------
+ * Where the radio set had a green tube, the tansu has a recording drum behind its round brass
+ * window: washi wound on a drum that turns too slowly to see, ruled faintly in bengara, and a
+ * pen that writes the machine's work on it in sumi -- heavier where the pen dwelt, thin where
+ * it swung. It is paper and ink, lit by the room, not a light of its own: no glow, no flicker,
+ * no hum bar. The one thing that moves is the line coming off the pen. */
+static void drum_slip_screen(cairo_t *cr, double x0, double y0, double x1, double y1, double a)
 {
-	double cx = w * 0.5, cy = h * 0.5;
-	double nx = (*x - cx) / cx, ny = (*y - cy) / cy;
-	double k = 1.0 + CRT_BOW * (nx * nx + ny * ny);
-	*x = cx + nx * k * cx;
-	*y = cy + ny * k * cy;
+	cairo_rectangle(cr, x0, y0, x1 - x0, y1 - y0);
+	cairo_set_source_rgba(cr, 0.075, 0.062, 0.052, 0.88 * a);
+	cairo_set_line_width(cr, fmax(1.2, (y1 - y0) * 0.10));
+	cairo_stroke(cr);
 }
 
-/* Characters on a phosphor are not printed, they bloom. Four passes at a
- * hair's offset make the halo a blur would, and cairo has no blur. */
-static void crt_text(cairo_t *cr, const char *s, double x, double y,
-	double size, double lit, double w, double h)
+static void drum_screens_word(cairo_t *cr, double w, double h, int said, double word)
 {
-	static const double off[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
-	crt_warp(w, h, &x, &y);
-	for (int i = 0; i < 4; i++) {
-		double d = size * 0.10;
-		show_text_as(cr, DESK_FONT_SCREEN, s, x + off[i][0] * d, y + off[i][1] * d, size, true,
-			0.26, 0.92, 0.34, 0.20 * lit, 0);
-	}
-	show_text_as(cr, DESK_FONT_SCREEN, s, x, y, size, true, 0.76, 1.0, 0.80, 0.95 * lit, 0);
-}
-
-/* What of the tube's face does not move with the clock: the cathode's
- * glow and the graticule, drawn once at full light and laid on at the
- * light there is (the hum and the flicker scale them, nothing else does);
- * the comb of the raster; and the vignette with the room in the glass.
- * Drawn once a size. They were most of what a face cost -- four gradients
- * across the whole of it and a hundred strokes -- and the face is drawn
- * as often as the tube moves. Only the compositor's thread draws it. */
-#define CRT_GRAT_A 0.22   /* the graticule at its brightest */
-static struct {
-	cairo_surface_t *glow, *grat, *comb, *over;
-	double w, h;
-} g_crt;
-
-static void crt_cache(double w, double h)
-{
-	if (g_crt.glow && g_crt.w == w && g_crt.h == h) {
-		return;
-	}
-	cairo_surface_t **all[4] = { &g_crt.glow, &g_crt.grat, &g_crt.comb, &g_crt.over };
-	for (int i = 0; i < 4; i++) {
-		if (*all[i]) {
-			cairo_surface_destroy(*all[i]);
-		}
-		*all[i] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)ceil(w), (int)ceil(h));
-	}
-	g_crt.w = w;
-	g_crt.h = h;
-	double cx = w * 0.5, cy = h * 0.5;
-
-	/* the cathode glow: the tube is lit even where nothing is drawn on it */
-	cairo_t *c = cairo_create(g_crt.glow);
-	cairo_pattern_t *hz = cairo_pattern_create_radial(cx, cy * 1.02, 0, cx, cy, h * 0.64);
-	cairo_pattern_add_color_stop_rgba(hz, 0.00, 0.086, 0.300, 0.140, 0.62);
-	cairo_pattern_add_color_stop_rgba(hz, 0.55, 0.050, 0.180, 0.082, 0.34);
-	cairo_pattern_add_color_stop_rgba(hz, 1.00, 0.020, 0.070, 0.034, 0.0);
-	cairo_set_source(c, hz);
-	cairo_paint(c);
-	cairo_pattern_destroy(hz);
-	cairo_destroy(c);
-
-	/* the graticule, etched on the inside of the glass. Cool white rather
-	 * than phosphor green: it is scratched into the glass in front of the
-	 * picture, not part of it. */
-	c = cairo_create(g_crt.grat);
-	cairo_set_line_width(c, fmax(0.7, h * 0.0035));
-	cairo_set_source_rgba(c, 0.52, 0.74, 0.58, CRT_GRAT_A);
-	for (int i = 1; i < 8; i++) {
-		for (int axis = 0; axis < 2; axis++) {
-			for (int k = 0; k <= 10; k++) {
-				double t = (double)k / 10.0;
-				double x = axis ? t * w : w * i / 8.0;
-				double y = axis ? h * i / 8.0 : t * h;
-				crt_warp(w, h, &x, &y);
-				if (k) {
-					cairo_line_to(c, x, y);
-				} else {
-					cairo_move_to(c, x, y);
-				}
-			}
-			cairo_stroke(c);
-		}
-	}
-	cairo_destroy(c);
-
-	/* The raster, combed into lines, and every other field a shade darker,
-	 * which is what interlace looks like when it is not quite in step.
-	 * Coarse enough to survive: the face is printed larger than the quad
-	 * it is laid onto, and a comb finer than the scale factor just averages
-	 * itself away into a flat wash. Two passes, not eighty strokes: the odd
-	 * rows and the even ones. */
-	c = cairo_create(g_crt.comb);
-	double pitch = fmax(3.0, h * 0.0215);
-	cairo_set_line_width(c, pitch * 0.48);
-	for (int field = 0; field < 2; field++) {
-		int row = 0;
-		for (double y = pitch * 0.5; y < h; y += pitch, row++) {
-			if ((row & 1) != field) {
-				continue;
-			}
-			cairo_move_to(c, 0, y);
-			cairo_line_to(c, w, y);
-		}
-		cairo_set_source_rgba(c, 0.0, 0.01, 0.0, field ? 0.44 : 0.32);
-		cairo_stroke(c);
-	}
-	cairo_destroy(c);
-
-	/* the phosphor is brightest in the middle, and the tube is round; and
-	 * the room, in the curve of the glass */
-	c = cairo_create(g_crt.over);
-	cairo_pattern_t *vig = cairo_pattern_create_radial(cx, cy, h * 0.08, cx, cy, h * 0.74);
-	cairo_pattern_add_color_stop_rgba(vig, 0.0, 0, 0, 0, 0.0);
-	cairo_pattern_add_color_stop_rgba(vig, 0.62, 0, 0, 0, 0.22);
-	cairo_pattern_add_color_stop_rgba(vig, 1.0, 0, 0, 0, 0.80);
-	cairo_set_source(c, vig);
-	cairo_paint(c);
-	cairo_pattern_destroy(vig);
-	cairo_pattern_t *gl = cairo_pattern_create_linear(0, 0, w * 0.62, h * 0.86);
-	cairo_pattern_add_color_stop_rgba(gl, 0.00, 1, 1, 1, 0.055);
-	cairo_pattern_add_color_stop_rgba(gl, 0.30, 1, 1, 1, 0.014);
-	cairo_pattern_add_color_stop_rgba(gl, 0.62, 1, 1, 1, 0.0);
-	cairo_set_source(c, gl);
-	cairo_paint(c);
-	cairo_pattern_destroy(gl);
-	cairo_destroy(c);
-	for (int i = 0; i < 4; i++) {
-		cairo_surface_flush(*all[i]);
-	}
-}
-
-/* crt_text, made smaller where it would run wider than max_w */
-static void crt_text_fit(cairo_t *cr, const char *s, double x, double y,
-	double size, double max_w, double lit, double w, double h)
-{
-	static const double off[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
-	crt_warp(w, h, &x, &y);
-	for (int i = 0; i < 4; i++) {
-		double d = size * 0.10;
-		show_text_fit_as(cr, DESK_FONT_SCREEN, s, x + off[i][0] * d, y + off[i][1] * d, size,
-			true, 0.26, 0.92, 0.34, 0.20 * lit, 0, max_w);
-	}
-	show_text_fit_as(cr, DESK_FONT_SCREEN, s, x, y, size, true, 0.76, 1.0, 0.80, 0.95 * lit, 0,
-		max_w);
-}
-
-/* a screen, drawn by the beam: its edges through the glass's curve, soft and then the core */
-static void crt_screen(cairo_t *cr, double x0, double y0, double x1, double y1, double lit,
-	double w, double h)
-{
-	const double X[5] = { x0, x1, x1, x0, x0 }, Y[5] = { y0, y0, y1, y1, y0 };
-	for (int pass = 0; pass < 2; pass++) {
-		for (int e = 0; e < 4; e++) {
-			for (int k = 0; k <= 6; k++) {
-				double t = k / 6.0;
-				double px = X[e] + (X[e + 1] - X[e]) * t, py = Y[e] + (Y[e + 1] - Y[e]) * t;
-				crt_warp(w, h, &px, &py);
-				if (e == 0 && k == 0) {
-					cairo_move_to(cr, px, py);
-				} else {
-					cairo_line_to(cr, px, py);
-				}
-			}
-		}
-		cairo_close_path(cr);
-		cairo_set_line_width(cr, pass ? h * 0.012 : h * 0.040);
-		if (pass) {
-			cairo_set_source_rgba(cr, 0.82, 1.00, 0.86, 0.90 * lit);
-		} else {
-			cairo_set_source_rgba(cr, 0.30, 0.95, 0.40, 0.20 * lit);
-		}
-		cairo_stroke(cr);
-	}
-}
-
-/* What DISPLAY has just made of the screens, on the tube a moment over the trace: SCREENS, the
- * two drawn as they are used -- side by side, the same on both, the one or the other alone --
- * and the word for it. */
-static void crt_screens_word(cairo_t *cr, double w, double h, int said, double word,
-	double lit)
-{
-	static const char *const WORD[] = { "EXTEND", "DUPLICATE", "THIS SCREEN", "OTHER SCREEN",
-		"ONE SCREEN", "NOT POSSIBLE" };
+	/* what DISPLAY has made of the screens, written on a slip laid over the drum */
+	static const char *const KAN[] = { "\xE6\x8B\xA1\xE5\xBC\xB5" /* 拡張 */,
+		"\xE8\xA4\x87\xE8\xA3\xBD" /* 複製 */, "\xE6\xAD\xA4\xE6\x96\xB9" /* 此方 */,
+		"\xE5\xBD\xBC\xE6\x96\xB9" /* 彼方 */, "\xE4\xB8\x80\xE9\x9D\xA2" /* 一面 */,
+		"\xE4\xB8\x8D\xE5\x8F\xAF" /* 不可 */ };
+	static const char *const WORD[] = { "extend", "duplicate", "this screen", "other screen",
+		"one screen", "not possible" };
 	if (word <= 0.0 || said < 0 || said > DESK_SCREENS_REFUSED) {
 		return;
 	}
-	double a = lit * word;
-	/* the trace let die down under it */
-	cairo_set_source_rgba(cr, 0.010, 0.020, 0.014, 0.86 * word);
-	cairo_paint(cr);
-	crt_text_fit(cr, TR("SCREENS"), w * 0.50, h * 0.255, h * 0.085, w * 0.62, a * 0.80, w, h);
-	double sw = w * 0.20, sh = h * 0.15, cy = h * 0.475;
-	switch (said) {
-	case DESK_SCREENS_ONE:
-		crt_screen(cr, w * 0.5 - sw * 0.5, cy - sh * 0.5, w * 0.5 + sw * 0.5, cy + sh * 0.5,
-			a, w, h);
-		break;
-	case DESK_SCREENS_MIRROR: {
-		double g = w * 0.10;
-		crt_screen(cr, w * 0.5 - g * 0.5 - sw, cy - sh * 0.5, w * 0.5 - g * 0.5, cy + sh * 0.5,
-			a, w, h);
-		crt_screen(cr, w * 0.5 + g * 0.5, cy - sh * 0.5, w * 0.5 + g * 0.5 + sw, cy + sh * 0.5,
-			a, w, h);
-		/* the same on both: an equals sign between them */
-		for (int k = 0; k < 2; k++) {
-			double y = cy + (k ? 1.0 : -1.0) * sh * 0.16;
-			crt_screen(cr, w * 0.5 - g * 0.22, y, w * 0.5 + g * 0.22, y, a * 0.9, w, h);
-		}
-		break;
-	}
-	default: {
-		/* two side by side: both lit (the desk going on), or one alone */
+	double a = word;
+	cairo_rectangle(cr, w * 0.16, h * 0.16, w * 0.68, h * 0.68);
+	cairo_set_source_rgba(cr, 0.905, 0.872, 0.796, 0.96 * a);
+	cairo_fill(cr);
+	double sw = w * 0.16, sh = h * 0.12, cy = h * 0.40;
+	if (said == DESK_SCREENS_ONE) {
+		drum_slip_screen(cr, w * 0.5 - sw * 0.5, cy - sh * 0.5, w * 0.5 + sw * 0.5,
+			cy + sh * 0.5, a);
+	} else {
 		bool none = said == DESK_SCREENS_REFUSED;
-		double l = said == DESK_SCREENS_OTHER || none ? 0.22 : 1.0;
-		double r = said == DESK_SCREENS_THIS || none ? 0.22 : 1.0;
+		double l = said == DESK_SCREENS_OTHER || none ? 0.30 : 1.0;
+		double r = said == DESK_SCREENS_THIS || none ? 0.30 : 1.0;
 		double g = said == DESK_SCREENS_EXTEND ? 0.0 : w * 0.04;
-		crt_screen(cr, w * 0.5 - g * 0.5 - sw, cy - sh * 0.5, w * 0.5 - g * 0.5, cy + sh * 0.5,
-			a * l, w, h);
-		crt_screen(cr, w * 0.5 + g * 0.5, cy - sh * 0.5, w * 0.5 + g * 0.5 + sw, cy + sh * 0.5,
-			a * r, w, h);
-		break;
+		drum_slip_screen(cr, w * 0.5 - g * 0.5 - sw, cy - sh * 0.5, w * 0.5 - g * 0.5,
+			cy + sh * 0.5, a * l);
+		drum_slip_screen(cr, w * 0.5 + g * 0.5, cy - sh * 0.5, w * 0.5 + g * 0.5 + sw,
+			cy + sh * 0.5, a * r);
 	}
-	}
-	crt_text_fit(cr, TR(WORD[said]), w * 0.50, h * 0.775, h * 0.120, w * 0.78, a, w, h);
+	show_text_as(cr, DESK_FONT_PRINT, KAN[said], w * 0.5, h * 0.64, h * 0.12, true,
+		0.075, 0.062, 0.052, 0.92 * a, 0);
+	show_text_fit_as(cr, DESK_FONT_PRINT, TR(WORD[said]), w * 0.5, h * 0.74, h * 0.050, false,
+		0.075, 0.062, 0.052, 0.62 * a, 0, w * 0.6);
 }
 
-static void cc_face_crt(cairo_t *cr, double w, double h,
-	const struct desk_meters *m, double warm, double clock,
-	const double *trace, int ntrace, int said, double word)
+static void cc_face_drum(cairo_t *cr, double w, double h,
+	const struct desk_meters *m, double warm, const double *trace, int ntrace, int said,
+	double word)
 {
-	cairo_set_source_rgb(cr, 0.010, 0.020, 0.014);
-	cairo_paint(cr);
-	if (warm <= 0.02) {
-		return;
-	}
 	cairo_save(cr);
 	cairo_rectangle(cr, 0, 0, w, h);
 	cairo_clip(cr);
+	/* the paper, curving away over the drum at the top and the foot */
+	cairo_pattern_t *pg = cairo_pattern_create_linear(0, 0, 0, h);
+	cairo_pattern_add_color_stop_rgb(pg, 0.00, 0.318, 0.284, 0.226);
+	cairo_pattern_add_color_stop_rgb(pg, 0.22, 0.640, 0.596, 0.512);
+	cairo_pattern_add_color_stop_rgb(pg, 0.50, 0.742, 0.700, 0.612);
+	cairo_pattern_add_color_stop_rgb(pg, 0.78, 0.640, 0.596, 0.512);
+	cairo_pattern_add_color_stop_rgb(pg, 1.00, 0.300, 0.268, 0.212);
+	cairo_set_source(cr, pg);
+	cairo_paint(cr);
+	cairo_pattern_destroy(pg);
+	washi_fibres(cr, 0, 0, w, h, 0x9e37u, 0.9, 700);
 
-	/* Mains hum and a gun that was never quite regulated: the whole raster
-	 * breathes. Constant brightness is the one thing a tube never had. */
-	double fl = 0.93 + 0.045 * sin(clock * 11.3) + 0.025 * sin(clock * 37.1);
-	double lit = clampf(warm, 0.0, 1.0) * fl;
-
-	/* the cathode glow and the graticule, as bright as the tube is now */
-	crt_cache(w, h);
-	cairo_set_source_surface(cr, g_crt.glow, 0, 0);
-	cairo_paint_with_alpha(cr, lit);
-	cairo_set_source_surface(cr, g_crt.grat, 0, 0);
-	cairo_paint_with_alpha(cr, (0.13 + 0.09 * lit) / CRT_GRAT_A);
-
-	/* ---- the trace ----
-	 *
-	 * The beam sweeps left to right and the left of the screen is what it
-	 * drew longest ago, so that is what has faded furthest. */
-	double x0 = w * 0.100, x1 = w * 0.900;
-	double base = h * 0.760;
-	/* it strikes as a flat line and opens out as the gun comes up */
-	double amp = h * 0.520 * smoothstepf(0.30, 0.82, warm);
-
-	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-
-	/* The two soft passes are one path apiece: they are broad enough that
-	 * the beam's speed does not show in them, and the fade towards the
-	 * older end of the sweep is a gradient along the screen rather than a
-	 * stroke per segment. Fifty strokes instead of a hundred and forty. */
-	for (int pass = 0; pass < 2; pass++) {
-		double lw = pass ? h * 0.032 : h * 0.090;
-		double a = pass ? 0.36 : 0.115;
-		double r = pass ? 0.36 : 0.20, g = pass ? 1.00 : 0.88;
-		double b = pass ? 0.44 : 0.30;
-		cairo_set_line_width(cr, lw);
-		for (int i = 0; i < ntrace; i++) {
-			double t = (double)i / (ntrace - 1);
-			double px = x0 + (x1 - x0) * t;
-			double py = base - amp * clampf(trace[i], 0.0, 1.0);
-			crt_warp(w, h, &px, &py);
-			if (i) {
-				cairo_line_to(cr, px, py);
-			} else {
-				cairo_move_to(cr, px, py);
-			}
-		}
-		cairo_pattern_t *fade = cairo_pattern_create_linear(x0, 0, x1, 0);
-		cairo_pattern_add_color_stop_rgba(fade, 0.0, r, g, b, a * 0.26 * lit);
-		cairo_pattern_add_color_stop_rgba(fade, 0.6, r, g, b, a * 0.56 * lit);
-		cairo_pattern_add_color_stop_rgba(fade, 1.0, r, g, b, a * lit);
-		cairo_set_source(cr, fade);
+	/* the ruling: faint bengara, ten to the height, a line to each turn's hour */
+	double x0 = w * 0.08, x1 = w * 0.92, top = h * 0.24, base = h * 0.76;
+	cairo_set_line_width(cr, fmax(0.6, h * 0.0035));
+	for (int i = 0; i <= 10; i++) {
+		double y = base - (base - top) * i / 10.0;
+		cairo_move_to(cr, x0, y);
+		cairo_line_to(cr, x1, y);
+		cairo_set_source_rgba(cr, 0.560, 0.180, 0.110, i % 5 ? 0.16 : 0.34);
 		cairo_stroke(cr);
-		cairo_pattern_destroy(fade);
+	}
+	for (int i = 0; i <= 12; i++) {
+		double x = x0 + (x1 - x0) * i / 12.0;
+		cairo_move_to(cr, x, top);
+		cairo_line_to(cr, x, base);
+		cairo_set_source_rgba(cr, 0.560, 0.180, 0.110, 0.12);
+		cairo_stroke(cr);
 	}
 
-	/* The core is drawn a segment at a time, because this is where the
-	 * beam's speed lives: a steep flank is the same charge spread over
-	 * more phosphor, so it comes out thin and faint, and a flat run comes
-	 * out bright. That one thing is most of what says cathode ray. */
-	cairo_set_line_width(cr, h * 0.0115);
+	/* the line: sumi, pooled where the pen dwelt on a level and thin where it swung */
+	double amp = (base - top);
+	double ink = clampf(0.35 + warm * 0.65, 0.0, 1.0);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
 	for (int i = 1; i < ntrace; i++) {
-		double t0 = (double)(i - 1) / (ntrace - 1);
-		double t1 = (double)i / (ntrace - 1);
-		double ax = x0 + (x1 - x0) * t0;
+		double t0 = (double)(i - 1) / (ntrace - 1), t1 = (double)i / (ntrace - 1);
+		double ax = x0 + (x1 - x0) * t0, bx = x0 + (x1 - x0) * t1;
 		double ay = base - amp * clampf(trace[i - 1], 0.0, 1.0);
-		double bx = x0 + (x1 - x0) * t1;
 		double by = base - amp * clampf(trace[i], 0.0, 1.0);
-		crt_warp(w, h, &ax, &ay);
-		crt_warp(w, h, &bx, &by);
-		double age = 0.26 + 0.74 * t1 * t1;
 		double dy = fabs(by - ay) / fmax(bx - ax, 1e-6);
-		double dwell = 1.0 / sqrt(1.0 + dy * dy * 2.6);
-		cairo_set_source_rgba(cr, 0.82, 1.00, 0.86,
-			0.96 * age * (0.34 + 0.66 * dwell) * lit);
+		double dwell = 1.0 / sqrt(1.0 + dy * dy * 1.8);
+		/* the oldest of it has dried greyer */
+		double dry = 0.55 + 0.45 * t1;
+		cairo_set_line_width(cr, h * (0.006 + 0.010 * dwell));
+		cairo_set_source_rgba(cr, 0.060, 0.048, 0.040, 0.90 * dry * ink);
 		cairo_move_to(cr, ax, ay);
 		cairo_line_to(cr, bx, by);
 		cairo_stroke(cr);
 	}
-
-	/* where the beam is now */
+	/* the pen, at the line's end: a brass nib on its arm, coming down from above */
 	{
-		double hx = x1, hy = base - amp * clampf(trace[ntrace - 1], 0.0, 1.0);
-		crt_warp(w, h, &hx, &hy);
-		double rr = h * 0.105;
-		cairo_pattern_t *sp = cairo_pattern_create_radial(hx, hy, 0, hx, hy, rr);
-		cairo_pattern_add_color_stop_rgba(sp, 0.00, 0.94, 1.00, 0.94, 0.95 * lit);
-		cairo_pattern_add_color_stop_rgba(sp, 0.22, 0.46, 1.00, 0.52, 0.42 * lit);
-		cairo_pattern_add_color_stop_rgba(sp, 1.00, 0.20, 0.86, 0.28, 0.0);
-		cairo_set_source(cr, sp);
-		cairo_arc(cr, hx, hy, rr, 0, 2 * M_PI);
+		double px = x1, py = base - amp * clampf(trace[ntrace - 1], 0.0, 1.0);
+		cairo_move_to(cr, px + w * 0.10, top - h * 0.12);
+		cairo_line_to(cr, px + w * 0.012, py - h * 0.020);
+		cairo_set_line_width(cr, h * 0.016);
+		cairo_set_source_rgba(cr, 0.10, 0.07, 0.04, 0.55);
+		cairo_stroke(cr);
+		cairo_move_to(cr, px + w * 0.10, top - h * 0.12);
+		cairo_line_to(cr, px + w * 0.012, py - h * 0.020);
+		cairo_set_line_width(cr, h * 0.008);
+		cairo_set_source_rgb(cr, 0.70, 0.54, 0.24);
+		cairo_stroke(cr);
+		cairo_arc(cr, px, py, h * 0.012, 0, 2 * M_PI);
+		cairo_set_source_rgb(cr, 0.06, 0.045, 0.038);
 		cairo_fill(cr);
-		cairo_pattern_destroy(sp);
 	}
 
-	/* ---- what it is a trace of ---- */
-	char buf[64];
-	snprintf(buf, sizeof buf, "CPU %2d%%", (int)(m->cpu * 100.0 + 0.5));
-	crt_text(cr, buf, w * 0.50, h * 0.232, h * 0.115, lit, w, h);
-	snprintf(buf, sizeof buf, "MEM %2d%%", (int)(m->mem * 100.0 + 0.5));
-	crt_text(cr, buf, w * 0.335, h * 0.845, h * 0.090, lit * 0.88, w, h);
+	/* what it is a record of, written at the head and the foot as a clerk would */
+	char buf[48];
+	double ty = h * 0.185;
+	show_text_as(cr, DESK_FONT_PRINT, "\xE7\xAE\x97" /* 算 */, w * 0.40, ty, h * 0.085, true,
+		0.075, 0.062, 0.052, 0.90, 1);
+	snprintf(buf, sizeof buf, "%d%%", (int)(m->cpu * 100.0 + 0.5));
+	show_text_as(cr, DESK_FONT_PRINT, buf, w * 0.42, ty, h * 0.075, false,
+		0.075, 0.062, 0.052, 0.86, -1);
+	double fy = h * 0.855;
+	show_text_as(cr, DESK_FONT_PRINT, "\xE8\xA8\x98" /* 記 */, w * 0.25, fy, h * 0.062, true,
+		0.075, 0.062, 0.052, 0.86, 1);
+	snprintf(buf, sizeof buf, "%d%%", (int)(m->mem * 100.0 + 0.5));
+	show_text_as(cr, DESK_FONT_PRINT, buf, w * 0.265, fy, h * 0.056, false,
+		0.075, 0.062, 0.052, 0.80, -1);
+	show_text_as(cr, DESK_FONT_PRINT, "\xE6\xB8\xA9" /* 温 */, w * 0.60, fy, h * 0.062, true,
+		0.075, 0.062, 0.052, 0.86, 1);
 	if (m->temp_c > -100.0) {
-		snprintf(buf, sizeof buf, "%2d\xc2\xb0""C", (int)(m->temp_c + 0.5));
+		snprintf(buf, sizeof buf, "%d\xc2\xb0", (int)(m->temp_c + 0.5));
 	} else {
-		snprintf(buf, sizeof buf, "-- \xc2\xb0""C");
+		snprintf(buf, sizeof buf, "--");
 	}
-	crt_text(cr, buf, w * 0.672, h * 0.845, h * 0.090, lit * 0.88, w, h);
+	show_text_as(cr, DESK_FONT_PRINT, buf, w * 0.615, fy, h * 0.056, false,
+		0.075, 0.062, 0.052, 0.80, -1);
 
-	/* and over it a moment, what DISPLAY has made of the screens */
-	crt_screens_word(cr, w, h, said, word, lit);
+	drum_screens_word(cr, w, h, said, word);
 
-	/* the raster */
-	cairo_set_source_surface(cr, g_crt.comb, 0, 0);
+	/* the window's own shadow: the brass lip throws one round the paper's edge */
+	cairo_pattern_t *vg = cairo_pattern_create_radial(w * 0.5, h * 0.46, fmin(w, h) * 0.30,
+		w * 0.5, h * 0.5, fmin(w, h) * 0.52);
+	cairo_pattern_add_color_stop_rgba(vg, 0.0, 0.0, 0.0, 0.0, 0.0);
+	cairo_pattern_add_color_stop_rgba(vg, 0.80, 0.02, 0.01, 0.0, 0.30);
+	cairo_pattern_add_color_stop_rgba(vg, 1.0, 0.02, 0.01, 0.0, 0.78);
+	cairo_set_source(cr, vg);
 	cairo_paint(cr);
-
-	/* the hum bar, drifting up the screen the way an unsynced one does */
-	double hb = fmod(clock * 0.13, 1.6) - 0.30;
-	cairo_pattern_t *bar = cairo_pattern_create_linear(0, (hb - 0.18) * h,
-		0, (hb + 0.18) * h);
-	cairo_pattern_add_color_stop_rgba(bar, 0.0, 0.70, 1.0, 0.76, 0.0);
-	cairo_pattern_add_color_stop_rgba(bar, 0.5, 0.70, 1.0, 0.76, 0.030 * lit);
-	cairo_pattern_add_color_stop_rgba(bar, 1.0, 0.70, 1.0, 0.76, 0.0);
-	cairo_set_source(cr, bar);
-	cairo_paint(cr);
-	cairo_pattern_destroy(bar);
-
-	/* the vignette, and the room in the curve of the glass */
-	cairo_set_source_surface(cr, g_crt.over, 0, 0);
-	cairo_paint(cr);
+	cairo_pattern_destroy(vg);
 	cairo_restore(cr);
 }
+/* ---- end rr/console drum ---- */
 
 /* The printed card behind a meter, which is the same card every frame:
  * the paper, its age, the scale and the legend. Generating it was most of
@@ -26936,6 +26728,13 @@ static const char *cc_kanji(const char *en)
 		{ "SCREEN", "\xE7\x94\xBB\xE9\x9D\xA2" },          /* 画面 */
 		{ "WIRELESS", "\xE7\x84\xA1\xE7\xB7\x9A" },        /* 無線 */
 		{ "BLUETOOTH", "\xE9\x9D\x92\xE6\xAD\xAF" },       /* 青歯 */
+		{ "AIRPLANE", "\xE6\xA9\x9F\xE5\x86\x85" },        /* 機内 */
+		{ "POWER SAVE", "\xE7\xAF\x80\xE9\x9B\xBB" },      /* 節電 */
+		{ "NIGHT", "\xE5\xA4\x9C\xE9\x96\x93" },           /* 夜間 */
+		{ "DISPLAY", "\xE8\xA1\xA8\xE7\xA4\xBA" },         /* 表示 */
+		{ "LOCK", "\xE6\x96\xBD\xE9\x8C\xA0" },            /* 施錠 */
+		{ "SLEEP", "\xE4\xBC\x91\xE7\x9C\xA0" },           /* 休眠 */
+		{ "POWER", "\xE9\x9B\xBB\xE6\xBA\x90" },           /* 電源 */
 	};
 	for (size_t i = 0; en && i < sizeof K / sizeof K[0]; i++) {
 		if (!strcmp(en, K[i].en)) {
@@ -27399,6 +27198,16 @@ static void cc_face_power_button(cairo_t *fc, double fw, double fh,
 	/* The word, cut into the bezel, over the light rather than under it.
 	 * Under it the lamp washed the engraving off its own bezel, which is
 	 * the one time you want to be able to read which button this is. */
+	const char *ja = cc_kanji(word);   /* rr/console: cut in kanji, and gilded */
+	if (ja) {
+		double ks = (ring - cap) * 0.95;
+		double by = cy + (ring + cap) * 0.5 + ks * 0.36;
+		show_text_as(fc, DESK_FONT_PRINT, ja, cx, by + ks * 0.06, ks, true,
+			0.0, 0.0, 0.0, 0.62, 0);
+		show_text_as(fc, DESK_FONT_PRINT, ja, cx, by, ks, true,
+			0.835, 0.676, 0.330, 0.80 + 0.15 * k, 0);
+		return;
+	}
 	double tr = ring - (ring - cap) * 0.42;
 	double ts = (ring - cap) * 1.10;
 	arc_text(fc, word, cx, cy + fmax(1.0, ts * 0.10), tr, ts,
@@ -27417,11 +27226,11 @@ static void cc_face_power_key(cairo_t *fc, double fw, double fh,
 	double cy = (CC[CC_PW_KEY].s + CC[CC_PW_KEY].fs - CC_PW_KEY_S) * sy;
 
 	/* POWER, cut into the plate over the barrel */
-	double ts = 0.125 * sy;
-	show_text_as(fc, DESK_FONT_ENGRAVE, TR("POWER"), lock_x + 1.0, cy - 0.255 * sy + 1.0, ts,
-		true,
-		0.94, 0.86, 0.62, 0.26, 0);
-	show_text_as(fc, DESK_FONT_ENGRAVE, TR("POWER"), lock_x, cy - 0.255 * sy, ts, true,
+	/* rr/console: 電源, cut and filled with sumi */
+	double ts = 0.150 * sy;
+	show_text_as(fc, DESK_FONT_PRINT, cc_kanji("POWER"), lock_x + 1.0, cy - 0.255 * sy + 1.0,
+		ts, true, 0.94, 0.86, 0.62, 0.26, 0);
+	show_text_as(fc, DESK_FONT_PRINT, cc_kanji("POWER"), lock_x, cy - 0.255 * sy, ts, true,
 		0.090, 0.066, 0.030, 0.86, 0);
 
 	/* the two positions, scored into the brass under the barrel */
@@ -27665,9 +27474,11 @@ static void cc_view_rod_shadow(cairo_t *cr, const struct cc_view *v, vec3 a, vec
 	double rp = hypot(rx - bx, ry - by);
 	cairo_save(cr);
 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-	for (int i = 3; i >= 1; i--) {
-		cairo_set_source_rgba(cr, 0.02, 0.015, 0.01, alpha / 3.0);
-		cairo_set_line_width(cr, rp * 2.0 * (1.0 + 0.55 * i));
+	/* rr/console: a penumbra, not a slab -- many thin steps, the widest the faintest, so it
+	 * has no edge anywhere and does not run off the plate as a dark block */
+	for (int i = 6; i >= 1; i--) {
+		cairo_set_source_rgba(cr, 0.02, 0.015, 0.01, alpha / 6.0 * (0.4 + 0.6 * (7 - i) / 6.0));
+		cairo_set_line_width(cr, rp * 2.0 * (0.7 + 0.22 * i));
 		cairo_move_to(cr, ax, ay);
 		cairo_line_to(cr, bx, by);
 		cairo_stroke(cr);
@@ -27682,23 +27493,20 @@ static void cc_view_rod_shadow(cairo_t *cr, const struct cc_view *v, vec3 a, vec
  * the end of its throw, wm.c cc_lever_ease): the lever turns about its pivot, it does not slide. */
 static void cc_lever3(cairo_t *cr, const struct cc_view *v, int i, double throw, bool toggle)
 {
-	static const double STEEL[3] = { 0.78, 0.78, 0.80 };
-	static const double BAKELITE[3] = { 0.13, 0.11, 0.10 };
+	/* rr/console: the two levers are a pair, as a cabinet's fittings are: forged iron,
+	 * tapering from the pivot, each with a small turned brass knob on its end */
+	(void)toggle;
+	static const double IRON[3] = { 0.22, 0.21, 0.20 };
+	static const double BRASS[3] = { 0.78, 0.60, 0.27 };
 	double u0 = CC[i].u, s0 = CC[i].s, n0 = RM_CC_SKIN + 0.16;
 	double phi = 0.72 * (1.0 - 2.0 * throw);
-	double L = toggle ? 0.44 : 0.50;
+	double L = 0.46;
 	vec3 a = cc_view_at(v, u0, n0, s0);
 	vec3 b = cc_view_at(v, u0 + L * sin(phi), n0 + L * cos(phi), s0);
 	double at = RM_CC_SKIN + 0.06;
-	cc_view_rod_shadow(cr, v, a, b, toggle ? 0.05 : 0.08, at, 0.55);
-	if (toggle) {
-		cc_view_rod(cr, v, a, b, 0.045, 0.034, STEEL, 0.9);
-		cc_view_ball(cr, v, b, 0.072, STEEL, 0.35);
-	} else {
-		/* a bat: wider towards its end, the end rounded */
-		cc_view_rod(cr, v, a, b, 0.060, 0.095, BAKELITE, 0.5);
-		cc_view_ball(cr, v, b, 0.095, BAKELITE, 0.18);
-	}
+	cc_view_rod_shadow(cr, v, a, b, 0.045, at, 0.42);
+	cc_view_rod(cr, v, a, b, 0.050, 0.030, IRON, 0.55);
+	cc_view_ball(cr, v, b, 0.068, BRASS, 0.30);
 }
 
 /* The fader's handle: a block of bakelite standing up out of its slot at
@@ -27982,8 +27790,9 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 	}
 	switch (i) {
 	case CC_CRT:
-		cc_face_crt(fc, fw, fh, &m, lit, st ? st->clock : 0.0,
-			g_cc_trace, CC_TRACE, st ? st->screens_said : -1, st ? st->screens_word : 0.0);
+		/* rr/console: a recording drum, not a tube (cc_face_crt stays for nothing) */
+		cc_face_drum(fc, fw, fh, &m, lit, g_cc_trace, CC_TRACE,
+			st ? st->screens_said : -1, st ? st->screens_word : 0.0);
 		break;
 	case CC_BATT:
 		cc_face_battery(fc, fw, fh, &m, lit);
@@ -29249,18 +29058,38 @@ static void cc_nameplate(cairo_t *cr, const struct room_cam *cam,
 
 	/* engraved between the screws: cut in, so it is dark with a lit lower
 	 * lip -- in a narrow cut, the way a plate that has to be short is */
-	const char *legend = TR("CONTROL PANEL \xe2\x86\x91");
-	const double narrow = 0.80;
+	/* rr/console: 操作盤, cut deep into the brass tag in kanji, and what it is (and that it is
+	 * up there) in small English after it -- a cabinet's label, not a radio's stamped badge */
+	const char *ja = "\xE6\x93\x8D\xE4\xBD\x9C\xE7\x9B\xA4"; /* 操作盤 */
+	const char *en = TR("control panel \xe2\x86\x91");
 	double s0 = px + PH * 0.15, s1 = px + pw - PH * 0.15;
-	double lx = (s0 + s1) * 0.5, room = (s1 - s0 - PH * 0.30) / narrow;
+	double ks = PH * 0.46, es = PH * 0.22;
 	cairo_save(fc);
-	cairo_translate(fc, lx, 0.0);
-	cairo_scale(fc, narrow, 1.0);
-	show_text_fit_as(fc, DESK_FONT_ENGRAVE, legend, 1.0 / narrow, PH * 0.635 + 1.2, PH * 0.34,
-		true, 0.92, 0.84, 0.62, 0.34, 0, room);
-	show_text_fit_as(fc, DESK_FONT_ENGRAVE, legend, 0.0, PH * 0.635, PH * 0.34, true,
-		0.128, 0.094, 0.044, 0.92, 0, room);
+	desk_font_select(fc, DESK_FONT_PRINT, ja, true, false);
+	cairo_set_font_size(fc, ks);
+	cairo_text_extents_t kte;
+	cairo_text_extents(fc, ja, &kte);
+	desk_font_select(fc, DESK_FONT_ENGRAVE, en, true, false);
+	cairo_set_font_size(fc, es);
+	cairo_text_extents_t ete;
+	cairo_text_extents(fc, en, &ete);
 	cairo_restore(fc);
+	double gap = PH * 0.22, span = s1 - s0 - PH * 0.40;
+	double total = kte.x_advance + gap + ete.x_advance;
+	if (total > span && total > 1.0) {
+		ks *= span / total;
+		es *= span / total;
+		gap *= span / total;
+		total = span;
+	}
+	double tx = (s0 + s1) * 0.5 - total * 0.5;
+	double kw = kte.x_advance * ks / (PH * 0.46);
+	double base = PH * 0.66;
+	show_text_as(fc, DESK_FONT_PRINT, ja, tx + 1.0, base + 1.2, ks, true,
+		0.92, 0.84, 0.62, 0.34, -1);
+	show_text_as(fc, DESK_FONT_PRINT, ja, tx, base, ks, true, 0.110, 0.080, 0.036, 0.94, -1);
+	show_text_as(fc, DESK_FONT_ENGRAVE, en, tx + kw + gap, base - PH * 0.02, es, true,
+		0.128, 0.094, 0.044, 0.80, -1);
 
 	for (int i = 0; i < 2; i++) {
 		double sx = i ? s1 : s0;
@@ -29438,14 +29267,27 @@ bool desk_cab_box(int w, int h, int which, double box[4], double slot[4])
 		slot[2] = sx1 - sx0;
 		slot[3] = sy1 - sy0;
 	}
-	double bw = fmin(fmax(w * 0.42, 420.0), 880.0);
-	double bh = fmin(fmax(h * 0.70, 360.0), 760.0);
+	/* Sized from the cabinet, not the screen: a drawer is the width of its own front, drawn a
+	 * little larger for coming out towards you, and it never leaves the carcass it slid out
+	 * of -- it stays between the cheeks' outer faces, and leaves the panel's meters above it
+	 * in sight. */
+	double cz = RM_CC_PLINTH_Z0 + 0.004 + cc_dz(1.0, v.aspect);
+	double kx0, kx1, ky;
+	if (!cc_view_pt(&v, v3(RM_CC_X0 + RM_CC_CHEEK * 0.35, CAB_Y1, cz), &kx0, &ky)
+		|| !cc_view_pt(&v, v3(RM_CC_X1 - RM_CC_CHEEK * 0.35, CAB_Y1, cz), &kx1, &ky)) {
+		kx0 = 12.0;
+		kx1 = w - 12.0;
+	}
+	kx0 = fmax(kx0, 8.0);
+	kx1 = fmin(kx1, w - 8.0);
+	double bw = fmin(fmax((sx1 - sx0) * 1.30, 400.0), kx1 - kx0);
+	double bh = fmin(fmax(h * 0.56, 340.0), 620.0);
 	bw = fmin(bw, w - 24.0);
 	bh = fmin(bh, h - 24.0);
 	double cx = (sx0 + sx1) * 0.5;
-	cx = fmin(fmax(cx, bw * 0.5 + 12.0), w - bw * 0.5 - 12.0);
+	cx = fmin(fmax(cx, kx0 + bw * 0.5), kx1 - bw * 0.5);
 	box[0] = cx - bw * 0.5;
-	box[1] = h - bh - fmax(8.0, h * 0.018);
+	box[1] = fmin(sy1 + h * 0.05, h - fmax(8.0, h * 0.018)) - bh;   /* its front comes forward of the plinth */
 	box[2] = bw;
 	box[3] = bh;
 	return true;
@@ -29580,6 +29422,8 @@ uint64_t desk_cab_key(const struct desk_cab_state *st)
 	KEY_ADD(h, st->scanning);
 	KEY_ADD(h, st->slip);
 	KEY_ADD(h, st->slip_dots);
+	KEY_ADD(h, st->slip_kind);
+	h = key_mix(h, st->slip_code, strlen(st->slip_code));
 	h = key_mix(h, st->foot, strlen(st->foot));
 	h = key_mix(h, st->slip_for, strlen(st->slip_for));
 	h = key_mix(h, st->row, sizeof st->row[0] * (size_t)(st->n < 0 ? 0 : st->n));
@@ -29835,18 +29679,9 @@ static void cab_negoro(cairo_t *cr, double x, double y, double w, double h, doub
 	cairo_set_source_rgba(cr, 0.03, 0.018, 0.014, 0.42);
 	cairo_stroke_preserve(cr);
 	cairo_new_path(cr);
-	uint32_t r = seed | 1u;
-	for (int i = 0; i < 7; i++) {
-		double px = x + ronin_unit(&r) * w, py = y + ronin_unit(&r) * h;
-		double rad = fmin(w, h) * (0.05 + 0.10 * ronin_unit(&r));
-		cairo_pattern_t *b = cairo_pattern_create_radial(px, py, 0, px, py, rad);
-		cairo_pattern_add_color_stop_rgba(b, 0.0, 0.03, 0.018, 0.014, 0.40);
-		cairo_pattern_add_color_stop_rgba(b, 1.0, 0.03, 0.018, 0.014, 0.0);
-		cairo_set_source(cr, b);
-		cairo_rectangle(cr, px - rad, py - rad, rad * 2, rad * 2);
-		cairo_fill(cr);
-		cairo_pattern_destroy(b);
-	}
+	/* (no worn islands in the field: on a front this size they read as stains, and negoro
+	 * wears at the arrises a hand rubs, which the stroke above is) */
+	(void)seed;
 	/* the gloss of the coat, a soft band where the lamp is caught */
 	cairo_pattern_t *s = cairo_pattern_create_linear(0, y, 0, y + h);
 	cairo_pattern_add_color_stop_rgba(s, 0.00, 1.0, 0.86, 0.72, 0.0);
@@ -29859,48 +29694,56 @@ static void cab_negoro(cairo_t *cr, double x, double y, double w, double h, doub
 	cairo_restore(cr);
 }
 
-/* the warabite: a brass bail curled at its ends like a young bracken frond, hanging from two
- * eyes on a round plate (zagane) */
+/* rr/console: the pull -- a brass bail (hikite) on a black iron back plate, the way a tansu
+ * drawer's pulls are set: the plate long and low with its ends rounded, two small eyes, and
+ * the bail an arch hanging between them, lifted a little towards you (lift 1) by a hand. */
 static void cab_pull(cairo_t *cr, double cx, double cy, double s, double lift)
 {
 	cairo_save(cr);
-	double py = cy - s * 0.20, pr = s * 0.21;
-	/* the plate: a small round of brass, its rim turned */
-	cairo_arc(cr, cx, py, pr, 0, 2 * M_PI);
-	cairo_pattern_t *g = cairo_pattern_create_radial(cx - pr * 0.35, py - pr * 0.40, 0, cx, py,
-		pr);
-	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.88, 0.72, 0.38);
-	cairo_pattern_add_color_stop_rgb(g, 0.7, 0.62, 0.45, 0.19);
-	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.36, 0.24, 0.09);
+	double pw = s * 0.62, ph = s * 0.20, py = cy - s * 0.18;
+	/* the back plate, kurogane, its edge catching the lamp */
+	desk_rounded(cr, cx - pw * 0.5, py - ph * 0.5 + s * 0.02, pw, ph, ph * 0.5);
+	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.40);
+	cairo_fill(cr);
+	desk_rounded(cr, cx - pw * 0.5, py - ph * 0.5, pw, ph, ph * 0.5);
+	cairo_pattern_t *g = cairo_pattern_create_linear(0, py - ph * 0.5, 0, py + ph * 0.5);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, 0.20, 0.19, 0.18);
+	cairo_pattern_add_color_stop_rgb(g, 0.5, 0.095, 0.090, 0.085);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, 0.055, 0.052, 0.050);
 	cairo_set_source(cr, g);
 	cairo_fill_preserve(cr);
 	cairo_pattern_destroy(g);
-	cairo_set_line_width(cr, fmax(0.7, s * 0.025));
-	cairo_set_source_rgba(cr, 0.16, 0.10, 0.04, 0.85);
+	cairo_set_line_width(cr, fmax(0.6, s * 0.018));
+	cairo_set_source_rgba(cr, 0.46, 0.44, 0.40, 0.45);
 	cairo_stroke(cr);
-	/* the bail, hanging from the plate's two eyes; lifted a little towards you (lift 1)
-	 * by the hand pulling it */
-	double ex = s * 0.16, drop = s * (0.46 - 0.20 * lift);
+	/* the eyes the bail turns in */
+	double ex = pw * 0.36;
+	for (int k = -1; k <= 1; k += 2) {
+		cairo_arc(cr, cx + k * ex, py, ph * 0.22, 0, 2 * M_PI);
+		cairo_set_source_rgb(cr, 0.62, 0.47, 0.20);
+		cairo_fill(cr);
+	}
+	/* the bail: one smooth arch, no curls */
+	double drop = s * (0.40 - 0.18 * lift);
 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-	for (int pass = 0; pass < 2; pass++) {
-		double o = pass ? 0.0 : s * 0.05;
+	for (int pass = 0; pass < 3; pass++) {
+		double o = pass == 0 ? s * 0.05 : 0.0;
 		cairo_new_path(cr);
 		cairo_move_to(cr, cx - ex, py + o);
-		cairo_curve_to(cr, cx - ex * 1.9, py + drop * 0.7 + o, cx - ex * 0.9, py + drop + o,
+		cairo_curve_to(cr, cx - ex, py + drop * 0.85 + o, cx - ex * 0.55, py + drop + o,
 			cx, py + drop + o);
-		cairo_curve_to(cr, cx + ex * 0.9, py + drop + o, cx + ex * 1.9, py + drop * 0.7 + o,
+		cairo_curve_to(cr, cx + ex * 0.55, py + drop + o, cx + ex, py + drop * 0.85 + o,
 			cx + ex, py + o);
-		/* the ends curled in, as a young bracken frond */
-		cairo_move_to(cr, cx - ex, py + o);
-		cairo_arc(cr, cx - ex * 0.72, py - s * 0.03 + o, s * 0.05, M_PI * 0.9, M_PI * 2.2);
-		cairo_move_to(cr, cx + ex, py + o);
-		cairo_arc_negative(cr, cx + ex * 0.72, py - s * 0.03 + o, s * 0.05, M_PI * 0.1,
-			-M_PI * 1.2);
-		cairo_set_line_width(cr, s * 0.075);
-		if (pass) {
-			cairo_set_source_rgb(cr, 0.80, 0.62, 0.29);
-		} else {
+		if (pass == 0) {
+			cairo_set_line_width(cr, s * 0.085);
 			cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45);
+		} else if (pass == 1) {
+			cairo_set_line_width(cr, s * 0.075);
+			cairo_set_source_rgb(cr, 0.64, 0.48, 0.21);
+		} else {
+			/* the lamp along its upper side */
+			cairo_set_line_width(cr, s * 0.026);
+			cairo_set_source_rgba(cr, 1.0, 0.88, 0.58, 0.55);
 		}
 		cairo_stroke(cr);
 	}
@@ -29945,8 +29788,9 @@ static void cab_front_face(cairo_t *cr, double w, double h, int which, double li
 	cab_corner(cr, 0, h, c, -1, 1);
 	cab_pull(cr, w * 0.5, h * 0.42 + (down ? h * 0.03 : 0.0), h * 0.62, lift);
 	cab_chinkin(cr, CAB_NAME[which], w * 0.5 - h * 0.62, h * 0.66, h * 0.40, 1, lit);
-	show_text_as(cr, DESK_FONT_ENGRAVE, which == DESK_CAB_WIFI ? "WI-FI" : "BLUETOOTH",
-		w * 0.5 + h * 0.62, h * 0.60, h * 0.20, true, CAB_GOLD, 0.30 + 0.40 * lit, -1);
+	/* the English after it, large enough to read at a glance from the chair */
+	show_text_as(cr, DESK_FONT_ENGRAVE, which == DESK_CAB_WIFI ? "Wi-Fi" : "Bluetooth",
+		w * 0.5 + h * 0.62, h * 0.64, h * 0.30, true, 0.93, 0.79, 0.48, 0.62 + 0.30 * lit, -1);
 }
 
 void desk_draw_cab_fronts(cairo_t *cr, int w, int h, int out_which, double out, int pressed)
@@ -30238,31 +30082,51 @@ void desk_draw_cab(cairo_t *cr, int w, int h, const struct desk_cab_state *st)
 		cairo_set_source_rgba(cr, CAB_GOLD, 0.55);
 		cairo_stroke(cr);
 		double pad = sh * 0.16;
-		cab_chinkin(cr, "\xE5\x90\x88\xE8\xA8\x80\xE8\x91\x89" /* 合言葉 */, sx + pad,
-			sy + pad + sh * 0.20, sh * 0.20, -1, 0.9);
-		char about[128];
-		snprintf(about, sizeof about, TR("the key to %s"), st->slip_for);
-		show_text_fit_as(cr, DESK_FONT_PRINT, about, sx + pad + sh * 0.78, sy + pad + sh * 0.17,
-			sh * 0.13, false, CAB_GOLD, 0.75, -1, sw - pad * 2 - sh * 0.78);
-		/* the field: a groove, the dots in gold, the caret in vermilion */
-		double gx = sx + pad, gy = sy + sh * 0.44, gw = sw - pad * 2, gh = sh * 0.20;
-		cairo_rectangle(cr, gx, gy, gw, gh);
-		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.55);
-		cairo_fill(cr);
-		int dots = st->slip_dots < 40 ? st->slip_dots : 40;
-		double dr = gh * 0.14, step = dr * 3.0, dx = gx + gh * 0.4;
-		for (int i = 0; i < dots && dx + dr < gx + gw - gh * 0.4; i++, dx += step) {
-			cairo_arc(cr, dx, gy + gh * 0.5, dr, 0, 2 * M_PI);
-			cairo_set_source_rgba(cr, CAB_GOLD, 0.92);
-			cairo_fill(cr);
+		bool same = st->slip_kind == DESK_CAB_SLIP_SAME;
+		if (same) {
+			/* 照合: the number BlueZ gave both ends, cut in gold, to be read against the
+			 * device's own; the pairing waits for the hand */
+			cab_chinkin(cr, "\xE7\x85\xA7\xE5\x90\x88" /* 照合 */, sx + pad,
+				sy + pad + sh * 0.20, sh * 0.20, -1, 0.9);
+			char about[128];
+			snprintf(about, sizeof about, TR("is %s showing this number?"), st->slip_for);
+			show_text_fit_as(cr, DESK_FONT_PRINT, about, sx + pad + sh * 0.52,
+				sy + pad + sh * 0.17, sh * 0.13, false, CAB_GOLD, 0.75, -1,
+				sw - pad * 2 - sh * 0.52);
+			show_text_as(cr, DESK_FONT_PRINT, st->slip_code, sx + pad, sy + sh * 0.66,
+				sh * 0.26, true, CAB_GOLD, 0.96, -1);
+			cab_tab(cr, l.no_x, l.ok_y, l.ok_w, l.ok_h, "\xE9\x81\x95" /* 違 */,
+				TR("differs"), st->pressed == DESK_CAB_HIT_SLIP_CANCEL);
+			cab_tab(cr, l.ok_x, l.ok_y, l.ok_w, l.ok_h, "\xE5\x90\x88" /* 合 */,
+				TR("same"), st->pressed == DESK_CAB_HIT_SLIP_OK);
 		}
-		cairo_rectangle(cr, dx - dr * 0.4, gy + gh * 0.18, 1.6, gh * 0.64);
-		cairo_set_source_rgba(cr, CAB_SHU, 0.95);
-		cairo_fill(cr);
-		cab_tab(cr, l.no_x, l.ok_y, l.ok_w, l.ok_h, "\xE6\xAD\xA2" /* 止 */, TR("cancel"),
-			st->pressed == DESK_CAB_HIT_SLIP_CANCEL);
-		cab_tab(cr, l.ok_x, l.ok_y, l.ok_w, l.ok_h, "\xE7\xB9\x8B" /* 繋 */, TR("join"),
-			st->pressed == DESK_CAB_HIT_SLIP_OK);
+		if (!same) {
+			cab_chinkin(cr, "\xE5\x90\x88\xE8\xA8\x80\xE8\x91\x89" /* 合言葉 */, sx + pad,
+				sy + pad + sh * 0.20, sh * 0.20, -1, 0.9);
+			char about[128];
+			snprintf(about, sizeof about, TR("the key to %s"), st->slip_for);
+			show_text_fit_as(cr, DESK_FONT_PRINT, about, sx + pad + sh * 0.78, sy + pad + sh * 0.17,
+				sh * 0.13, false, CAB_GOLD, 0.75, -1, sw - pad * 2 - sh * 0.78);
+			/* the field: a groove, the dots in gold, the caret in vermilion */
+			double gx = sx + pad, gy = sy + sh * 0.44, gw = sw - pad * 2, gh = sh * 0.20;
+			cairo_rectangle(cr, gx, gy, gw, gh);
+			cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.55);
+			cairo_fill(cr);
+			int dots = st->slip_dots < 40 ? st->slip_dots : 40;
+			double dr = gh * 0.14, step = dr * 3.0, dx = gx + gh * 0.4;
+			for (int i = 0; i < dots && dx + dr < gx + gw - gh * 0.4; i++, dx += step) {
+				cairo_arc(cr, dx, gy + gh * 0.5, dr, 0, 2 * M_PI);
+				cairo_set_source_rgba(cr, CAB_GOLD, 0.92);
+				cairo_fill(cr);
+			}
+			cairo_rectangle(cr, dx - dr * 0.4, gy + gh * 0.18, 1.6, gh * 0.64);
+			cairo_set_source_rgba(cr, CAB_SHU, 0.95);
+			cairo_fill(cr);
+			cab_tab(cr, l.no_x, l.ok_y, l.ok_w, l.ok_h, "\xE6\xAD\xA2" /* 止 */, TR("cancel"),
+				st->pressed == DESK_CAB_HIT_SLIP_CANCEL);
+			cab_tab(cr, l.ok_x, l.ok_y, l.ok_w, l.ok_h, "\xE7\xB9\x8B" /* 繋 */, TR("join"),
+				st->pressed == DESK_CAB_HIT_SLIP_OK);
+		}
 	}
 
 	/* ---- the front, nearest you ---- */

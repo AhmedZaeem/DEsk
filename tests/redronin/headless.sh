@@ -195,8 +195,8 @@ else
 	row() { cab | grep -o "{\"name\":\"$1\"[^}]*}"; }
 	rowv() { row "$1" | sed -n "s/.*\"$2\":\([-0-9a-z]*\).*/\1/p"; }
 	click() { desk-ctl do "cabinet click $1 $2${3:+ $3}" >/dev/null; }
-	saw 'BZ RegisterAgent capability=DisplayYesNo' && pass "rr/console: a pairing agent registered with BlueZ" \
-		|| fail "rr/console: no agent registered"
+	! saw 'BZ RegisterAgent' && pass "rr/console: no pairing agent held while the drawer is shut" \
+		|| fail "rr/console: an agent registered with the drawer shut"
 	shot 20-console-closed-1080
 	# (on llvmpipe the console's view takes a while to trace: it comes up when it is ready)
 	desk-ctl do console >/dev/null
@@ -242,10 +242,24 @@ else
 		|| fail "rr/console: bt rows: $(cab | head -c 600)"
 	saw 'BZ StartDiscovery' && pass "rr/console: the Bluetooth drawer looks round while it is out" \
 		|| fail "rr/console: no StartDiscovery"
+	saw 'BZ RegisterAgent capability=DisplayYesNo' && saw 'BZ RequestDefaultAgent' \
+		&& pass "rr/console: the drawer out registers its pairing agent, as the default" \
+		|| fail "rr/console: no agent registered with the drawer out"
 	shot 25-bt-drawer-1080
-	click "$(rowv 'Shamisen Speaker' x)" "$(rowv 'Shamisen Speaker' y)"; settle 3
+	# numeric comparison: the pairing waits for the hand; 違 refuses it, 合 lets it go on
+	click "$(rowv 'Shamisen Speaker' x)" "$(rowv 'Shamisen Speaker' y)"; settle 2
+	cab | grep -q '"slip_kind":"same","code":"482 913"' && ! saw 'BZ Pair name=Shamisen Speaker agent-' \
+		&& pass "rr/console: a pairing's number waits on the slip, not answered unasked" \
+		|| fail "rr/console: compare slip: $(cab | head -c 300) / $(grep 'BZ Pair' "$mlog")"
+	shot 27-bt-compare-1080
+	desk-ctl do cabinet escape >/dev/null; settle 2
+	saw 'BZ Pair name=Shamisen Speaker agent-refused' && ! saw 'BZ Connect name=Shamisen Speaker' \
+		&& pass "rr/console: 違 refuses a pairing whose numbers differ" \
+		|| fail "rr/console: refuse: $(grep 'BZ Pair' "$mlog")"
+	click "$(rowv 'Shamisen Speaker' x)" "$(rowv 'Shamisen Speaker' y)"; settle 2
+	desk-ctl do cabinet enter >/dev/null; settle 3
 	saw 'BZ Pair name=Shamisen Speaker agent-confirmed' && saw 'BZ Connect name=Shamisen Speaker' \
-		&& pass "rr/console: a new device is paired through the agent, and connected" \
+		&& pass "rr/console: 合 pairs a new device through the agent, and connects it" \
 		|| fail "rr/console: pair: $(cat "$mlog")"
 	click "$(rowv 'Kiseru Earbuds' x)" "$(rowv 'Kiseru Earbuds' y)"; settle 2
 	saw 'BZ Disconnect name=Kiseru Earbuds' && pass "rr/console: a connected device is let go" \
@@ -257,6 +271,8 @@ else
 	shot 26-bt-after-1080
 	desk-ctl do cabinet shut >/dev/null; settle 2
 	saw 'BZ StopDiscovery' && pass "rr/console: putting the drawer back stops looking" || fail "rr/console: no StopDiscovery"
+	saw 'BZ UnregisterAgent' && pass "rr/console: putting it back hands the default agent back" \
+		|| fail "rr/console: the agent was kept with the drawer shut"
 	kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 	kill "$mock_pid" "$(cat /tmp/rr-mockbus.pid)" 2>/dev/null
 	grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-console.log | grep -q '^0$' \

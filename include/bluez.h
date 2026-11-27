@@ -1,9 +1,12 @@
 /* The Control Panel's Bluetooth drawer (Red Ronin, rr/console): the devices BlueZ knows and
  * can see, over the system bus (or DESK_SYSTEM_BUS_ADDRESS's: see netman.h).
  *
- * As netman.c, on a thread of its own, which is also where the pairing agent answers BlueZ:
- * a pairing the drawer asked for is confirmed (just-works, or a number shown on both ends,
- * which the drawer shows too); a pairing nobody here asked for is refused. */
+ * As netman.c, on a thread of its own, which is also where the pairing agent answers BlueZ.
+ * The agent is registered only while the drawer is out (or a pairing it asked for is still
+ * going), so another desktop's agent keeps the default the rest of the time. A pairing the
+ * drawer asked for goes ahead on just-works; one that shows a number on both ends waits for
+ * the hand to say whether the numbers are the same (bluez_confirm). A pairing nobody here
+ * asked for is refused. */
 #ifndef DESK_BLUEZ_H
 #define DESK_BLUEZ_H
 
@@ -26,6 +29,7 @@ struct bz_dev {
 	int battery;          /* 0..100, or -1 */
 	unsigned passkey;     /* shown while a pairing asks the two ends to agree on it */
 	bool show_passkey;
+	bool asking;          /* and the pairing waits on bluez_confirm: are they the same? */
 };
 
 struct bz_state {
@@ -46,5 +50,8 @@ bool bluez_snapshot(struct bz_state *out);
  * connect a paired one, let go of a connected one. */
 void bluez_activate(const char *path);
 void bluez_remove(const char *path);
+/* The number shown on both ends while pairing (bz_dev.asking): the same, or not. A drawer
+ * put back with it unanswered says not. */
+void bluez_confirm(const char *path, bool same);
 
 #endif

@@ -498,7 +498,7 @@ cac2d826c073b48dc36eeda386703a82d2d4d7cb821cda91add74cfdd5a99b87  ./tests/tile-t
 50963352e0e97499f53c111fd500dd8ced354f2256d13a75efda4ad014528f7c  ./tests/tools-test.c
 3c6298dbdc8d8fe6bad0b1999c6a8a9ccb3b27724c7353496b973ac895aed2c8  ./tests/touch-test.c
 1523dc379e4e26fe7c15c221f4bcb093a5c947766e031c877b67f7c7c7180a5d  ./tests/vpnknown-test.c
-22463f49000649ef1ec7b3c674f1b42d5b3d584f0e887616426d13e7068e1110  ./tests/workstation-test.c
+471080ab7288141d0ee2cc9ef6e709c3fe34ecc3a3cc66d63ba5c59953581193  ./tests/workstation-test.c
 95084c4fdadd53f3e2a2df6b92d261bbb0be395b98844c021320a7a54dbf7fce  ./themes/contact-sheet.py
 df1d398e3d9c02f272db997a05b60dfce7da0ef6c8ac8c7993deb7f4644c256a  ./themes/desk/desk-classic/theme.ini
 cfa891911351c1c952591cd737abd9987fe6ab5c2c2ab83d6395e86f9951f4bd  ./themes/desk/dojo-morning/theme.ini

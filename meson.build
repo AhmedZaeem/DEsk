@@ -351,7 +351,7 @@ endif
 # NetworkManager and BlueZ on the system bus (each a thread of its own); without libsystemd
 # the drawers say there is nothing to ask. desk-mock-netbt stands in for both on a private
 # bus in tests/redronin/headless.sh, and is not installed.
-wm_sources += ['src/netman.c', 'src/bluez.c', 'src/sysbus.c', 'src/confput.c']   # (confput: rr/settings)
+wm_sources += ['src/netman.c', 'src/bluez.c', 'src/sysbus.c', 'src/confput.c', 'src/vpnknown.c']   # (confput, vpnknown: rr/settings)
 if sdbus.found()
   executable('desk-mock-netbt', 'tests/redronin/mock-netbt.c',
     dependencies: sdbus,
@@ -409,7 +409,8 @@ if wayland_client.found()
     settings_live_deps += sdbus
   endif
   executable('desk-settings',
-    ['src/settings.c', 'src/settings-live.c', 'src/sysbus.c', 'src/confput.c'] + client_protos,
+    ['src/settings.c', 'src/settings-live.c', 'src/sysbus.c', 'src/confput.c',
+      'src/vpnknown.c'] + client_protos,
     c_args: settings_live_args,
     include_directories: include_directories('include'),
     link_with: [draw_lib, sound_lib],
@@ -623,6 +624,8 @@ test('shelf', executable('shelf-test', ['tests/shelf-test.c'],
   timeout: 120)
 # rr/settings: shell.conf written by Settings and the desk at once (src/confput.c)
 test('confput', executable('confput-test', ['tests/confput-test.c', 'src/confput.c'],
+  include_directories: include_directories('include')))
+test('vpnknown', executable('vpnknown-test', ['tests/vpnknown-test.c', 'src/vpnknown.c'],
   include_directories: include_directories('include')))
 test('tile', executable('tile-test', ['tests/tile-test.c', 'src/tile.c'],
   include_directories: include_directories('include'),

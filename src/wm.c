@@ -15285,6 +15285,12 @@ static void shell_conf_read_file(struct shell_conf *c, const char *path)
 /* One setting written into shell.conf the way Shell Settings writes one:
  * its line changed, or added, and everything else left as it was. It is
  * read again from there like any other change (shell_conf_poll). */
+/* rr/settings: what could not be written yet, the lock being held by Settings (or anyone):
+ * written from shell_conf_poll, the next second or so -- the desk's loop never waits for it */
+#define CONF_PENDING_MAX 16
+static struct { char key[64], value[256]; } g_conf_pending[CONF_PENDING_MAX];
+static int g_conf_npending;
+
 static bool shell_conf_put(const char *key, const char *value)
 {
 	char path[512];
@@ -15293,14 +15299,51 @@ static bool shell_conf_put(const char *key, const char *value)
 		return false;
 	}
 	/* rr/settings: one writer at a time with Settings, read again under the lock, written
-	 * whole beside it and synced, through a symlink to its file (confput.h) */
-	char why[700];
-	if (!desk_conf_put(path, key, value, "# DEsk's shell settings. Settings writes this; "
-			"so may you.", why, sizeof why)) {
+	 * whole beside it and synced, through a symlink to its file (confput.h); a lock held
+	 * elsewhere waited on for 200 ms at most, then the line is kept to be written later */
+	char why[700] = "shell.conf is being written by another program: later";
+	/* (lines already waiting: this one waits behind them, not 200 ms more) */
+	int r = g_conf_npending > 0 ? DESK_CONF_BUSY : desk_conf_put(path, key, value,
+		"# DEsk's shell settings. Settings writes this; so may you.", 200, why, sizeof why);
+	if (r == DESK_CONF_BUSY) {
+		int k = 0;
+		while (k < g_conf_npending && strcmp(g_conf_pending[k].key, key)) {
+			k++;
+		}
+		if (k == CONF_PENDING_MAX) {
+			wlr_log(WLR_ERROR, "%s; and too much is waiting: %s not written", why, key);
+			return false;
+		}
+		snprintf(g_conf_pending[k].key, sizeof g_conf_pending[k].key, "%s", key);
+		snprintf(g_conf_pending[k].value, sizeof g_conf_pending[k].value, "%s", value);
+		g_conf_npending += k == g_conf_npending;
+		wlr_log(WLR_INFO, "%s", why);
+		return true;
+	}
+	if (r != DESK_CONF_OK) {
 		wlr_log(WLR_ERROR, "%s", why);
 		return false;
 	}
 	return true;
+}
+
+/* the lines that were waiting, written now if the lock is free (in the order they came) */
+static void shell_conf_flush(void)
+{
+	while (g_conf_npending > 0) {
+		char path[512], why[700];
+		shell_conf_path(path, sizeof path);
+		int r = desk_conf_put(path, g_conf_pending[0].key, g_conf_pending[0].value,
+			"# DEsk's shell settings. Settings writes this; so may you.", 0, why, sizeof why);
+		if (r == DESK_CONF_BUSY) {
+			return;
+		}
+		if (r != DESK_CONF_OK) {
+			wlr_log(WLR_ERROR, "%s", why);
+		}
+		memmove(g_conf_pending, g_conf_pending + 1,
+			sizeof g_conf_pending[0] * (size_t)(--g_conf_npending));
+	}
 }
 
 /* A display tool's scale: the size of a point, which is Shell Settings'
@@ -15603,6 +15646,7 @@ static void tile_conf_applied(struct desk_server *server, const struct tile_conf
 
 static void shell_conf_poll(struct desk_server *server)
 {
+	shell_conf_flush();   /* (rr/settings) */
 	char path[512];
 	shell_conf_path(path, sizeof path);
 	struct stat st;
@@ -29709,8 +29753,23 @@ static bool settings_raise(struct desk_server *server)
 {
 	struct desk_toplevel *v, *found = NULL;
 	wl_list_for_each(v, &server->toplevels, link) {
-		if (v->scene_tree && !v->unmanaged && v->xdg_toplevel && v->xdg_toplevel->app_id
-			&& !strcmp(v->xdg_toplevel->app_id, "desk-settings")) {
+		if (!v->scene_tree || v->unmanaged || !v->xdg_toplevel || !v->xdg_toplevel->app_id
+			|| strcmp(v->xdg_toplevel->app_id, "desk-settings")) {
+			continue;
+		}
+		/* and only if it is Settings indeed -- the desk-settings program -- not any window that
+		 * calls itself that */
+		pid_t pid = 0;
+		struct wl_client *cl = wl_resource_get_client(v->xdg_toplevel->base->resource);
+		if (cl) {
+			wl_client_get_credentials(cl, &pid, NULL, NULL);
+		}
+		char link[64], exe[512];
+		snprintf(link, sizeof link, "/proc/%d/exe", (int)pid);
+		ssize_t k = pid > 0 ? readlink(link, exe, sizeof exe - 1) : -1;
+		exe[k > 0 ? k : 0] = '\0';
+		const char *base = strrchr(exe, '/');
+		if (base && !strcmp(base + 1, "desk-settings")) {
 			found = v;
 			break;
 		}

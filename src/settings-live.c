@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include "settings-live.h"
 #include "sysbus.h"
+#include "vpnknown.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -300,109 +301,8 @@ static int vpn_cmp(const void *x, const void *y)
 	return strcasecmp(a->name, b->name);
 }
 
-/* ---- the tunnels this machine has been seen to use ----
- *
- * $XDG_STATE_HOME/desk/vpn-profiles (~/.local/state/desk/vpn-profiles), shared with the
- * Control Panel's VPN drawer (rr/console2): one line to each, "UUID<tab>KIND<tab>NAME", KIND
- * vpn or wireguard -- and here a fourth, the file NetworkManager keeps it in, by which it is
- * known again while it is off. Written whole, 0600, to a new file made with O_EXCL and
- * O_NOFOLLOW, synced, and put in place; lines with more after the name are kept as they are. */
-
-static bool vpn_known_path(char *out, size_t n)
-{
-	const char *st = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
-	if (st && *st == '/') {
-		return (size_t)snprintf(out, n, "%s/desk/vpn-profiles", st) < n;
-	}
-	return home && *home && (size_t)snprintf(out, n, "%s/.local/state/desk/vpn-profiles", home) < n;
-}
-
-int vpn_known_read(struct vpn_rec *r, int max)
-{
-	char path[600];
-	if (!vpn_known_path(path, sizeof path)) {
-		return 0;
-	}
-	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-	FILE *f = fd >= 0 ? fdopen(fd, "r") : NULL;
-	if (!f) {
-		if (fd >= 0) {
-			close(fd);
-		}
-		return 0;
-	}
-	int n = 0;
-	char *line = NULL;
-	size_t cap = 0;
-	while (n < max && getline(&line, &cap, f) > 0) {
-		line[strcspn(line, "\r\n")] = '\0';
-		if (!line[0] || line[0] == '#') {
-			continue;
-		}
-		char *fld[4] = { NULL };
-		char *p = line;
-		for (int k = 0; k < 4 && p; k++) {
-			fld[k] = p;
-			p = strchr(p, '\t');
-			if (p) {
-				*p++ = '\0';
-			}
-		}
-		if (!fld[0] || !fld[1] || !fld[2] || (strcmp(fld[1], "vpn") && strcmp(fld[1], "wireguard"))) {
-			continue;
-		}
-		memset(&r[n], 0, sizeof r[n]);
-		snprintf(r[n].uuid, sizeof r[n].uuid, "%s", fld[0]);
-		snprintf(r[n].kind, sizeof r[n].kind, "%s", fld[1]);
-		snprintf(r[n].name, sizeof r[n].name, "%s", fld[2]);
-		snprintf(r[n].file, sizeof r[n].file, "%s", fld[3] ? fld[3] : "");
-		n++;
-	}
-	free(line);
-	fclose(f);
-	return n;
-}
-
-bool vpn_known_write(const struct vpn_rec *r, int n)
-{
-	char path[600], tmp[700];
-	if (!vpn_known_path(path, sizeof path)) {
-		return false;
-	}
-	char dir[600];
-	snprintf(dir, sizeof dir, "%s", path);
-	for (char *p = dir + 1; *p; p++) {
-		if (*p == '/') {
-			*p = '\0';
-			mkdir(dir, 0700);
-			*p = '/';
-		}
-	}
-	snprintf(tmp, sizeof tmp, "%s.%ld.new", path, (long)getpid());
-	unlink(tmp);
-	int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-	if (fd < 0) {
-		return false;
-	}
-	FILE *f = fdopen(fd, "w");
-	if (!f) {
-		close(fd);
-		unlink(tmp);
-		return false;
-	}
-	fprintf(f, "# The VPN and WireGuard profiles this machine has been seen to use: "
-		"UUID, kind, name (and where NetworkManager keeps it). Names only, never settings.\n");
-	for (int i = 0; i < n; i++) {
-		fprintf(f, "%s\t%s\t%s\t%s\n", r[i].uuid, r[i].kind, r[i].name, r[i].file);
-	}
-	bool ok = fflush(f) == 0 && fsync(fd) == 0;
-	ok = fclose(f) == 0 && ok;
-	if (!ok || rename(tmp, path) != 0) {
-		unlink(tmp);
-		return false;
-	}
-	return true;
-}
+/* (the tunnels this machine has been seen to use: vpnknown.h, shared with the Control
+ * Panel's VPN drawer) */
 
 bool live_net_read(struct live_net *net)
 {
@@ -504,74 +404,81 @@ bool live_net_read(struct live_net *net)
 		memcpy(net->ap, all, sizeof all[0] * (size_t)net->n);
 	}
 
-	/* The VPN and WireGuard profiles: only those proven to be tunnels -- seen on once, with
-	 * their ActiveConnection's Type vpn or wireguard, and kept in the list of them
-	 * (vpn_known); never guessed from what no device claims, and never by their settings. */
-	struct vpn_rec known[VPN_KNOWN_MAX];
-	int nk = vpn_known_read(known, VPN_KNOWN_MAX);
-	bool changed = false;
-	char act_uuid[16][64], act_file[16][512];
-	for (int i = 0; i < na; i++) {
-		act_uuid[i][0] = act_file[i][0] = '\0';
+	/* The VPN and WireGuard profiles: only those proven to be tunnels -- seen up, with an
+	 * ActiveConnection of Type vpn or wireguard -- kept in the list the Control Panel keeps too
+	 * (vpnknown.h), and found again while off by their uuid (GetConnectionByUuid); never
+	 * guessed from what no device claims, and never read for their settings. */
+	struct vpn_known_up up[16];
+	char up_file[16][512];
+	int nup = 0;
+	for (int i = 0; i < na && nup < 16; i++) {
 		if (strcmp(act_type[i], "vpn") && strcmp(act_type[i], "wireguard")) {
 			continue;
 		}
-		prop_str(NM, act[i], NM_ACTIVE, "Uuid", act_uuid[i], sizeof act_uuid[i]);
-		prop_str(NM, act_conn[i], NM_CONN, "Filename", act_file[i], sizeof act_file[i]);
-		int k = 0;
-		while (k < nk && strcmp(known[k].uuid, act_uuid[i])) {
-			k++;
+		static char uuid[16][64];
+		uuid[nup][0] = up_file[nup][0] = '\0';
+		prop_str(NM, act[i], NM_ACTIVE, "Uuid", uuid[nup], sizeof uuid[nup]);
+		if (!vpn_known_uuid_ok(uuid[nup])) {
+			continue;
 		}
-		if (k == nk && nk < VPN_KNOWN_MAX && act_uuid[i][0]) {
-			memset(&known[nk], 0, sizeof known[nk]);
-			nk++;
-		}
-		if (k < nk && (strcmp(known[k].uuid, act_uuid[i]) || strcmp(known[k].name, act_id[i])
-				|| strcmp(known[k].file, act_file[i]) || strcmp(known[k].kind, act_type[i]))) {
-			snprintf(known[k].uuid, sizeof known[k].uuid, "%s", act_uuid[i]);
-			snprintf(known[k].kind, sizeof known[k].kind, "%s", act_type[i]);
-			snprintf(known[k].name, sizeof known[k].name, "%s", act_id[i]);
-			snprintf(known[k].file, sizeof known[k].file, "%s", act_file[i]);
-			changed = true;
-		}
+		prop_str(NM, act_conn[i], NM_CONN, "Filename", up_file[nup], sizeof up_file[nup]);
+		vpn_known_clean(act_id[i]);
+		up[nup] = (struct vpn_known_up){ uuid[nup], act_type[i], act_id[i], up_file[nup] };
+		nup++;
 	}
-	if (changed) {
-		vpn_known_write(known, nk);
+	struct vpn_known_rec was[VPN_KNOWN_CAP];
+	int nwas = vpn_known_load(was, VPN_KNOWN_CAP);
+	const char *gone[VPN_KNOWN_CAP];
+	int ngone = 0;
+	char conn_of[VPN_KNOWN_CAP][128];
+	for (int k = 0; k < nwas; k++) {
+		conn_of[k][0] = '\0';
+		sd_bus_error err = SD_BUS_ERROR_NULL;
+		sd_bus_message *reply = NULL;
+		const char *o = NULL;
+		if (sd_bus_call_method(bus(), NM, NM_PATH "/Settings", NM ".Settings", "GetConnectionByUuid",
+				&err, &reply, "s", was[k].uuid) >= 0 && sd_bus_message_read(reply, "o", &o) >= 0
+			&& o) {
+			snprintf(conn_of[k], sizeof conn_of[k], "%s", o);
+		} else if (err.name && strstr(err.name, "InvalidConnection")) {
+			gone[ngone++] = was[k].uuid;   /* its profile is no more: forgotten */
+		}
+		sd_bus_error_free(&err);
+		sd_bus_message_unref(reply);
 	}
-	net->vpn_known = nk;
-	static char conns[96][128];
-	int nc = nk ? call_paths(NM_PATH "/Settings", NM ".Settings", "ListConnections", conns, 96) : 0;
-	for (int c = 0; c < nc && net->nvpn < LIVE_VPNS; c++) {
-		char file[512] = "";
-		prop_str(NM, conns[c], NM_CONN, "Filename", file, sizeof file);
-		int a = -1;
-		for (int i = 0; i < na; i++) {
-			if (!strcmp(act_conn[i], conns[c]) && act_uuid[i][0]) {
-				a = i;
-			}
-		}
-		int k = -1;
-		for (int j = 0; j < nk && k < 0; j++) {
-			if ((a >= 0 && !strcmp(known[j].uuid, act_uuid[a]))
-				|| (file[0] && !strcmp(known[j].file, file))) {
-				k = j;
-			}
-		}
-		if (k < 0) {
-			continue;   /* not a tunnel this machine has been seen to use */
-		}
+	struct vpn_known_rec rec[VPN_KNOWN_CAP];
+	int nrec = 0;
+	vpn_known_update(up, nup, gone, ngone, rec, VPN_KNOWN_CAP, &nrec);
+	net->vpn_known = nrec;
+	for (int k = 0; k < nrec && net->nvpn < LIVE_VPNS; k++) {
 		struct live_vpn v;
 		memset(&v, 0, sizeof v);
-		snprintf(v.conn, sizeof v.conn, "%s", conns[c]);
-		snprintf(v.name, sizeof v.name, "%s", known[k].name);
-		v.wireguard = !strcmp(known[k].kind, "wireguard");
-		if (a >= 0) {
-			snprintf(v.active, sizeof v.active, "%s", act[a]);
-			v.on = act_state[a] == 2;     /* NM_ACTIVE_CONNECTION_STATE_ACTIVATED */
-			v.coming = act_state[a] == 1;
+		snprintf(v.name, sizeof v.name, "%s", rec[k].name[0] ? rec[k].name : "VPN");
+		v.wireguard = !strcmp(rec[k].kind, "wireguard");
+		for (int w = 0; w < nwas; w++) {
+			if (!strcmp(was[w].uuid, rec[k].uuid)) {
+				snprintf(v.conn, sizeof v.conn, "%s", conn_of[w]);
+			}
 		}
-		net->vpn[net->nvpn++] = v;
+		for (int i = 0; i < na; i++) {
+			char u[64] = "";
+			if (strcmp(act_type[i], "vpn") && strcmp(act_type[i], "wireguard")) {
+				continue;
+			}
+			prop_str(NM, act[i], NM_ACTIVE, "Uuid", u, sizeof u);
+			if (!strcmp(u, rec[k].uuid)) {
+				snprintf(v.conn, sizeof v.conn, "%s", act_conn[i]);
+				snprintf(v.active, sizeof v.active, "%s", act[i]);
+				v.on = act_state[i] == 2;     /* NM_ACTIVE_CONNECTION_STATE_ACTIVATED */
+				v.coming = act_state[i] == 1;
+			}
+		}
+		if (v.conn[0]) {
+			net->vpn[net->nvpn++] = v;   /* (no profile for it now: not offered) */
+		}
 	}
+	vpn_known_free(was, nwas);
+	vpn_known_free(rec, nrec);
 	qsort(net->vpn, (size_t)net->nvpn, sizeof net->vpn[0], vpn_cmp);
 	return true;
 }

@@ -67,7 +67,7 @@ trap cleanup EXIT INT TERM
 dbus-daemon --config-file="$root/tests/redronin/mock-bus.conf" --address="unix:path=$t/bus" \
 	--fork --print-pid > "$t/bus.pid" || { echo "no private bus"; exit 1; }
 export DESK_SYSTEM_BUS_ADDRESS="unix:path=$t/bus"
-"$mock" "$t/mock.log" > "$t/mock.out" 2>&1 &
+MOCK_VPNS="Kaisha VPN:vpn,Dojo WireGuard:wireguard" "$mock" "$t/mock.log" > "$t/mock.out" 2>&1 &
 pids="$pids $!"
 i=0; while ! grep -q 'MOCK ready' "$t/mock.log" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
 grep -q 'MOCK ready' "$t/mock.log" && pass "stand-in NetworkManager and BlueZ on a private bus" \
@@ -267,13 +267,13 @@ for size in $sizes; do
 		# (turned on elsewhere, as in Network connections: on the test bus, never the machine's)
 		busctl --address="$DESK_SYSTEM_BUS_ADDRESS" call org.freedesktop.NetworkManager \
 			/org/freedesktop/NetworkManager org.freedesktop.NetworkManager ActivateConnection ooo \
-			/org/freedesktop/NetworkManager/Settings/V2 / / >/dev/null
+			/org/freedesktop/NetworkManager/Settings/101 / / >/dev/null
 		i=0; while ! grep -q '^row .* vpn ' "$t/map" && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
 		[ "$(grep -c '^row .* vpn ' "$t/map")" = 1 ] \
 			&& pass "Network: the WireGuard tunnel, seen on, is listed (and its own device does not hide it)" \
 			|| fail "VPN rows with the tunnel on: $(grep '^row' "$t/map" | tr '\n' ';')"
 		vf="$XDG_STATE_HOME/desk/vpn-profiles"
-		[ "$(stat -c %a "$vf" 2>/dev/null)" = 600 ] && grep -q "	wireguard	Dojo WireGuard	" "$vf" \
+		[ "$(stat -c %a "$vf" 2>/dev/null)" = 600 ] && grep -q "	wireguard	Dojo WireGuard" "$vf" \
 			&& pass "Network: it is kept in vpn-profiles (0600): uuid, kind, name" \
 			|| fail "vpn-profiles: $(stat -c %a "$vf" 2>/dev/null) $(grep -v '^#' "$vf" 2>/dev/null)"
 		shoot "$out/$size-network-vpn-on.png"
@@ -285,9 +285,9 @@ for size in $sizes; do
 			&& pass "Network: and on again by its profile alone, though off it has no device" \
 			|| fail "VPN on again: $(grep 'NM Activate' "$t/mock.log" | tail -2 | tr '\n' ';')"
 		sleep 1
-		! grep -q 'Kaisha VPN' "$vf" && ! grep -q 'GetSettings VPN\|GetSecrets' "$t/mock.log" \
+		! grep -q 'Kaisha VPN' "$vf" && ! grep -q 'Get\(Settings\|Secrets\) type=\(vpn\|wireguard\)' "$t/mock.log" \
 			&& pass "nothing asked for a VPN profile's settings or secrets (Settings or the desk)" \
-			|| fail "a VPN's settings were asked for: $(grep 'GetSettings VPN' "$t/mock.log" | head -2)"
+			|| fail "a VPN's settings were asked for: $(grep 'Get\(Settings\|Secrets\) type=\(vpn\|wireguard\)' "$t/mock.log" | head -2)"
 		click_map "^row [0-9]* @wifi " && grep -q 'NM WirelessEnabled 0' "$t/mock.log" \
 			&& pass "Network: the Wi-Fi radio off" || fail "wifi radio: $(tail -3 "$t/mock.log")"
 		sleep 1.5

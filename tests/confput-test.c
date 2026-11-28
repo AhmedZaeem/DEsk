@@ -5,8 +5,11 @@
 #define _GNU_SOURCE
 #include "confput.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/file.h>
+#include <sys/resource.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -25,7 +28,7 @@ static void writer(const char *path, char who)
 		char key[16], val[32];
 		snprintf(key, sizeof key, "%c_key_%d", who, r % KEYS);
 		snprintf(val, sizeof val, "%d", r);
-		if (!desk_conf_put(path, key, val, "# test", NULL, 0)) {
+		if (desk_conf_put(path, key, val, "# test", -1, NULL, 0) != DESK_CONF_OK) {
 			_exit(1);
 		}
 	}
@@ -103,6 +106,78 @@ int main(void)
 	snprintf(leftover, sizeof leftover, "ls %s | grep -v -e '^real.conf$' -e '^shell.conf$' "
 		"-e '^real.conf.lock$' | grep -q .", dir);
 	CHECK(system(leftover) != 0, "no temporary file left behind");
+	unlink(link);
+	symlink("real.conf", link);
+	/* a file there but not to be read: never written over */
+	char locked[256];
+	snprintf(locked, sizeof locked, "%s/unreadable.conf", dir);
+	f = fopen(locked, "w");
+	fprintf(f, "bind = SUPER+Y exec true\nkeep = me\n");
+	fclose(f);
+	chmod(locked, 0);
+	if (geteuid() != 0) {
+		CHECK(desk_conf_put(locked, "theme", "sakura", "# test", -1, NULL, 0) == DESK_CONF_FAIL,
+			"a shell.conf that cannot be read (mode 000) is not written");
+		chmod(locked, 0600);
+		f = fopen(locked, "r");
+		char buf[200] = "";
+		size_t got = fread(buf, 1, sizeof buf - 1, f);
+		fclose(f);
+		buf[got] = '\0';
+		CHECK(!strcmp(buf, "bind = SUPER+Y exec true\nkeep = me\n"), "and every line of it is as it was");
+	}
+	/* no file descriptor left to read it with (EMFILE): not written over either */
+	chmod(locked, 0600);
+	pid_t c = fork();
+	if (c == 0) {
+		struct rlimit rl = { 64, 64 };
+		setrlimit(RLIMIT_NOFILE, &rl);
+		int last = -1, fd;
+		while ((fd = open("/dev/null", O_RDONLY)) >= 0) {
+			last = fd;
+		}
+		close(last);   /* one left: the lock takes it, and the file itself finds none */
+		int r = desk_conf_put(locked, "theme", "sakura", "# test", -1, NULL, 0);
+		_exit(r == DESK_CONF_FAIL ? 0 : 1);
+	}
+	int sc = 1;
+	waitpid(c, &sc, 0);
+	f = fopen(locked, "r");
+	char buf2[200] = "";
+	size_t got2 = fread(buf2, 1, sizeof buf2 - 1, f);
+	fclose(f);
+	buf2[got2] = '\0';
+	CHECK(WIFEXITED(sc) && WEXITSTATUS(sc) == 0 && !strcmp(buf2, "bind = SUPER+Y exec true\nkeep = me\n"),
+		"out of file descriptors (EMFILE): it fails, and the file is as it was");
+	/* the lock held elsewhere: the desk's way (a short wait) is told busy, and nothing is written */
+	char lk[300];
+	snprintf(lk, sizeof lk, "%s.lock", real);
+	int hold = open(lk, O_RDWR | O_CREAT, 0600);
+	flock(hold, LOCK_EX);
+	CHECK(desk_conf_put(link, "theme", "yuki", "# test", 50, NULL, 0) == DESK_CONF_BUSY,
+		"with the lock held elsewhere, a writer that may not wait is told to try later");
+	flock(hold, LOCK_UN);
+	close(hold);
+	CHECK(desk_conf_put(link, "theme", "yuki", "# test", 50, NULL, 0) == DESK_CONF_OK,
+		"and once it is let go, writes");
+	/* a stray new file of a writer that died: cleared; a shell.conf.backup of the user's: not */
+	char stray[300], backup[300];
+	snprintf(stray, sizeof stray, "%s.~abc123", real);
+	snprintf(backup, sizeof backup, "%s.backup", real);
+	fclose(fopen(stray, "w"));
+	fclose(fopen(backup, "w"));
+	desk_conf_put(link, "theme", "sumi", "# test", -1, NULL, 0);
+	CHECK(access(stray, F_OK) != 0 && access(backup, F_OK) == 0,
+		"a stray half-written file is cleared, a backup of the user's is not");
+	/* a link that points nowhere: no folder is made for it */
+	char dangling[300], far[300];
+	snprintf(dangling, sizeof dangling, "%s/dangling.conf", dir);
+	snprintf(far, sizeof far, "%s/nowhere/deeper/x.conf", dir);
+	symlink(far, dangling);
+	desk_conf_put(dangling, "theme", "sumi", "# test", -1, NULL, 0);
+	char nowhere[300];
+	snprintf(nowhere, sizeof nowhere, "%s/nowhere", dir);
+	CHECK(access(nowhere, F_OK) != 0, "no folder made through a link that points nowhere");
 	char rm[300];
 	snprintf(rm, sizeof rm, "rm -rf %s", dir);
 	system(rm);

@@ -1542,7 +1542,7 @@ static bool conf_write(const char *path, const char *key, const char *value)
 			"#   rain_sound = mixed | drizzle | steady | downpour | roof | bamboo\n"
 			"#   app.terminal = auto | <desktop id> the drawer's terminal, and Super+Enter's";
 	char why[700];
-	if (!desk_conf_put(path, key, value, HEADER, why, sizeof why)) {
+	if (desk_conf_put(path, key, value, HEADER, -1, why, sizeof why) != DESK_CONF_OK) {
 		fprintf(stderr, "desk-settings: %s\n", why);
 		return false;
 	}
@@ -3404,6 +3404,13 @@ static void live_apply(struct app *a)
 				}
 			}
 			r->label = d && d->volume >= 0.0 ? TR(st->label) : NULL;
+			/* the steps are a quarter apart: what it is exactly said under them */
+			static char vol_note[2][96];
+			if (d && d->volume >= 0.0) {
+				snprintf(vol_note[src], sizeof vol_note[src], d->muted ? TR("Now muted (%.0f%% when "
+					"not).") : TR("Now %.0f%%."), d->volume * 100.0);
+				r->note = vol_note[src];
+			}
 			if (d) {
 				int v = d->muted ? 0 : (int)lround(d->volume * VOLUME_STEPS);
 				v = !d->muted && v == 0 && d->volume > 0.0 ? 1 : v;   /* (quiet is not muted) */

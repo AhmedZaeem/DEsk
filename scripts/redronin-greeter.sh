@@ -56,6 +56,13 @@ if [ ! -e "$dir/theme.conf" ]; then
 	mkdir -p "$dir"
 	cp -r "$here/packaging/redronin/sddm/red-ronin-dojo/." "$dir/"
 fi
+# the login's own code is always the shipped one: a folder made before is
+# brought up to date, or its older Main.qml would go into /usr/share with
+# the new pictures (the pictures and theme.conf's values stay its own)
+shipped="$here/packaging/redronin/sddm/red-ronin-dojo"
+if [ "$(cd "$dir" && pwd -P)" != "$(cd "$shipped" && pwd -P)" ]; then
+	cp "$shipped/Main.qml" "$shipped/metadata.desktop" "$dir/"
+fi
 # the theme's file, the first place that has it (as theme.c looks)
 ini=""
 if [ -n "$theme" ]; then
@@ -124,8 +131,9 @@ lx=$(frac "$1" "$w"); ly=$(frac "$2" "$h"); lw=$(frac "$3" "$w"); lh=$(frac "$4"
 wx=$(frac "$5" "$w"); sl=$(frac "$6" "$w")
 kx=$(frac "$7" "$w"); ky=$(frac "$8" "$h"); ks=$(frac "$9" "$h"); kn="${10}"
 conf="$dir/theme.conf"
-# (a theme.conf from before the door slid has none of these keys yet)
-for k in leafX leafY leafW leafH wallX slide keyX keyY keyS keyN; do
+# (a theme.conf from before the door slid, or before every screen was the
+# gate, has none of these keys yet; startScreen stays empty: the largest)
+for k in leafX leafY leafW leafH wallX slide keyX keyY keyS keyN startScreen; do
 	grep -q "^$k=" "$conf" || printf '%s=\n' "$k" >> "$conf"
 done
 sed -i -e "s/^slotX=.*/slotX=$fx/" -e "s/^slotY=.*/slotY=$fy/" \

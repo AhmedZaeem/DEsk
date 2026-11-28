@@ -45,7 +45,7 @@ if [ -n "$run" ]; then
 	fi
 fi
 for k in background slotX slotY slotW slotH leafX leafY leafW leafH wallX slide \
-	keyX keyY keyS keyN light paper alert defaultSession; do
+	keyX keyY keyS keyN light paper alert defaultSession startScreen; do
 	grep -q "^$k=" "$theme/theme.conf" || { echo "greeter: theme.conf has no $k" >&2; exit 1; }
 done
 echo "greeter: Main.qml lints and compiles, theme.conf complete"

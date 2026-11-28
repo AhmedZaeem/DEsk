@@ -62,9 +62,13 @@ Rectangle {
     //   testNoSession=1  as if there were no session to start
     //   testLateNo=MS  the "daemon" says no MS ms after the start, whatever
     //                  is going on (a late answer, after giving up)
-    //   testPointer=N@MS ...  the pointer goes onto screen N (its index in
+    //   testPointer=N@MS ...  the pointer moves onto screen N (its index in
     //                  Qt.application.screens, or its name) MS ms after the
     //                  start; a bare N is at 1000 ms; several, space-separated
+    //   testMapUnder=N@MS  screen N's window has the pointer come under it
+    //                  without moving (as X does when a window maps)
+    //   testFocus=N@MS  screen N's window is given focus (as SDDM activates
+    //                  its primary window, late)
     readonly property bool testMode: Qt.application.arguments.indexOf("--test-mode") >= 0
     function testArg(name, fallback) {
         if (!testMode) return fallback
@@ -119,8 +123,7 @@ Rectangle {
         if (leaving || me === "") return
         config.dojoBy = by
         if (!isActive) config.dojoActive = me
-        var w = root.Window.window
-        if (w && !w.active) w.requestActivate()
+        askFocus()
         pw.forceActiveFocus()
     }
     // the letters so far, into this window's field when the keys come here
@@ -131,12 +134,21 @@ Rectangle {
         pw.forceActiveFocus()
     }
     onIsActiveChanged: {
-        if (!isActive) return
+        if (!isActive) {
+            // (no copy of the letters left where the keys are not)
+            pw.text = ""
+            return
+        }
         syncIn()
         console.log("dojo: the keys are on " + me + " (" + String(config.dojoBy || "start") + ")")
     }
-    // the window SDDM gave the keys to at the start is not taken for the
-    // pointer's; after a moment, whichever window has them is the one
+
+    // ── the keys and the window system's focus always agree. The keys move
+    // only by intent: the start, the pointer moved onto a screen, a click.
+    // Focus follows them: a window given focus without the keys (SDDM
+    // activates its "primary" one as it is mapped, whenever that is) hands
+    // it to the window that has them; if that cannot take it (focus stays
+    // here 300 ms on), the keys come here, so nothing typed is ever lost ──
     property bool settled: false
     Timer {
         interval: 400; running: true
@@ -144,20 +156,56 @@ Rectangle {
             if (String(config.dojoBy || "") !== "pointer" && root.me === root.startName())
                 root.takeOver("start")
             root.settled = true
+            Qt.callLater(root.focusCheck)
         }
     }
+    // (test mode: testFocus=NAME@MS gives a window focus late, as SDDM's
+    // activation does; the "window system" there is config.dojoFakeFocus)
+    readonly property bool fakeFocused: testMode && String(config.dojoFakeFocus || "") === me && me !== ""
+    function focused() { return (root.Window.window && root.Window.window.active) || fakeFocused }
+    function askFocus() {
+        var w = root.Window.window
+        if (testMode && String(config.dojoFakeFocus || "") !== "") config.dojoFakeFocus = me
+        if (w && !w.active) w.requestActivate()
+    }
+    function focusCheck() {
+        if (!focused() || leaving) return
+        if (isActive) { pw.forceActiveFocus(); return }
+        var holder = String(config.dojoActive || "")
+        // (focus before any window has begun: the start screen gets the keys)
+        if (holder === "") { config.dojoActive = holder = startName() }
+        if (holder === me) { pw.forceActiveFocus(); return }
+        if (screenOf(holder) === null) { takeOver("focus"); return }
+        console.log("dojo: " + me + " has focus without the keys; handing it to " + holder)
+        config.dojoFocusAsk = Number(config.dojoFocusAsk || 0) + 1
+        focusFix.restart()
+    }
+    Timer {
+        id: focusFix; interval: 300
+        onTriggered: if (root.focused() && !root.isActive) root.takeOver("focus")
+    }
+    readonly property int focusAsk: Number(config.dojoFocusAsk || 0)
+    // (each a moment later, never inside another window's change: a write
+    // to config made while this window is still handling one is lost to it)
+    onFocusAskChanged: if (isActive && !leaving) Qt.callLater(askFocus)
+    onFakeFocusedChanged: Qt.callLater(focusCheck)
     Connections {
         target: root.Window.window
         ignoreUnknownSignals: true
-        function onActiveChanged() {
-            if (!root.Window.window.active) return
-            if (root.isActive) pw.forceActiveFocus()
-            else if (root.settled) root.takeOver("focus")
-        }
+        function onActiveChanged() { Qt.callLater(root.focusCheck) }
     }
-    // going onto this screen brings the keys here
-    HoverHandler {
-        onHoveredChanged: if (hovered) root.takeOver("pointer")
+
+    // going onto this screen brings the keys here: the pointer moved, not a
+    // window mapped under it (X sends an enter for that, and it would put
+    // the keys wherever the server parked the pointer at boot), and only
+    // once the windows have settled
+    property point lastPointer: Qt.point(-1, -1)
+    function pointerAt(x, y) {
+        if (!settled) return
+        if (lastPointer.x < 0) { lastPointer = Qt.point(x, y); return }
+        if (Math.abs(x - lastPointer.x) + Math.abs(y - lastPointer.y) < 1) return
+        lastPointer = Qt.point(x, y)
+        if (!isActive) takeOver("pointer")
     }
 
     // ── the window on its screen's own place (X11: SDDM sets it once from
@@ -229,6 +277,10 @@ Rectangle {
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.AllButtons
+        // (and the pointer's moves, which bring the keys: see pointerAt)
+        hoverEnabled: true
+        onPositionChanged: function(mouse) { root.pointerAt(mouse.x, mouse.y) }
+        onExited: root.lastPointer = Qt.point(-1, -1)
         onPressed: function(mouse) { root.takeOver("pointer"); mouse.accepted = false }
     }
 
@@ -700,7 +752,6 @@ Rectangle {
             id: tma
             anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
             acceptedButtons: Qt.LeftButton | Qt.RightButton
-            onEntered: root.takeOver("pointer")
             onClicked: function(mouse) { root.takeOver("pointer"); tag.pressed(mouse) }
         }
     }
@@ -916,7 +967,18 @@ Rectangle {
             var st = root.pointerSteps.shift()
             var s = root.allScreens(), name = st.screen
             if (/^[0-9]+$/.test(name) && Number(name) < s.length) name = s[Number(name)].name
-            if (name === root.me) root.takeOver("pointer")
+            if (name === root.me) {
+                root.lastPointer = Qt.point(-1, -1)   // (a fresh enter)
+                if (st.kind === "map") {
+                    // a window mapped under a still pointer: one enter, no motion
+                    root.pointerAt(10, 10)
+                    root.pointerAt(10, 10)
+                } else if (st.kind === "focus") {
+                    config.dojoFakeFocus = root.me
+                } else {
+                    root.pointerAt(10, 10); root.pointerAt(40, 30)
+                }
+            }
             root.nextPointer()
         }
     }
@@ -938,11 +1000,16 @@ Rectangle {
             config.dojoTyped = Math.min(n, 512)
         }
         if (isActive) syncIn()
-        var steps = String(testArg("pointer", "")).split(/[ ,]+/).filter(function(t) { return t !== "" })
-        pointerSteps = steps.map(function(t) {
-            var p = t.split("@")
-            return { screen: p[0], at: p.length > 1 ? Number(p[1]) : 1000 }
-        }).sort(function(a, b) { return a.at - b.at })
+        var steps = []
+        var kinds = { pointer: "move", mapUnder: "map", focus: "focus" }
+        for (var k in kinds) {
+            String(testArg(k, "")).split(/[ ,]+/).forEach(function(t) {
+                if (t === "") return
+                var p = t.split("@")
+                steps.push({ screen: p[0], at: p.length > 1 ? Number(p[1]) : 1000, kind: kinds[k] })
+            })
+        }
+        pointerSteps = steps.sort(function(a, b) { return a.at - b.at })
         nextPointer()
         console.log("dojo: window for " + me + " " + rectOf(screenOf(me)) + (isActive ? ", the keys here" : ""))
     }

@@ -9,6 +9,9 @@ pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 
 export XDG_RUNTIME_DIR=/tmp/xdg XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/desk-cache
+# (a desk whose lessons are done: the dojo's scroll has its own block at the end)
+export XDG_STATE_HOME=/tmp/state
+mkdir -p "$XDG_STATE_HOME/desk" && printf 'state = done\n' > "$XDG_STATE_HOME/desk/lessons"
 export WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland LANG=C.UTF-8
 # never the machine's power: every request only a line in the log (src/power.c)
 export DESK_TEST_NO_POWER=1
@@ -841,5 +844,141 @@ tz_stop
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-tanzaku.log /out/desk-tanzaku-damaged.log | grep -q ':[1-9]' \
 	&& fail "tanzaku: crash in a log" || pass "tanzaku: no crash across the restarts"
 # ---- (end rr/tanzaku) ----
+# ==== rr/dojo-lessons: the dojo's lessons, the first-run guide (src/lessons.c) ====
+# A first login (a state directory holding only what desk-session and the
+# installer write before desk starts): the scroll unrolls once the room is up;
+# a real terminal opening seals lesson 1; skip-all puts it away and says so in
+# $XDG_STATE_HOME/desk/lessons; the next login shows nothing; desk-ctl replays it,
+# from lesson 1, without counting a terminal opened before the replay.
+export XDG_STATE_HOME=/tmp/state-lessons
+rm -rf "$XDG_STATE_HOME"; mkdir -p "$XDG_STATE_HOME/desk"
+: > "$XDG_STATE_HOME/desk/session.log"; : > "$XDG_STATE_HOME/desk/install.log"
+echo yes > "$XDG_STATE_HOME/desk/look-given"
+lessons_up() {
+	desk --headless --size 1600x1000 >> "${LESSONS_LOG:-/out/desk-lessons.log}" 2>&1 &
+	desk_pid=$!
+	i=0
+	while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 600 ]; do
+		sleep 0.5; i=$((i + 1))
+	done
+	ctl=$(ls "$XDG_RUNTIME_DIR"/desk-*.ctl 2>/dev/null | head -n 1)
+	d=${ctl##*/desk-}; export WAYLAND_DISPLAY=${d%.ctl}
+}
+ls_st() { desk-ctl do lessons status 2>/dev/null; }
+ls_wait() {   # ls_wait PATTERN [tries of 0.5 s]
+	i=0
+	while ! ls_st | grep -q "$1" && [ $i -lt "${2:-240}" ]; do sleep 0.5; i=$((i + 1)); done
+	ls_st | grep -q "$1"
+}
+# A first login cut short before the scroll comes (the room still being made):
+# that it is a first login is kept at once, so what the desk writes in its state
+# directory meanwhile (the CPU's letter at the lamp, a memo, the calculator) does
+# not make the next login look like a desk already in use.
+export LESSONS_LOG=/out/desk-lessons-cut.log; rm -f "$LESSONS_LOG"
+lessons_up
+i=0
+while ! grep -q '^state = open' "$XDG_STATE_HOME/desk/lessons" 2>/dev/null && [ $i -lt 120 ]; do
+	sleep 0.25; i=$((i + 1))
+done
+kept=$(cat "$XDG_STATE_HOME/desk/lessons" 2>/dev/null)
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+cut_early=yes; grep -q 'the scroll unrolls' "$LESSONS_LOG" && cut_early=no
+printf 'CPU\n' > "$XDG_STATE_HOME/desk/cpu-letter"   # (as the desk's cpu_letter leaves it)
+lessons_up
+if ls_wait '"lessons":"open".*"moving":false' && [ "$cut_early" = yes ] \
+	&& echo "$kept" | grep -q '^state = open' && ! grep -q 'a desk already in use' "$LESSONS_LOG"; then
+	pass "lessons: a first login quit before the scroll came still shows them at the next (cpu-letter written meanwhile)"
+else
+	fail "lessons: a first login cut short lost them (early=$cut_early kept=[$kept]): $(ls_st)"
+fi
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+unset LESSONS_LOG
+rm -rf "$XDG_STATE_HOME"; mkdir -p "$XDG_STATE_HOME/desk"
+: > "$XDG_STATE_HOME/desk/session.log"; : > "$XDG_STATE_HOME/desk/install.log"
+echo yes > "$XDG_STATE_HOME/desk/look-given"
+lessons_up
+ls_wait '"lessons":"open".*"moving":false' && pass "lessons: a first login (session.log already there) unrolls the scroll at lesson 1" \
+	|| fail "lessons: not shown on a first login: $(ls_st)"
+desk-ctl binds 2>/dev/null | grep -q '^SUPER+F1  lessons keys' && pass "lessons: desk-ctl binds lists their Super+F1" \
+	|| fail "lessons: Super+F1 not in desk-ctl binds"
+ls_st | grep -q '"keys":true' && desk-ctl do drawer >/dev/null && sleep 1.5 \
+	&& ls_st | grep -q '"keys":false' && desk-ctl do drawer >/dev/null && sleep 1.5 \
+	&& ls_st | grep -q '"keys":true' && pass "lessons: the scroll leaves Escape and Enter to the drawer while it is out" \
+	|| fail "lessons: the scroll kept the keys over the drawer: $(ls_st)"
+grim /out/lessons-1-first.png 2>/dev/null
+foot -T lesson >/dev/null 2>&1 &
+ls_wait '"lesson":2,.*"marks":"S' 60 && pass "lessons: a real terminal sealed lesson 1 and the scroll rolled on" \
+	|| fail "lessons: the terminal lesson did not advance: $(ls_st)"
+grim /out/lessons-2-sealed.png 2>/dev/null
+ls_wait '"lesson":2,.*"moving":false' 20   # (the wind on to it over: skip waits for a still scroll)
+desk-ctl do lessons skip >/dev/null; ls_wait '"lesson":3,.*"moving":false' 20 \
+	&& ls_st | grep -q '"marks":"SK' && pass "lessons: skip marks the lesson and moves on" \
+	|| fail "lessons: skip: $(ls_st)"
+desk-ctl do lessons pause >/dev/null; ls_wait '"lessons":"paused".*"moving":false' 20 \
+	&& pass "lessons: Later rolls it up at the corner" || fail "lessons: pause: $(ls_st)"
+grim /out/lessons-3-paused.png 2>/dev/null
+desk-ctl do lessons resume >/dev/null; ls_wait '"lessons":"open".*"lesson":3,.*"moving":false' 20 \
+	&& pass "lessons: the rolled scroll opens again where it was" || fail "lessons: resume: $(ls_st)"
+desk-ctl do lessons skip-all >/dev/null; ls_wait '"lessons":"off".*"moving":false' 20 \
+	&& grep -q '^state = done' "$XDG_STATE_HOME/desk/lessons" \
+	&& pass "lessons: skip all puts it away and keeps it so" \
+	|| fail "lessons: skip-all: $(ls_st); $(cat "$XDG_STATE_HOME/desk/lessons" 2>/dev/null)"
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+unrolled=$(grep -c 'the scroll unrolls' /out/desk-lessons.log)
+lessons_up
+sleep 12
+ls_st | grep -q '"lessons":"off"' && [ "$(grep -c 'the scroll unrolls' /out/desk-lessons.log)" = "$unrolled" ] \
+	&& pass "lessons: the next login does not show them" || fail "lessons: shown again: $(ls_st)"
+desk-ctl binds 2>/dev/null | grep -q 'lessons keys' && fail "lessons: Super+F1 listed while they are put away" \
+	|| pass "lessons: Super+F1 is not theirs while they are put away"
+foot -T before-replay >/dev/null 2>&1 &
+sleep 3
+desk-ctl do lessons >/dev/null; ls_wait '"lessons":"open".*"lesson":1,.*"moving":false' 20 \
+	&& pass "lessons: desk-ctl do lessons replays them" || fail "lessons: replay: $(ls_st)"
+sleep 2.5
+ls_st | grep -q '"lesson":1,.*"marks":"\.\.\.\.\.\.\.\.\.\."' \
+	&& pass "lessons: a replay waits for a terminal opened now (not one from before)" \
+	|| fail "lessons: the replay sealed lesson 1 by itself: $(ls_st)"
+desk-ctl do lessons finish >/dev/null; ls_wait '"lessons":"certificate".*"moving":false' 30 \
+	&& grep -q '^menkyo = ' "$XDG_STATE_HOME/desk/lessons" && pass "lessons: all done gives the menkyo" \
+	|| fail "lessons: certificate: $(ls_st)"
+ls_st | grep -q '"marks":"KKKKKKKKKK"' && pass "lessons: finish marks what was not done as skipped, not sealed" \
+	|| fail "lessons: finish faked seals: $(ls_st)"
+grim /out/lessons-4-menkyo.png 2>/dev/null
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+# A decision is kept as it is made, not when its movement is over: the desk
+# ended 0.1 s into the roll after skip all (or Later) still keeps it.
+lessons_up
+desk-ctl do lessons >/dev/null; ls_wait '"lessons":"open".*"lesson":1,.*"moving":false' 20
+desk-ctl do lessons skip-all >/dev/null; sleep 0.1
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+grep -q '^state = done' "$XDG_STATE_HOME/desk/lessons" && grep -q '^marks = KKKKKKKKKK' "$XDG_STATE_HOME/desk/lessons" \
+	&& pass "lessons: skip all is kept though the desk ends in the roll" \
+	|| fail "lessons: skip all lost in the roll: $(cat "$XDG_STATE_HOME/desk/lessons" 2>/dev/null)"
+lessons_up
+desk-ctl do lessons >/dev/null; ls_wait '"lessons":"open".*"lesson":1,.*"moving":false' 20
+desk-ctl do lessons pause >/dev/null; sleep 0.1
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+grep -q '^state = paused' "$XDG_STATE_HOME/desk/lessons" && pass "lessons: Later is kept though the desk ends in the roll" \
+	|| fail "lessons: Later lost in the roll: $(cat "$XDG_STATE_HOME/desk/lessons" 2>/dev/null)"
+# A new account (no ~/.local/state at all) and a desk not started by
+# desk-session: the first login is still kept, the whole path made for it.
+newhome=/tmp/home-lessons-new; rm -rf "$newhome"; mkdir -p "$newhome"; rm -f /out/desk-lessons-home.log
+HOME=$newhome env -u XDG_STATE_HOME desk --headless --size 1600x1000 >> /out/desk-lessons-home.log 2>&1 &
+desk_pid=$!
+i=0
+while ! grep -q '^state = open' "$newhome/.local/state/desk/lessons" 2>/dev/null && [ $i -lt 120 ]; do
+	sleep 0.25; i=$((i + 1))
+done
+grep -q '^state = open' "$newhome/.local/state/desk/lessons" 2>/dev/null \
+	&& ! grep -q 'cannot keep where they got to' /out/desk-lessons-home.log \
+	&& pass "lessons: a new account with no ~/.local/state keeps its first login" \
+	|| fail "lessons: first login not kept on a new account: $(grep 'lessons:' /out/desk-lessons-home.log | tail -3)"
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-lessons.log | grep -q '^0$' \
+	&& pass "lessons: no crash in the log" || fail "lessons: crash in log"
+export XDG_STATE_HOME=/tmp/state   # (integration: back to the desk whose lessons are done)
+# ==== (rr/dojo-lessons) ====
+
 echo "== $fails failed"
 exit "$fails"

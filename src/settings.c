@@ -289,6 +289,9 @@ static const char *const RESTORE_WORDS[] = { "Restore \xe2\x80\xba", NULL };
 static const char *const RESTORE_VALS[] = { "restore" };
 static const char *const PREVIEW_WORDS[] = { "Show me \xe2\x80\xba", NULL };
 static const char *const PREVIEW_VALS[] = { "preview" };
+/* Red Ronin: the dojo's lessons, replayed (wm.c termites_requests) */
+static const char *const LESSONS_WORDS[] = { "Replay \xe2\x80\xba", NULL };
+static const char *const LESSONS_VALS[] = { "lessons" };
 static const char *const SOUND_WORDS[] = { "Off", "Quiet", "Normal", NULL };
 static const char *const SOUND_VALS[] = { "off", "quiet", "normal" };
 /* Red Ronin sound: what a letter rings, and what of the rain is heard */
@@ -462,6 +465,10 @@ static const struct setting SETTINGS[] = {
 		RESTORE_WORDS, RESTORE_VALS, 1, NULL },
 	{ S_ASK, NULL, "See them now", "They come out at once, and run off when the pointer "
 		"moves.", PREVIEW_WORDS, PREVIEW_VALS, 1, NULL },
+	/* ---- Red Ronin: the dojo's lessons (src/lessons.c; wm.c termites_requests) ---- */
+	{ S_ASK, NULL, "The dojo's lessons", "The sensei's scroll unrolled on the desk again, "
+		"from the first lesson.", LESSONS_WORDS, LESSONS_VALS, 1, NULL },
+	/* ---- (the dojo's lessons) ---- */
 	{ S_SECTION, NULL, "THEME", "The whole desk at one hour or season: the paper and its inks, "
 		"the light through the shoji, the wood, the mat and the door at the lock. It comes in "
 		"as the light changes; a wood not made here before takes a minute the first time.",

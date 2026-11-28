@@ -248,6 +248,8 @@ wm_deps = [wlroots, wayland_server, xkbcommon, cairo, fontconfig, freetype, pixm
 # rr/tanzaku: strips of washi pinned to the desk (src/thing-tanzaku.c), their writing set with pango
 wm_sources += ['src/thing-tanzaku.c', 'src/tanzaku.c', 'src/tanzaku-paint.c']
 wm_deps += [pangocairo]
+# Red Ronin: the dojo's lessons, the first-run guide (src/lessons.c); set with pango
+wm_sources += 'src/lessons.c'   # (pangocairo: added for the tanzaku above)
 if have_gpu
   # the release fence for explicit sync (wm.c syncobj_release_fence), and
   # the stacks changing in three dimensions (wstrans.c, its shader as a string)

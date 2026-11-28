@@ -56,6 +56,7 @@
 #include "tile.h"
 #include "tools.h"   /* Red Ronin: the study's system tools */
 #include "prof-sample.h"   /* rr/shelf-perf */
+#include "lessons.h"   /* Red Ronin: the dojo's lessons */
 #include <wlr/types/wlr_layer_shell_v1.h>
 /* What a letter is, bus or no bus: without one the box is simply empty. */
 #include "post.h"
@@ -18496,6 +18497,10 @@ static struct wlr_box max_area(struct desk_server *server, struct wlr_output *ou
 			}
 		}
 	}
+	/* Red Ronin: and clear of the dojo's scroll while it is unrolled (src/lessons.c) */
+	if (!screen_is_side(server, out)) {
+		desk_lessons_reserve(server, &wa);
+	}
 	return wa;
 }
 
@@ -23865,6 +23870,9 @@ static void termites_requests(struct desk_server *server)
 		const char *words[] = { "pick", "--lang", desk_lang_code(desk_lang_get()),
 			word[4] == 'w' ? "--whole" : NULL, NULL };
 		desk_run_with("desk-mat", words);
+	} else if (!strncmp(word, "lessons", 7)) {
+		/* Red Ronin: Shell Settings' LESSONS row (src/lessons.c) */
+		desk_lessons_replay(server);
 	}
 }
 
@@ -28119,7 +28127,19 @@ static bool tile_test_do(struct desk_server *server, const struct tile_action *a
 }
 /* ---- end rr/shelf-perf ---- */
 
+/* ---- Red Ronin: the dojo's lessons see every action done (src/lessons.c) ---- */
+static bool tile_do_act(struct desk_server *server, const struct tile_action *a, char *why,
+	size_t whyn);
 static bool tile_do(struct desk_server *server, const struct tile_action *a, char *why,
+	size_t whyn)
+{
+	bool ok = tile_do_act(server, a, why, whyn);
+	desk_lessons_saw_action(server, a, ok);
+	return ok;
+}
+/* ---- (the dojo's lessons) ---- */
+
+static bool tile_do_act(struct desk_server *server, const struct tile_action *a, char *why,
 	size_t whyn)
 {
 	if (why && whyn) {
@@ -28413,6 +28433,66 @@ static void std_open(int which)
 	desk_apps_release(l);
 }
 
+/* ---- Red Ronin: the dojo's lessons, what they ask of the desk (include/lessons.h) ---- */
+
+void desk_lessons_facts(struct desk_server *server, struct desk_lessons_facts *f)
+{
+	memset(f, 0, sizeof *f);
+	f->room_ready = !server->boot_on && server->icons_shown && !desk_scene_first_run();
+	f->locked = locked(server);
+	f->shelf = shelf_up(server);
+	f->console = console_up(server);
+	f->post = post_up(server);
+#ifdef DESK_HAVE_GPU
+	f->have_shoji = server->storm != NULL;
+	f->shoji_open = server->storm && desk_storm_window_open(server->storm);
+#endif
+	f->tiling = server->tiling;
+	f->ws = server->ws;
+	f->screens = screens_count(server);
+	struct desk_toplevel *list[SWITCHER_MAX];
+	struct tile_box boxes[SWITCHER_MAX];
+	f->windows_here = tile_visible(server, list, boxes, false);
+	f->layout = (int)server->tile_layout;
+	f->flip = server->tile_flip;
+	f->focused = view_of_surface(server, server->seat->keyboard_state.focused_surface);
+	struct wlr_output *out = first_output(server);
+	struct wlr_box ob = { 0 };
+	if (out) {
+		wlr_output_layout_get_box(server->output_layout, out, &ob);
+	}
+	f->desk_x = ob.x;
+	f->desk_y = ob.y;
+	f->desk_w = server->desk_w > 0 ? server->desk_w : ob.width;
+	f->desk_h = server->desk_h > 0 ? server->desk_h : ob.height;
+	f->scale = out && out->scale > 0 ? out->scale : 1.0;
+	f->top = work_area(server).y;
+}
+
+const struct tile_conf *desk_lessons_binds(const struct desk_server *server)
+{
+	return &server->conf.tile;
+}
+
+void desk_lessons_area_changed(struct desk_server *server)
+{
+	server->tile_sig = 0;
+	server_schedule_frames(server);
+}
+
+struct wlr_scene_tree *desk_lessons_top(const struct desk_server *server)
+{
+	return server->layer_top;
+}
+
+bool desk_lessons_keys_elsewhere(const struct desk_server *server)
+{
+	/* a view turned to, the drawer out (and its card of looks), a pulled card,
+	 * the switcher, the snip: each reads Escape and Enter itself */
+	return desk_busy(server) || server->lk_open || card_out(server);
+}
+/* ---- (the dojo's lessons) ---- */
+
 /* A key pressed: the bind for it, if shell.conf has one. syms as typed, and
  * the key's own at the first level of the first layout. */
 static bool tile_key(struct desk_server *server, struct xkb_keymap *keymap, xkb_keycode_t keycode,
@@ -28605,6 +28685,14 @@ static int ctl_readable(int fd, uint32_t mask, void *data)
 			tile_bind_format(&tc->binds[i], bl, sizeof bl);
 			fprintf(f, "%s\n", bl);
 		}
+		/* Red Ronin: the dojo's lessons' own key, while their scroll is out */
+		char ll[128];
+		if (desk_lessons_key_line(c->server, ll, sizeof ll)) {
+			fprintf(f, "%s\n", ll);
+		}
+	} else if (!strncmp(cmd, "do lessons", 10) && (cmd[10] == '\0' || cmd[10] == ' ')) {
+		/* Red Ronin: the dojo's lessons (src/lessons.c); an error is written as one */
+		(void)desk_lessons_ctl(c->server, cmd + 10, f);
 	} else if (!strncmp(cmd, "tool ", 5)) {
 		ctl_tool(c->server, cmd + 5, f);   /* Red Ronin: the study's tools */
 	} else if (!strncmp(cmd, "do theme", 8) && (!cmd[8] || cmd[8] == ' ')) {
@@ -41052,6 +41140,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data)
 	}
 	wl_list_insert(&toplevel->server->toplevels, &toplevel->link);
 	tile_view_mapped(toplevel);
+	desk_lessons_saw_window(toplevel->server, view_program_id(toplevel));   /* Red Ronin */
 	/* onto the sheet taken out of a binder for it, or the next place down */
 	struct desk_base *b = toplevel->xdg_toplevel->parent ? NULL
 		: base_claim(toplevel->server, toplevel);
@@ -41763,6 +41852,7 @@ static void xview_map(struct wl_listener *listener, void *data)
 	xview_place(view);
 	wl_list_insert(&server->toplevels, &view->link);
 	tile_view_mapped(view);
+	desk_lessons_saw_window(server, view_program_id(view));   /* Red Ronin: the lessons */
 	view_sync_shadow(view);
 	/* opened out first, so that leaving the whole screen leaves it so */
 	if ((xs->maximized_horz || xs->maximized_vert) && !tile_declines_max(view, true)) {

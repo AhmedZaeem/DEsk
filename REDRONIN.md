@@ -110,6 +110,11 @@ every GPU and setup.
   preference or stylesheet put pale text on the paper theme's cream (`tests/redronin/gtk_contrast.py`).
 
 ### Small things
+- **The dojo's lessons:** on the first login a sensei's scroll unrolls on the desk and teaches
+  ten things by waiting for you to really do them (a terminal, the launcher, tiling, focus,
+  workspaces, screens, the shoji, the panel and bookcase, the lock, the key scroll), each
+  shown with the keys in force; a menkyo certificate at the end. Replay from Shell Settings
+  or `desk-ctl do lessons` ([docs/redronin/LESSONS.md](docs/redronin/LESSONS.md)).
 - **Super+Escape** opens the power tray instead of logging out at once. Log out,
   restart and power off take a second press, which stamps a hanko on the choice.
   Super+Shift+Escape still logs out.

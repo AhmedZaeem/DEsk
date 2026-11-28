@@ -21,7 +21,20 @@
 // so the window keeps itself open the little while the door takes (well
 // under a second, then it closes itself; SDDM stops the greeter only five
 // seconds after the session has started).
+//
+// Every screen is the whole gate. SDDM makes one window a screen, each with
+// its own QML engine, and calls one of them "primary" -- whatever the X
+// server says at the start, often not the screen in front of you -- so no
+// screen here is special: each shows the door, its slot and its tags, and
+// they share one slot through SDDM's config object (the one thing all the
+// windows hold in common; the dojo* keys, written here and nowhere else):
+// the letters typed, what the door is doing, the session picked. The keys
+// go to the screen the pointer is on (going onto a screen takes them there);
+// before the pointer has moved, to theme.conf's startScreen, else the
+// largest screen (a landscape one first, then the laptop's own, then the
+// leftmost). Let in, every door opens and every window closes itself.
 import QtQuick
+import QtQuick.Window
 
 Rectangle {
     id: root
@@ -49,6 +62,9 @@ Rectangle {
     //   testNoSession=1  as if there were no session to start
     //   testLateNo=MS  the "daemon" says no MS ms after the start, whatever
     //                  is going on (a late answer, after giving up)
+    //   testPointer=N@MS ...  the pointer goes onto screen N (its index in
+    //                  Qt.application.screens, or its name) MS ms after the
+    //                  start; a bare N is at 1000 ms; several, space-separated
     readonly property bool testMode: Qt.application.arguments.indexOf("--test-mode") >= 0
     function testArg(name, fallback) {
         if (!testMode) return fallback
@@ -58,16 +74,122 @@ Rectangle {
     readonly property real slow: Math.max(1, Number(testArg("slow", 1)))
     function ms(t) { return Math.round(t * 1000 * slow) }
 
-    // this view's screen: SDDM makes one view a screen, and the field is
-    // on the primary one (the others show the door, quieter)
-    readonly property bool primary: typeof primaryScreen === "undefined" ? true : primaryScreen
+    // ── the screens: this window's, and the one the keys go to ──
+    // this window's screen, as SDDM gave it (screenModel holds that one
+    // screen alone): Screen.name says only where the window is, and before
+    // it is anywhere, the primary screen
+    property string sddmScreen: ""
+    Repeater {
+        model: typeof screenModel === "undefined" ? 0 : screenModel
+        delegate: Item {
+            visible: false
+            Component.onCompleted: if (index === 0) root.sddmScreen = model.name
+        }
+    }
+    readonly property string me: sddmScreen !== "" ? sddmScreen : Screen.name
+    function screenOf(name) {
+        var s = root.allScreens()
+        for (var i = 0; i < s.length; i++) if (s[i].name === name) return s[i]
+        return null
+    }
+    // (QtQuick's Qt.application has them; qmllint knows only QtQml's)
+    function allScreens() { return Qt.application["screens"] || [] }
+    readonly property bool isActive: me !== "" && String(config.dojoActive || "") === me
+    // where the keys go before the pointer says: theme.conf's startScreen,
+    // else the largest (landscape first, then the laptop's, then leftmost)
+    function startName() {
+        var s = root.allScreens(), want = String(config.startScreen || "")
+        if (!s || s.length === 0) return me
+        var best = -1, bestKey = null
+        for (var i = 0; i < s.length; i++) {
+            if (want !== "" && s[i].name === want) return want
+            var key = [s[i].width * s[i].height, s[i].width >= s[i].height ? 1 : 0,
+                       /^(eDP|LVDS|DSI)/.test(s[i].name) ? 1 : 0, -s[i].virtualX, -s[i].virtualY]
+            var better = bestKey === null
+            for (var j = 0; !better && j < key.length; j++) {
+                if (key[j] !== bestKey[j]) { better = key[j] > bestKey[j]; break }
+            }
+            if (better) { best = i; bestKey = key }
+        }
+        return s[best].name
+    }
+    // the keys come here: the screen the pointer went onto, or the window
+    // that was given them
+    function takeOver(by) {
+        if (leaving || me === "") return
+        config.dojoBy = by
+        if (!isActive) config.dojoActive = me
+        var w = root.Window.window
+        if (w && !w.active) w.requestActivate()
+        pw.forceActiveFocus()
+    }
+    // the letters so far, into this window's field when the keys come here
+    function syncIn() {
+        var t = String(config.dojoText || "")
+        if (pw.text !== t) pw.text = t
+        pw.cursorPosition = pw.length
+        pw.forceActiveFocus()
+    }
+    onIsActiveChanged: {
+        if (!isActive) return
+        syncIn()
+        console.log("dojo: the keys are on " + me + " (" + String(config.dojoBy || "start") + ")")
+    }
+    // the window SDDM gave the keys to at the start is not taken for the
+    // pointer's; after a moment, whichever window has them is the one
+    property bool settled: false
+    Timer {
+        interval: 400; running: true
+        onTriggered: {
+            if (String(config.dojoBy || "") !== "pointer" && root.me === root.startName())
+                root.takeOver("start")
+            root.settled = true
+        }
+    }
+    Connections {
+        target: root.Window.window
+        ignoreUnknownSignals: true
+        function onActiveChanged() {
+            if (!root.Window.window.active) return
+            if (root.isActive) pw.forceActiveFocus()
+            else if (root.settled) root.takeOver("focus")
+        }
+    }
+    // going onto this screen brings the keys here
+    HoverHandler {
+        onHoveredChanged: if (hovered) root.takeOver("pointer")
+    }
 
-    property int sessionIndex: sessionModel.lastIndex
+    // ── the window on its screen's own place (X11: SDDM sets it once from
+    // the screen; a screen turned, or moved, after that is caught here) ──
+    function rectOf(sc) { return sc ? sc.virtualX + "," + sc.virtualY + " " + sc.width + "x" + sc.height : "?" }
+    readonly property string screenRect: Screen.virtualX + "," + Screen.virtualY + " " + Screen.width + "x" + Screen.height
+    onScreenRectChanged: placeTimer.restart()
+    onMeChanged: placeTimer.restart()
+    Timer { id: placeTimer; interval: 250; running: true; onTriggered: root.place() }
+    function place() {
+        var w = root.Window.window, sc = screenOf(me)
+        if (!w) return
+        w.title = "dojo · " + me
+        if (Qt.platform.pluginName !== "xcb" || !sc || sc.width <= 0 || sc.height <= 0) return
+        if (w.x !== sc.virtualX || w.y !== sc.virtualY || w.width !== sc.width || w.height !== sc.height) {
+            console.log("dojo: " + root.me + " window " + w.x + "," + w.y + " " + w.width + "x" + w.height
+                        + " laid on its screen, " + rectOf(sc))
+            w.x = sc.virtualX; w.y = sc.virtualY
+            w.width = sc.width; w.height = sc.height
+        }
+    }
+
+    // the session: shared once somebody picks one (a tag on any screen)
+    property int localSession: sessionModel.lastIndex
+    readonly property int sessionIndex: config.dojoSession !== undefined && config.dojoSession !== ""
+        ? Number(config.dojoSession) : localSession
     property bool picked: false
 
-    // what the door is doing: "" waiting, "checking" leant in to the key,
-    // "opening" let in, "failed" told no (the slot red a moment)
-    property string state_: ""
+    // what the door is doing, on every screen: "" waiting, "checking" leant
+    // in to the key, "opening" let in, "failed" told no (the slot red a moment)
+    readonly property string state_: String(config.dojoState || "")
+    function setState(s) { config.dojoState = s }
     readonly property bool busy: state_ === "checking" || state_ === "opening"
 
     // the sessions' names, through the model's "name" role (it has no DisplayRole)
@@ -100,14 +222,14 @@ Rectangle {
         if (picked) return
         var want = config.defaultSession || "DEsk"
         var i = sessionNames.indexOf(want)
-        if (i >= 0) { sessionIndex = i; picked = true }
+        if (i >= 0) { localSession = i; picked = true }
     }
 
     // a click anywhere that is not a tag gives the slot the keys back
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.AllButtons
-        onPressed: function(mouse) { pw.forceActiveFocus(); mouse.accepted = false }
+        onPressed: function(mouse) { root.takeOver("pointer"); mouse.accepted = false }
     }
 
     // ── the picture: its pixels are the scene's, laid so that the door
@@ -118,7 +240,16 @@ Rectangle {
     readonly property real kCrop: Math.max(width / picW, height / picH)
     // no more than a quarter of the height cropped away, nor two fifths of
     // the width; beyond that the picture is fitted, its edges feathered
-    readonly property real k: Math.min(kCrop, height / (0.75 * picH), width / (0.60 * picW))
+    // and never so far that the door's leaf, its slot, the key or what is
+    // printed under the plate leaves the screen (a portrait screen, say)
+    function far(a, b) { return Math.max(Math.abs(Number(a) - 0.5), Math.abs(Number(b) - 0.5)) }
+    readonly property real keepX: 0.02 + Math.max(far(config.slotX, Number(config.slotX) + Number(config.slotW)),
+        scene.layered ? far(config.leafX, Number(config.leafX) + Number(config.leafW)) : 0,
+        scene.layered ? far(config.keyX, Number(config.keyX) + Number(config.keyS) * picH / picW) : 0)
+    readonly property real keepY: 0.02 + Math.max(far(config.slotY, Number(config.slotY) + 2.4 * Number(config.slotH)),
+        scene.layered ? far(config.keyY, Number(config.keyY) + Number(config.keyS)) : 0)
+    readonly property real k: Math.min(kCrop, height / (0.75 * picH), width / (0.60 * picW),
+        width / (2 * keepX * picW), height / (2 * keepY * picH))
     readonly property bool fitted: k < kCrop - 1e-6
 
     Item {
@@ -128,7 +259,6 @@ Rectangle {
         y: (root.height - height * root.k) / 2
         transformOrigin: Item.TopLeft
         scale: root.k
-        opacity: root.primary ? 1.0 : 0.38
 
         // fractions of the picture, in its pixels
         function px(f) { return Number(f) * width }
@@ -295,16 +425,22 @@ Rectangle {
         selectionColor: "transparent"
         selectedTextColor: "transparent"
         inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-        focus: root.primary
-        enabled: root.primary
+        focus: root.isActive
+        enabled: root.isActive
         readOnly: root.busy
         maximumLength: 512
-        onTextChanged: if (text.length && root.state_ === "failed") root.state_ = ""
+        onTextChanged: {
+            if (root.isActive) config.dojoText = text
+            if (text.length && root.state_ === "failed") root.setState("")
+        }
         onAccepted: root.doLogin()
         Keys.onEscapePressed: root.escapePressed()
     }
-    // letters in, with what an input method is still composing
-    readonly property int typed: pw.length + pw.preeditText.length
+    // letters in, with what an input method is still composing: this
+    // window's while the keys are here, and every screen's lamps show them
+    readonly property int localTyped: pw.length + pw.preeditText.length
+    onLocalTypedChanged: if (isActive) config.dojoTyped = localTyped
+    readonly property int typed: Number(config.dojoTyped || 0)
 
     // ── the slot on the brass plate: its glass, its fourteen lamps (drawn
     // on the door; lit here), the caret, and the word when it is wrong ──
@@ -440,7 +576,7 @@ Rectangle {
             Item {
                 id: caret
                 // (not while the row moves along: it comes back where it settles)
-                visible: root.state_ === "" && root.primary && pw.activeFocus && sl.shift < 0.5
+                visible: root.state_ === "" && root.isActive && pw.activeFocus && sl.shift < 0.5
                 readonly property real at: root.typed === 0 ? sl.width * 0.027187
                     : sl.lampX(sl.lit) - sl.r - sl.width * 0.002837
                 x: at - width / 2
@@ -500,7 +636,7 @@ Rectangle {
                     running: false
                     from: 1; to: 0
                     duration: root.ms(root.plateRed ? 1.6 : 3.2); easing.type: Easing.InQuart
-                    onFinished: if (root.state_ === "failed") root.state_ = ""
+                    onFinished: if (root.state_ === "failed") root.setState("")
                 }
             }
         }
@@ -510,7 +646,7 @@ Rectangle {
         // key is still being tried when the answer is long in coming
         Text {
             anchors { top: parent.bottom; topMargin: parent.height * 0.42; horizontalCenter: parent.horizontalCenter }
-            visible: root.primary && (root.stillChecking
+            visible: (root.stillChecking
                 || (!root.busy && (keyboard.capsLock || root.testArg("caps", "") === "1")))
             text: root.stillChecking ? "確かめています · Still checking…" : "Caps Lock"
             color: root.paper; opacity: 0.85
@@ -523,7 +659,6 @@ Rectangle {
     Column {
         anchors { left: parent.left; top: parent.top; leftMargin: 54; topMargin: 42 }
         spacing: 2
-        visible: root.primary
         Text {
             id: clock
             text: Qt.formatDateTime(new Date(), "HH:mm")
@@ -565,23 +700,21 @@ Rectangle {
             id: tma
             anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
             acceptedButtons: Qt.LeftButton | Qt.RightButton
-            onClicked: function(mouse) { tag.pressed(mouse); pw.forceActiveFocus() }
+            onEntered: root.takeOver("pointer")
+            onClicked: function(mouse) { root.takeOver("pointer"); tag.pressed(mouse) }
         }
     }
 
     Tag {
-        visible: root.primary
         anchors { left: parent.left; bottom: parent.bottom; leftMargin: 54; bottomMargin: 40 }
         label: (root.sessionNames[root.sessionIndex] || "DEsk") + "  ›"
         onPressed: function(mouse) {
             var n = Math.max(1, sessionModel.rowCount())
-            root.sessionIndex = (root.sessionIndex + (mouse.button === Qt.RightButton ? n - 1 : 1)) % n
-            root.picked = true
+            config.dojoSession = (root.sessionIndex + (mouse.button === Qt.RightButton ? n - 1 : 1)) % n
         }
     }
 
     Row {
-        visible: root.primary
         anchors { right: parent.right; bottom: parent.bottom; rightMargin: 54; bottomMargin: 40 }
         spacing: 10
         Tag { label: "寝 · Sleep"; visible: sddm.canSuspend; onPressed: if (!root.testMode) sddm.suspend() }
@@ -624,35 +757,56 @@ Rectangle {
     }
 
     // what the plate says when it is not the slot: the word, and whether red
-    property string plateWord: "違います · That is not it"
-    property bool plateRed: true
+    readonly property string plateWord: config.dojoWord !== undefined ? String(config.dojoWord) : "違います · That is not it"
+    readonly property bool plateRed: config.dojoRed === undefined || config.dojoRed === true
+    // (written in one window, heard in all: told no is a count, so twice
+    // the same word is told twice)
     function say(word, red) {
+        config.dojoText = ""
+        config.dojoTyped = 0
+        config.dojoWord = word
+        config.dojoRed = red
+        setState("failed")
+        config.dojoTold = Number(config.dojoTold || 0) + 1
+    }
+    readonly property int toldCount: Number(config.dojoTold || 0)
+    onToldCountChanged: {
         stillTimer.stop()
         giveUp.stop()
         leanIn.stop()
         toldNo.restart()
         pw.text = ""
-        plateWord = word
-        plateRed = red
-        state_ = "failed"
-        slotFor().told(red)
-        pw.forceActiveFocus()
+        slotFor().told(plateRed)
+        if (isActive) pw.forceActiveFocus()
+    }
+    // every screen's door does what the one door does
+    property bool opened: false
+    onState_Changed: {
+        if (state_ === "checking") {
+            toldNo.stop()
+            leanIn.restart()
+            stillTimer.restart()
+            giveUp.restart()
+        } else if (state_ === "opening" && !opened) {
+            opened = true
+            stillTimer.stop()
+            giveUp.stop()
+            leanIn.stop()
+            letIn.restart()
+            letGo.restart()
+        }
     }
 
     function doLogin() {
-        if (busy || !primary) return
+        if (busy || !isActive) return
         // a session to start, or SDDM drops the login without a word
         var n = sessionModel.rowCount()
         if (n < 1 || sessionIndex < 0 || sessionIndex >= n || testArg("noSession", "") === "1") {
             say("始める場所がありません · No session to start", false)
             return
         }
-        state_ = "checking"
-        pendingSince = Date.now()
-        toldNo.stop()
-        leanIn.restart()
-        stillTimer.restart()
-        giveUp.restart()
+        config.dojoSince = Date.now()
+        setState("checking")
         var answer = testArg("say", "")
         if (testMode) {
             if (answer !== "") testAnswer.restart()
@@ -676,16 +830,8 @@ Rectangle {
             root.openDoor()
         }
     }
-    function openDoor() {
-        if (state_ === "opening") return
-        state_ = "opening"
-        stillTimer.stop()
-        giveUp.stop()
-        leanIn.stop()
-        letIn.restart()
-        letGo.restart()
-    }
-    // whatever else, the window goes within a second and a half
+    function openDoor() { if (state_ !== "opening") setState("opening") }
+    // whatever else, each window goes within a second and a half of the door
     Timer { id: letGo; interval: root.ms(1.5); onTriggered: root.leave() }
 
     Connections {
@@ -706,7 +852,7 @@ Rectangle {
     // last, a session it cannot start), so after 30 s -- or on Escape once
     // it has waited 3 s -- the slot is given back, saying so; sending again
     // is harmless (SDDM turns down a second while one is running)
-    property double pendingSince: 0
+    readonly property double pendingSince: Number(config.dojoSince || 0)
     function unanswered() {
         if (state_ !== "checking") return
         say("答えがありません · No answer — try again", false)
@@ -742,7 +888,7 @@ Rectangle {
     Timer {
         interval: Number(root.testArg("grow", 0))
         running: interval > 0; repeat: true
-        onTriggered: if (!root.busy) pw.insert(pw.length, "x")
+        onTriggered: if (!root.busy && root.isActive) pw.insert(pw.length, "x")
     }
     Timer {
         interval: Number(root.testArg("escape", 0))
@@ -761,14 +907,43 @@ Rectangle {
         onTriggered: root.doLogin()
     }
 
-    Component.onCompleted: {
-        var n = Number(testArg("type", 0))
-        if (n > 0) pw.text = "x".repeat(Math.min(n, 512))
-        if (primary) pw.forceActiveFocus()
+    // test mode's pointer: onto screen N at MS ms ("N@MS ...")
+    property var pointerSteps: []
+    Timer {
+        id: pointerTimer
+        property int at: 0
+        onTriggered: {
+            var st = root.pointerSteps.shift()
+            var s = root.allScreens(), name = st.screen
+            if (/^[0-9]+$/.test(name) && Number(name) < s.length) name = s[Number(name)].name
+            if (name === root.me) root.takeOver("pointer")
+            root.nextPointer()
+        }
     }
-    Connections {
-        target: root.Window.window
-        ignoreUnknownSignals: true
-        function onActiveChanged() { if (root.Window.window.active && root.primary) pw.forceActiveFocus() }
+    function nextPointer() {
+        if (pointerSteps.length === 0) return
+        pointerTimer.interval = Math.max(1, pointerSteps[0].at - pointerTimer.at)
+        pointerTimer.at = pointerSteps[0].at
+        pointerTimer.restart()
+    }
+
+    // (after the screen's name has come from SDDM's screenModel)
+    Component.onCompleted: Qt.callLater(begin)
+    function begin() {
+        // the first window up says where the keys go to start with
+        if (config.dojoActive === undefined || config.dojoActive === "") config.dojoActive = startName()
+        var n = Number(testArg("type", 0))
+        if (n > 0 && config.dojoText === undefined) {
+            config.dojoText = "x".repeat(Math.min(n, 512))
+            config.dojoTyped = Math.min(n, 512)
+        }
+        if (isActive) syncIn()
+        var steps = String(testArg("pointer", "")).split(/[ ,]+/).filter(function(t) { return t !== "" })
+        pointerSteps = steps.map(function(t) {
+            var p = t.split("@")
+            return { screen: p[0], at: p.length > 1 ? Number(p[1]) : 1000 }
+        }).sort(function(a, b) { return a.at - b.at })
+        nextPointer()
+        console.log("dojo: window for " + me + " " + rectOf(screenOf(me)) + (isActive ? ", the keys here" : ""))
     }
 }

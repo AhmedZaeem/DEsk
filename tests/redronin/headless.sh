@@ -311,6 +311,57 @@ worst=$(grep -o 'by up to [0-9]*' /out/desk.log | awk '{ if ($4 > m) m = $4 } EN
 # opened at once and after a rest above: the same pixels, checked there
 # ---- end rr/shelf-perf (3) ----
 
+# ---- themes (rr/themes; docs/THEMES.md) -----------------------------------
+# each of DEsk's own through desk-ctl, written into shell.conf and read back;
+# a name in another spelling; shell.conf edited by hand; a name nobody has;
+# a broken file; and the files written for fuzzel and the session
+conf="$XDG_CONFIG_HOME/desk/shell.conf"
+th_dir="$XDG_CONFIG_HOME/desk/theme"
+for th in dojo-morning sakura yuki sumi desk-classic ronin-night; do
+	if desk-ctl do theme "$th" >/dev/null 2>&1 && q | grep -q "\"theme\":\"$th\"" \
+		&& grep -q "^theme = $th\$" "$conf"; then
+		pass "theme $th: the desk is in it, and shell.conf says so"
+	else
+		fail "theme $th: $(q | grep -o '"theme":"[^"]*"'), $(grep '^theme' "$conf")"
+	fi
+	settle 1
+done
+grep -q "^DESK_THEME='ronin-night'$" "$th_dir/theme.env" && grep -q '^background=' "$th_dir/fuzzel.ini" \
+	&& pass "theme files for fuzzel and the session written" || fail "theme files: $(ls "$th_dir" 2>&1)"
+desk-ctl do theme "Dojo Morning" >/dev/null 2>&1 && q | grep -q '"theme":"dojo-morning"' \
+	&& pass "theme by its name (Dojo Morning)" || fail "theme by name: $(q | grep -o '"theme":"[^"]*"')"
+desk-ctl do theme nonesuch >/dev/null 2>&1; [ $? -ne 0 ] && q | grep -q '"theme":"dojo-morning"' \
+	&& pass "desk-ctl refuses a theme nobody has" || fail "unknown theme accepted by desk-ctl"
+sed -i 's/^theme = .*/theme = sumi/' "$conf"; settle 3
+q | grep -q '"theme":"sumi"' && pass "shell.conf edited by hand: the desk follows" \
+	|| fail "hand edit: $(q | grep -o '"theme":"[^"]*"')"
+# a theme chosen writes its desk into shell.conf once; Shell Settings'
+# MATERIAL row (desk_wood) goes on working under it after that
+grep -q '^desk_wood = ebony$' "$conf" && pass "a theme chosen writes its wood into shell.conf" \
+	|| fail "theme's wood not written: $(grep '^desk_wood' "$conf")"
+woods=$(grep -c 'the desk is of another wood now' /out/desk.log)
+sed -i 's/^desk_wood = .*/desk_wood = walnut/' "$conf"; settle 3
+grep -q '^desk_wood = walnut$' "$conf" && q | grep -q '"theme":"sumi"' \
+	&& [ "$(grep -c 'the desk is of another wood now' /out/desk.log)" -gt "$woods" ] \
+	&& pass "MATERIAL under a theme: the wood changes, the theme stays" \
+	|| fail "MATERIAL under a theme: $(grep '^desk_wood' "$conf"), $(q | grep -o '"theme":"[^"]*"')"
+sed -i 's/^theme = .*/theme = nonesuch/' "$conf"; settle 3
+q | grep -q '"theme":"ronin-night"' && grep -q 'theme "nonesuch".*Ronin Night' /out/desk.log \
+	&& pass "a theme nobody has is Ronin Night, and the log says so" \
+	|| fail "unknown theme: $(q | grep -o '"theme":"[^"]*"')"
+bad="${XDG_DATA_HOME:-$HOME/.local/share}/desk/themes/broken"
+mkdir -p "$bad"
+printf '[Theme]\nName=Broken\n[Palette]\npaper = 9 9\nink = #zzzzzz\n=\n[[[\nnonsense\n[Light]\ndarkness = -4\nwindow_strength = lots\n\001\002\377\n' > "$bad/theme.ini"
+head -c 3000 /dev/urandom >> "$bad/theme.ini"
+sed -i 's/^theme = .*/theme = broken/' "$conf"; settle 3
+q | grep -q '"theme":"broken"' && grep -q 'theme broken: ' /out/desk.log \
+	&& pass "a broken theme file is read as far as it goes, and said so" \
+	|| fail "broken theme: $(q | grep -o '"theme":"[^"]*"')"
+desk-ctl do theme ronin-night >/dev/null 2>&1; settle 1
+rm -rf "$bad"
+shot 12-theme-ronin-night
+# ---- end of themes ----------------------------------------------------------
+
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"

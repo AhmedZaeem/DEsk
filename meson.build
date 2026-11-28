@@ -83,7 +83,7 @@ endforeach
 
 draw_sources = ['src/draw.c', 'src/book-press.c', 'src/apps.c', 'src/panel.c', 'src/agenda.c', 'src/fonts.c', 'src/i18n.c',
   'src/memo.c', 'src/user.c', 'src/calc.c', 'src/calcart.c', 'src/keyboardart.c', 'src/notebook.c', 'src/nbink.c', 'src/phone.c',
-  'src/looks.c', 'src/lookfile.c', 'src/clipart.c']
+  'src/looks.c', 'src/lookfile.c', 'src/clipart.c', 'src/theme.c']
 draw_deps = [cairo, pangocairo, fontconfig, math, threads]
 # The room is a distance field marched once per pixel, which is what
 # graphics hardware is for. Without EGL we simply do not build that path
@@ -460,6 +460,10 @@ install_data('session/desk-mimeapps.list',
 # the session's own layer of settings by desk-session (desk-dconf-profile)
 install_subdir('themes/icons/DEsk', install_dir: get_option('datadir') / 'icons')
 install_subdir('themes/gtk/DEsk', install_dir: get_option('datadir') / 'themes')
+# the desk's own themes, a folder each (include/theme.h, docs/THEMES.md)
+install_subdir('themes/desk', install_dir: get_option('datadir') / 'desk' / 'themes',
+  strip_directory: true)
+
 install_data('session/desk-dconf-profile',
   install_dir: get_option('datadir') / 'desk',
 )
@@ -607,6 +611,14 @@ test('tools', executable('tools-test', ['tests/tools-test.c', 'src/tools.c', 'sr
 ))
 # and `desk-ctl help` says what every action does (tests/tools-help.sh)
 test('tools-help', find_program('sh'), args: [files('tests/tools-help.sh'), meson.current_source_dir()])
+# and every theme reads, a name it does not know is Ronin Night, and a broken
+# file is read as far as it makes sense (tests/theme-test.c)
+test('theme', executable('theme-test', ['tests/theme-test.c'],
+  include_directories: include_directories('include'),
+  link_with: draw_lib,
+  dependencies: draw_deps,
+  install: false,
+), env: ['DESK_THEMES_SRC=' + meson.project_source_root() / 'themes' / 'desk'])
 # and the calculator works out what it should (tests/calc-test.c)
 test('calc', executable('calc-test', ['tests/calc-test.c', 'src/calc.c'],
   include_directories: include_directories('include'),

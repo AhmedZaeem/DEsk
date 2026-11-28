@@ -1283,6 +1283,8 @@ bool desk_scene_first_run(void);
  * extent in screen pixels, and it, drawn in screen coordinates. */
 bool desk_first_letter_box(int screen_w, int screen_h, double box[4]);
 void desk_draw_first_letter(cairo_t *cr, int screen_w, int screen_h);
+/* That letter when a theme (named) brings a wood to be traced in */
+void desk_draw_theme_letter(cairo_t *cr, int screen_w, int screen_h, const char *theme);
 
 /* The room at login, its lamp coming up: the dark over everything at light
  * 0..1 -- black at 0, the pool under the lamp opening first and the light
@@ -1440,6 +1442,8 @@ bool desk_lock_filmed(int w, int h, const struct desk_lock_look *look);
  * any of it for a mood. */
 void desk_draw_lock_fx(cairo_t *cr, int w, int h, const struct desk_lock_look *look);
 bool desk_lock_fx_wanted(const struct desk_door_mood *m);
+/* and only a theme's few flakes after snow (Yuki): drawn at half the rate */
+bool desk_lock_fx_calm(const struct desk_door_mood *m);
 /* let go of the kept pictures of the door (a new size, or unlocked) */
 void desk_lock_forget(void);
 /* whether x, y (in a w x h screen) is on the key, standing at the door */
@@ -1629,6 +1633,7 @@ enum desk_wood {
 	DESK_WOOD_MAPLE,
 	DESK_WOOD_EBONY,      /* black, the grain showing through */
 	DESK_WOOD_NEGORO,     /* black lacquer worn through to vermilion (Red Ronin) */
+	DESK_WOOD_HINOKI,     /* Japanese cypress, pale and close-grained (the Dojo Morning theme) */
 	DESK_WOOD_COUNT,
 };
 enum desk_stain {
@@ -1642,6 +1647,9 @@ enum desk_stain {
 /* As shell.conf writes them: false for anything else. */
 bool desk_wood_parse(const char *s, int *wood);
 bool desk_stain_parse(const char *s, int *stain);
+/* and back: the word shell.conf has for it (NULL out of range) */
+const char *desk_wood_name(int wood);
+const char *desk_stain_name(int stain);
 /* Is the stain made for the wood? Ebony is not stained brown or dark
  * brown: on black they are one colour, and nearly its own. A stain not made
  * for a wood is taken as natural on it (desk_set_wood, desk_wood_sample). */

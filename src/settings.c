@@ -69,6 +69,7 @@
  * nothing was changed. */
 
 #define _GNU_SOURCE
+#include "theme.h"
 #include "agenda.h"
 #include "apps.h"
 #include "compat.h"
@@ -222,10 +223,43 @@ static const char *const INK_WORDS[] = { "Faded", "Normal", "Dark", "Darkest", N
 static const char *const INK_VALS[] = { "faded", "normal", "dark", "darkest" };
 static const char *const CLOCK_WORDS[] = { "24-hour", "12-hour", NULL };
 static const char *const CLOCK_VALS[] = { "24h", "12h" };
+/* ---- themes (shell.conf theme; theme.h, docs/THEMES.md) ----
+ * The themes there are, read at the start (themes_listed): none first --
+ * the desk as MATERIAL and MAT below have it, as with no theme line --
+ * then Ronin Night, then the rest by name. A theme is a folder anyone may
+ * add, so this list is not written here. */
+#define THEMES_MAX 24
+static const char *THEME_WORDS[THEMES_MAX + 2] = { "None: as below" };
+static const char *THEME_VALS[THEMES_MAX + 1] = { "none" };
+static char g_theme_ids[THEMES_MAX][DESK_THEME_ID], g_theme_names[THEMES_MAX][64];
+
+static void themes_listed(void)
+{
+	char ids[THEMES_MAX][DESK_THEME_ID];
+	int n = desk_theme_list(ids, THEMES_MAX), k = 1;
+	for (int pass = 0; pass < 2; pass++) {
+		for (int i = 0; i < n && k <= THEMES_MAX; i++) {
+			bool first = !strcmp(ids[i], DESK_THEME_DEFAULT);
+			if (first != (pass == 0)) {
+				continue;
+			}
+			struct desk_theme t;
+			desk_theme_load(ids[i], &t, NULL, 0);
+			snprintf(g_theme_ids[k - 1], DESK_THEME_ID, "%.47s", ids[i]);
+			snprintf(g_theme_names[k - 1], 64, "%.63s", t.name[0] ? t.name : ids[i]);
+			THEME_VALS[k] = g_theme_ids[k - 1];
+			THEME_WORDS[k] = g_theme_names[k - 1];
+			k++;
+		}
+	}
+	THEME_WORDS[k] = NULL;
+}
+
 /* what the desk is made of (shell.conf desk_wood, desk_stain) */
 static const char *const WOOD_WORDS[] = { "Walnut", "Oak", "Cherry", "Maple", "Ebony", "Negoro",
-	NULL };
-static const char *const WOOD_VALS[] = { "walnut", "oak", "cherry", "maple", "ebony", "negoro" };
+	"Hinoki", NULL };
+static const char *const WOOD_VALS[] = { "walnut", "oak", "cherry", "maple", "ebony", "negoro",
+	"hinoki" };
 static const char *const STAIN_WORDS[] = { "Natural", "Honey", "Brown", "Dark brown", "Grey", NULL };
 static const char *const STAIN_VALS[] = { "natural", "honey", "brown", "dark", "grey" };
 /* the mat on the desk (shell.conf desk_mat, desk_mat_size) */
@@ -428,6 +462,12 @@ static const struct setting SETTINGS[] = {
 		RESTORE_WORDS, RESTORE_VALS, 1, NULL },
 	{ S_ASK, NULL, "See them now", "They come out at once, and run off when the pointer "
 		"moves.", PREVIEW_WORDS, PREVIEW_VALS, 1, NULL },
+	{ S_SECTION, NULL, "THEME", "The whole desk at one hour or season: the paper and its inks, "
+		"the light through the shoji, the wood, the mat and the door at the lock. It comes in "
+		"as the light changes; a wood not made here before takes a minute the first time.",
+		NULL, NULL, 0, NULL },
+	{ S_CHOICE, "theme", "Theme", "Choosing one sets MATERIAL and MAT below to its own wood "
+		"and mat; change them after as you like.", THEME_WORDS, THEME_VALS, 0, NULL },
 	{ S_SECTION, NULL, "MATERIAL", "What the desk is made of, ordered as from a joiner: a wood "
 		"and a colour ticked from the samples, and the order signed.", NULL, NULL, 0, NULL },
 	{ S_CHOICE, "desk_wood", "What the desk is made of", "Its top, sides and drawer.",
@@ -890,6 +930,29 @@ static void render_read(void)
  * installer puts the graphics it chose), then the user's own file. And on
  * the CPU, Graphics is 2D Fallback unless the user's own file chose -- as
  * the desk has it (wm.c gfx_wanted). */
+/* The sheet in the theme the THEME row names (none: Ronin Night's
+ * colours, as on the desk), its paper and its pads (desk_stick_colour) --
+ * from the row as read, so a theme chosen here or anywhere else is the
+ * one the sheet is drawn in at the next look. */
+static void theme_follow(const struct desk_form_row *rows)
+{
+	for (int i = 0; i < N_SETTINGS; i++) {
+		if (!SETTINGS[i].key || strcmp(SETTINGS[i].key, "theme") != 0) {
+			continue;
+		}
+		int v = rows[i].value;
+		const char *id = v > 0 && v <= THEMES_MAX && THEME_VALS[v] ? THEME_VALS[v] : NULL;
+		struct desk_theme t;
+		if (!id || !desk_theme_load(id, &t, NULL, 0)) {
+			desk_theme_defaults(&t);
+		}
+		if (memcmp(&t, desk_theme_now(), sizeof t) != 0) {
+			desk_theme_set(&t);
+		}
+		return;
+	}
+}
+
 static void conf_read(const char *path, struct desk_form_row *rows)
 {
 	render_read();
@@ -926,6 +989,7 @@ static void conf_read(const char *path, struct desk_form_row *rows)
 			}
 		}
 	}
+	theme_follow(rows);
 }
 
 static void conf_read_file(const char *path, struct desk_form_row *rows)
@@ -3705,6 +3769,7 @@ int main(int argc, char **argv)
 		g_slow = atof(slow);
 	}
 	terminals_find();
+	themes_listed();
 	struct app a;
 	memset(&a, 0, sizeof a);
 	a.w = a.own_w = FORM_W;

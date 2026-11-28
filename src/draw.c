@@ -37,6 +37,7 @@
 #include "apps.h"
 #include "panel.h"
 #include "post.h"
+#include "theme.h"
 #include <pango/pangocairo.h>
 
 #include <strings.h>
@@ -2800,12 +2801,24 @@ struct wood {
 	double late;         /* how narrow the latewood band is */
 	vec3 faded;          /* what the sun leaves of it */
 	double dust;         /* how much the dust that settles on it shows: on black, less */
+	double clean;        /* 0 .. 1: kept clean (wood_clean); left out, 0: as it always was */
 };
 
 #define WOOD_WALNUT_INIT { { 0.234, 0.114, 0.049 }, { 0.052, 0.021, 0.009 }, \
 	{ 0.80, 0.44, 0.82, 0.38 }, { 0.14, 0.11, 0.07 }, 46.0, 7.0, { 0.265, 0.190, 0.124 }, 0.30, \
-	7.2, 2.7, { 0.208, 0.156, 0.112 }, 1.0 }
+	7.2, 2.7, { 0.208, 0.156, 0.112 }, 1.0, 0.0 }
 static const struct wood WOOD_WALNUT = WOOD_WALNUT_INIT;
+
+/* How clean a wood is kept, 0 .. 1 (struct wood's clean): what years of
+ * use leave in a dark desk -- knocks with dirt driven into them, grime where
+ * the cloth never reached, the rings of cups, the dark line of each seam --
+ * is grime on a dojo's pale hinoki, which is scrubbed, as a dojo's floor
+ * is. Only hinoki says so; every other wood is as it always was (room.glsl
+ * has it as u_wood_clean). */
+static double wood_clean(const struct wood *wd)
+{
+	return wd->clean;
+}
 
 /* Timber, in three dimensions. Rings are the distance from a pith running
  * down the length of the board, so the figure opens into cathedrals where
@@ -2856,10 +2869,12 @@ static void timber_at(const struct wood *wd, vec3 q, double u, double v, struct 
 	double pore = pow(room_noise(u * 130.0, v * 6.5), 4.0);
 	m->albedo = vmul(m->albedo, 1.0 - pore * wd->pore);
 
+	double clean = wood_clean(wd);
 	if (plank > 0.0) {
+		/* (on a pale wood, a fine line, not a dark groove) */
 		double seam = fabs(bu - plank * 0.5);
-		seam = smoothstepf(plank * 0.5, plank * 0.5 - 0.055, seam);
-		m->albedo = vmul(m->albedo, 1.0 - seam * 0.55);
+		seam = smoothstepf(plank * 0.5, plank * 0.5 - 0.055 * (1.0 - 0.5 * clean), seam);
+		m->albedo = vmul(m->albedo, 1.0 - seam * 0.55 * (1.0 - 0.7 * clean));
 	}
 
 	m->rough = 0.26 + g * 0.13 + pore * 0.22;
@@ -2898,7 +2913,7 @@ static void timber_at(const struct wood *wd, vec3 q, double u, double v, struct 
 
 	/* Knocks: through the finish and into the timber, so they are darker
 	 * than the surface, not lighter. */
-	double nick = nick_at(u, v, 1.5, 3.0) * clampf(0.30 + touch, 0.0, 1.0);
+	double nick = nick_at(u, v, 1.5, 3.0) * clampf(0.30 + touch, 0.0, 1.0) * (1.0 - clean);
 
 	/* Varnish. It was even once. Where a sleeve has been going back and
 	 * forth since, it is thin, and where the scratches are it is cut. */
@@ -2911,7 +2926,7 @@ static void timber_at(const struct wood *wd, vec3 q, double u, double v, struct 
 	 * the timber under it has never been polished. A knock goes the other
 	 * way, because it is dirt driven into open grain. */
 	m->albedo = vmix(m->albedo, vmul(vadd(m->albedo, v3(0.055, 0.044, 0.034)), 1.55),
-		sc * 0.62);
+		sc * 0.62 * (1.0 - 0.6 * clean));
 	m->albedo = vmix(m->albedo, vmul(m->albedo, 0.40), nick * 0.85);
 	m->rough = clampf(m->rough + nick * 0.30, 0.05, 1.0);
 	m->coat = clampf(m->coat * (1.0 - nick * 0.80), 0.0, 1.0);
@@ -2922,7 +2937,7 @@ static void timber_at(const struct wood *wd, vec3 q, double u, double v, struct 
 	/* Grime. Not dust -- dust settles and this is rubbed in: the grey that
 	 * collects wherever a cloth has never quite reached, which is the
 	 * opposite of where the hand goes. */
-	double grime = (1.0 - touch) * use * 0.55
+	double grime = (1.0 - touch) * use * 0.55 * (1.0 - clean)
 		* clampf(room_fbm2(q.x * 0.34 + 11.0, q.z * 0.34 + 2.0) * 1.5 - 0.30, 0.0, 1.0);
 	m->albedo = vmix(m->albedo, v3(0.062, 0.050, 0.042), grime * 0.26);
 	m->rough = clampf(m->rough + grime * 0.16, 0.05, 1.0);
@@ -2964,6 +2979,13 @@ static const struct wood DESK_WOODS[DESK_WOOD_COUNT] = {
 	[DESK_WOOD_NEGORO] = { { 0.150, 0.012, 0.008 }, { 0.008, 0.006, 0.007 },
 		{ 0.70, 0.30, 0.85, 0.30 }, { 0.016, 0.008, 0.007 }, 46.0, 7.0, { 0.220, 0.018, 0.012 }, 0.25,
 		2.2, 0.55, { 0.120, 0.035, 0.028 }, 0.30 },
+	/* hinoki (檜): Japanese cypress, the dojo's own timber -- pale, a little
+	 * yellow, its rings close and straight and only a shade darker, no pores
+	 * to speak of, and clear: no flecks, and dust that hardly shows on it;
+	 * the sun leaves it warmer (themes: Dojo Morning) */
+	[DESK_WOOD_HINOKI] = { { 0.70, 0.56, 0.35 }, { 0.61, 0.47, 0.28 }, { 0.92, 0.16, 0.92, 0.16 },
+		{ 0.015, 0.013, 0.009 }, 60.0, 12.0, { 0.74, 0.60, 0.40 }, 0.0, 11.0, 3.8,
+		{ 0.72, 0.57, 0.37 }, 0.40, 1.0 },
 };
 
 static _Atomic int g_desk_wood = DESK_WOOD_WALNUT, g_desk_stain = DESK_STAIN_NATURAL;
@@ -2991,7 +3013,7 @@ static unsigned bake_look(void)
 }
 
 static const char *const WOOD_NAMES[DESK_WOOD_COUNT] = { "walnut", "oak", "cherry", "maple",
-	"ebony", "negoro" };
+	"ebony", "negoro", "hinoki" };
 static const char *const STAIN_NAMES[DESK_STAIN_COUNT] = { "natural", "honey", "brown", "dark",
 	"grey" };
 
@@ -3004,6 +3026,16 @@ bool desk_wood_parse(const char *s, int *wood)
 		}
 	}
 	return false;
+}
+
+const char *desk_wood_name(int wood)
+{
+	return wood >= 0 && wood < DESK_WOOD_COUNT ? WOOD_NAMES[wood] : NULL;
+}
+
+const char *desk_stain_name(int stain)
+{
+	return stain >= 0 && stain < DESK_STAIN_COUNT ? STAIN_NAMES[stain] : NULL;
 }
 
 bool desk_stain_parse(const char *s, int *stain)
@@ -3081,12 +3113,24 @@ static void desk_wood_at(vec3 q, double u, double v, struct mtl *m, double plank
 	m->albedo = stained(m->albedo, atomic_load_explicit(&g_stain_bake, memory_order_relaxed));
 }
 
+/* wood_clean for the desk's own wood, as desk_wood_at has it */
+static double desk_wood_clean(void)
+{
+	if (g_desk_as_made) {
+		return wood_clean(&WOOD_WALNUT);
+	}
+	return wood_clean(&DESK_WOODS[atomic_load_explicit(&g_wood_bake, memory_order_relaxed)]);
+}
+
 /* Somebody has been putting a cup down on this desk for years and not
  * always on a mat. What is left is a ring, because the edge of the puddle
  * is what dried last and darkest -- and it is never a whole ring, because
  * it got wiped at while it was still wet. */
-static void desk_stains(vec3 w, struct mtl *m)
+static void desk_stains(vec3 w, struct mtl *m, double clean)
 {
+	if (clean >= 1.0) {
+		return;   /* a pale wood, kept clean (wood_clean) */
+	}
 	static const struct { double x, z, r, a; } RING[3] = {
 		{ -2.10,  3.40, 1.30, 1.00 },
 		{  5.70,  0.90, 1.14, 0.72 },
@@ -3100,17 +3144,17 @@ static void desk_stains(vec3 w, struct mtl *m)
 		double a = atan2(dz, dx);
 		double keep = smoothstepf(0.28, 0.64,
 			room_fbm2(cos(a) * 1.7 + i * 7.3, sin(a) * 1.7 + i * 2.9));
-		double ring = edge * keep * RING[i].a;
+		double ring = edge * keep * RING[i].a * (1.0 - clean);
 		m->albedo = vmix(m->albedo, vmul(m->albedo, 0.58), ring * 0.60);
 		m->albedo = vmix(m->albedo, vmul(m->albedo, 1.12),
-			inside * keep * RING[i].a * 0.14);
+			inside * keep * RING[i].a * 0.14 * (1.0 - clean));
 		m->rough = clampf(m->rough + ring * 0.26, 0.05, 1.0);
 		m->coat = clampf(m->coat * (1.0 - ring * 0.60), 0.0, 1.0);
 	}
 	/* and one spill nobody got to in time */
 	double sx = (w.x - 8.60) / 2.30, sz = (w.z + 4.10) / 1.70;
 	double sd = sqrt(sx * sx + sz * sz) * (0.75 + room_fbm2(w.x * 0.8 + 3.0, w.z * 0.8) * 0.6);
-	double spill = smoothstepf(1.05, 0.45, sd);
+	double spill = smoothstepf(1.05, 0.45, sd) * (1.0 - clean);
 	m->albedo = vmix(m->albedo, vmul(m->albedo, 0.68), spill * 0.40);
 	m->coat = clampf(m->coat * (1.0 - spill * 0.50), 0.0, 1.0);
 	m->rough = clampf(m->rough + spill * 0.14, 0.05, 1.0);
@@ -3359,7 +3403,7 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 	case MID_DESK_TOP:
 		/* the top is made of boards running front to back */
 		desk_wood_at(w, w.x, w.z, m, 5.4, 1.00);
-		desk_stains(w, m);
+		desk_stains(w, m, desk_wood_clean());
 		break;
 	case MID_DESK_BODY:
 		/* the ends and the back rail: knees and shoes, not hands */
@@ -4136,11 +4180,16 @@ static void blur_pass_rect(float *buf, float *tmp, int w, int h, int stride)
 
 static unsigned bake_look(void);
 
+static unsigned room_tag_for(unsigned look)
+{
+	return DESK_ROOM_GLSL_KEY ^ (ROOM_LOOK * 2654435761u) ^ (look * 0x9e3779b1u);
+}
+
 static unsigned icon_build_tag(void)
 {
 	/* (what the desk being traced is made of: walnut as made is 0, the tag it
 	 * always had) */
-	return DESK_ROOM_GLSL_KEY ^ (ROOM_LOOK * 2654435761u) ^ (bake_look() * 0x9e3779b1u);
+	return room_tag_for(bake_look());
 }
 
 /* whether this machine's GPU traces the room right: asked again when the
@@ -4193,11 +4242,20 @@ static int icon_cache_dir(char *buf, size_t n)
 /* Bakes from older builds are dead weight; drop them on the way past. */
 /* everything of a room that is not this one's -- and not the GPU's
  * verdict -- off the disk */
+static unsigned room_tag_for(unsigned look);
+
 static void icon_cache_sweep(const char *dir, unsigned keep)
 {
 	char tag[32], gtag[32];
 	snprintf(tag, sizeof tag, "-%u.", keep);
 	snprintf(gtag, sizeof gtag, "-%u.", gpu_verdict_tag());
+	/* and this build's rooms in the other woods (themes: each brings its
+	 * own, and one gone back to is not traced again) -- a room's sheets
+	 * are a few MB, and there are at most as many as woods ever chosen */
+	char other[DESK_WOOD_COUNT * 8][32];
+	for (unsigned l = 0; l < DESK_WOOD_COUNT * 8; l++) {
+		snprintf(other[l], sizeof other[l], "-%u.", room_tag_for(l));
+	}
 	DIR *d = opendir(dir);
 	if (!d) {
 		return;
@@ -4211,6 +4269,14 @@ static void icon_cache_sweep(const char *dir, unsigned keep)
 		 * half written (room_png_store) by a session cut short */
 		if ((strstr(e->d_name, tag) || (!strncmp(e->d_name, "room-gpu-", 9)
 			&& strstr(e->d_name, gtag))) && !strstr(e->d_name, ".part")) {
+			continue;
+		}
+		bool kept = false;
+		for (unsigned l = 0; l < DESK_WOOD_COUNT * 8 && !kept; l++) {
+			kept = strncmp(e->d_name, "room-gpu-", 9) && strstr(e->d_name, other[l])
+				&& !strstr(e->d_name, ".part");
+		}
+		if (kept) {
 			continue;
 		}
 		char path[768];
@@ -5585,6 +5651,8 @@ static void room_gpu_uniforms_one(struct desk_gpu *g, const struct room_ctx *ctx
 	desk_gpu_set(g, "u_wood_grain", grain, 4);
 	float late[2] = { (float)wd->late, (float)wd->dust };
 	desk_gpu_set(g, "u_wood_late", late, 2);
+	float clean = (float)wood_clean(wd);
+	desk_gpu_set(g, "u_wood_clean", &clean, 1);
 	desk_gpu_set_int(g, "u_stain", stain);
 }
 
@@ -7316,7 +7384,7 @@ static vec3 desk_albedo_at(vec3 p, vec3 n, int mid, bool as_made)
 		} else {
 			desk_wood_at(p, p.x, p.z, &m, 5.4, 1.00);
 		}
-		desk_stains(p, &m);
+		desk_stains(p, &m, as_made ? 0.0 : desk_wood_clean());
 		break;
 	case MID_DRAWER_FACE:
 		if (as_made) {
@@ -12659,10 +12727,94 @@ static cairo_surface_t *wood_tile(void)
 	return g_wood_tile;
 }
 
-static cairo_surface_t *g_paper_tile;
-static pthread_once_t g_paper_tile_once = PTHREAD_ONCE_INIT;
+/* ---- the theme's palette (theme.h) ----
+ *
+ * The colours drawn here were made for Ronin Night. Under another theme
+ * each goes the way the palette's colour it belongs with went: a shade of
+ * the paper (a fibre, the cut-out of a seal, the dry streak in a stroke) by
+ * the paper's own proportion, a printed or brushed one by the ink's, the
+ * seal's by the vermilion's. So Ronin Night is exactly as it was, and in
+ * another theme nothing is left the old paper's colour on the new paper. */
+static const struct desk_rgb TH_PAPER0 = { 0.947, 0.933, 0.902 };
+static const struct desk_rgb TH_INK0 = { 0.20, 0.16, 0.12 };
+static const struct desk_rgb TH_SUMI0 = { 0.11, 0.09, 0.08 };
+static const struct desk_rgb TH_ACCENT0 = { 0.78, 0.09, 0.08 };
+static const struct desk_rgb TH_GLOW0 = { 1.0, 0.62, 0.20 };
 
-static void paper_tile_make(void)
+static void th_as(struct desk_rgb now, struct desk_rgb was, double r, double g, double b,
+	double out[3])
+{
+	if (now.r == was.r && now.g == was.g && now.b == was.b) {
+		/* (r * w / w is not always r: Ronin Night's colours to the bit) */
+		out[0] = clampf(r, 0.0, 1.0);
+		out[1] = clampf(g, 0.0, 1.0);
+		out[2] = clampf(b, 0.0, 1.0);
+		return;
+	}
+	out[0] = clampf(r * now.r / fmax(was.r, 1e-3), 0.0, 1.0);
+	out[1] = clampf(g * now.g / fmax(was.g, 1e-3), 0.0, 1.0);
+	out[2] = clampf(b * now.b / fmax(was.b, 1e-3), 0.0, 1.0);
+}
+
+static void th_paper(double r, double g, double b, double out[3])
+{
+	th_as(desk_theme_now()->paper, TH_PAPER0, r, g, b, out);
+}
+
+static void th_ink(double r, double g, double b, double out[3])
+{
+	th_as(desk_theme_now()->ink, TH_INK0, r, g, b, out);
+}
+
+static void th_sumi(double r, double g, double b, double out[3])
+{
+	th_as(desk_theme_now()->sumi, TH_SUMI0, r, g, b, out);
+}
+
+static void th_accent(double r, double g, double b, double out[3])
+{
+	th_as(desk_theme_now()->accent, TH_ACCENT0, r, g, b, out);
+}
+
+static void th_glow(double r, double g, double b, double out[3])
+{
+	th_as(desk_theme_now()->glow, TH_GLOW0, r, g, b, out);
+}
+
+/* A deep, unlit shade of the ember (an LED's socket, say). Scaled channel by
+ * channel as th_glow does, a deep red stays reddish however grey the theme's
+ * glow is; so in a theme whose glow has next to no colour (Sumi's white LED)
+ * it is the glow itself, as dark as that shade. */
+static void th_glow_deep(double r, double g, double b, double out[3])
+{
+	struct desk_rgb c = desk_theme_now()->glow;
+	double hi = fmax(c.r, fmax(c.g, c.b)), lo = fmin(c.r, fmin(c.g, c.b));
+	if (hi - lo >= 0.15) {
+		th_glow(r, g, b, out);
+		return;
+	}
+	double y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+	double yc = fmax(0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b, 1e-3);
+	out[0] = clampf(c.r * y / yc, 0.0, 1.0);
+	out[1] = clampf(c.g * y / yc, 0.0, 1.0);
+	out[2] = clampf(c.b * y / yc, 0.0, 1.0);
+}
+
+/* One tile of paper for each paper there has been (a theme changed back
+ * and forth makes no more), up to eight: a ninth takes the place of the
+ * oldest, which is let go of once nobody holds it -- paper_tile() hands
+ * out a reference of its own, which the drawing lets go of when done, as
+ * a sheet being drawn on another thread may still be holding the last. */
+#define PAPER_TILES 8
+static struct {
+	struct desk_rgb rgb;
+	cairo_surface_t *tile;
+} g_paper_tiles[PAPER_TILES];
+static int g_paper_tiles_n, g_paper_tiles_next;
+static pthread_mutex_t g_paper_tile_lock = PTHREAD_MUTEX_INITIALIZER;
+static void tile_sized_forget(cairo_surface_t *tile);
+
+static cairo_surface_t *paper_tile_make(struct desk_rgb c)
 {
 	cairo_surface_t *tile;
 	const int n = 256;
@@ -12676,17 +12828,42 @@ static void paper_tile_make(void)
 			double fib = fbm_p(u * 5.0, v * 2.0, 100.0, 40.0);
 			double sp = pow(noise2p(u * 30.0, v * 30.0, 600.0, 600.0), 6.0);
 			double k = 0.965 + fib * 0.055 - sp * 0.10;
-			row[x] = pack_rgb(0.947 * k, 0.933 * k, 0.902 * k);
+			row[x] = pack_rgb(c.r * k, c.g * k, c.b * k);
 		}
 	}
 	cairo_surface_mark_dirty(tile);
-	g_paper_tile = tile;
+	return tile;
 }
 
+/* The tile of the theme's paper: a reference, for cairo_surface_destroy. */
 static cairo_surface_t *paper_tile(void)
 {
-	pthread_once(&g_paper_tile_once, paper_tile_make);
-	return g_paper_tile;
+	struct desk_rgb c = desk_theme_now()->paper;
+	pthread_mutex_lock(&g_paper_tile_lock);
+	cairo_surface_t *tile = NULL, *gone = NULL;
+	for (int i = 0; i < g_paper_tiles_n && !tile; i++) {
+		if (g_paper_tiles[i].rgb.r == c.r && g_paper_tiles[i].rgb.g == c.g
+			&& g_paper_tiles[i].rgb.b == c.b) {
+			tile = g_paper_tiles[i].tile;
+		}
+	}
+	if (!tile) {
+		tile = paper_tile_make(c);
+		int k = g_paper_tiles_n < PAPER_TILES ? g_paper_tiles_n++ : g_paper_tiles_next;
+		if (g_paper_tiles_n == PAPER_TILES) {
+			gone = g_paper_tiles[k].tile;
+			g_paper_tiles_next = (k + 1) % PAPER_TILES;
+		}
+		g_paper_tiles[k].rgb = c;
+		g_paper_tiles[k].tile = tile;
+	}
+	cairo_surface_reference(tile);
+	pthread_mutex_unlock(&g_paper_tile_lock);
+	if (gone) {
+		tile_sized_forget(gone);   /* (its smaller copies, kept by its address) */
+		cairo_surface_destroy(gone);
+	}
+	return tile;
 }
 
 /* Film grain, so nothing in the frame is perfectly clean. */
@@ -12840,7 +13017,7 @@ static void *tiles_warm(void *arg)
 {
 	(void)arg;
 	thread_to_the_back();
-	paper_tile();
+	cairo_surface_destroy(paper_tile());
 	grain_tile();
 	wood_tile();
 	return NULL;
@@ -12877,6 +13054,22 @@ static struct {
 } g_tile_sized[TILE_SIZED_MAX];
 static int g_tile_sized_next;
 static pthread_mutex_t g_tile_sized_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* A tile let go of: its smaller copies too (each holds the tile). */
+static void tile_sized_forget(cairo_surface_t *tile)
+{
+	pthread_mutex_lock(&g_tile_sized_lock);
+	for (int i = 0; i < TILE_SIZED_MAX; i++) {
+		if (g_tile_sized[i].tile == tile && g_tile_sized[i].sized) {
+			cairo_surface_destroy(g_tile_sized[i].sized);
+			cairo_surface_destroy(g_tile_sized[i].tile);
+			g_tile_sized[i].sized = NULL;
+			g_tile_sized[i].tile = NULL;
+			g_tile_sized[i].w = g_tile_sized[i].h = 0;
+		}
+	}
+	pthread_mutex_unlock(&g_tile_sized_lock);
+}
 
 /* tile at w by h, a reference the caller lets go of */
 static cairo_surface_t *tile_sized(cairo_surface_t *tile, int w, int h, cairo_filter_t filter)
@@ -12987,6 +13180,13 @@ static void fill_tile(cairo_t *cr, cairo_surface_t *tile, double sx, double sy)
 	cairo_set_source(cr, pat);
 	cairo_paint(cr);
 	cairo_pattern_destroy(pat);
+}
+
+static void fill_paper_tile(cairo_t *cr)
+{
+	cairo_surface_t *pt = paper_tile();
+	fill_tile(cr, pt, 1.0, 1.0);
+	cairo_surface_destroy(pt);
 }
 
 static void fill_wood(cairo_t *cr, double x, double y, double w, double h)
@@ -13291,7 +13491,7 @@ static void fill_paper(cairo_t *cr, double x, double y, double w, double h, doub
 	cairo_save(cr);
 	desk_rounded(cr, x, y, w, h, r);
 	cairo_clip(cr);
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_restore(cr);
 }
 
@@ -13487,21 +13687,27 @@ static void sheet_paper(cairo_t *cr, double x, double y, double w, double h, con
 		double up = clampf((lit - 1.0) / 0.20, -1.0, 1.0);
 		cairo_pattern_t *g = cairo_pattern_create_radial(cx, cy, run * 0.10,
 			cx, cy, run);
+		double pc[3];
 		if (up >= 0.0) {
 			double k = 0.35 + 0.65 * up;
-			cairo_pattern_add_color_stop_rgba(g, 0.00, 1.000, 0.992, 0.960,
+			th_paper(1.000, 0.992, 0.960, pc);
+			cairo_pattern_add_color_stop_rgba(g, 0.00, pc[0], pc[1], pc[2],
 				0.50 * amount * k);
-			cairo_pattern_add_color_stop_rgba(g, 0.42, 1.000, 0.988, 0.944,
+			th_paper(1.000, 0.988, 0.944, pc);
+			cairo_pattern_add_color_stop_rgba(g, 0.42, pc[0], pc[1], pc[2],
 				0.17 * amount * k);
 		} else {
-			cairo_pattern_add_color_stop_rgba(g, 0.00, 0.420, 0.360, 0.280,
+			th_paper(0.420, 0.360, 0.280, pc);
+			cairo_pattern_add_color_stop_rgba(g, 0.00, pc[0], pc[1], pc[2],
 				0.30 * amount * -up);
-			cairo_pattern_add_color_stop_rgba(g, 0.42, 0.480, 0.420, 0.340,
+			th_paper(0.480, 0.420, 0.340, pc);
+			cairo_pattern_add_color_stop_rgba(g, 0.42, pc[0], pc[1], pc[2],
 				0.12 * amount * -up);
 		}
-		cairo_pattern_add_color_stop_rgba(g, 0.74, 0.560, 0.500, 0.420,
+		th_paper(0.560, 0.500, 0.420, pc);
+		cairo_pattern_add_color_stop_rgba(g, 0.74, pc[0], pc[1], pc[2],
 			0.085 * amount);
-		cairo_pattern_add_color_stop_rgba(g, 1.00, 0.560, 0.500, 0.420, 0.0);
+		cairo_pattern_add_color_stop_rgba(g, 1.00, pc[0], pc[1], pc[2], 0.0);
 		cairo_set_source(cr, g);
 		cairo_rectangle(cr, cx - run, cy - run, run * 2.0, run * 2.0);
 		cairo_fill(cr);
@@ -13510,14 +13716,16 @@ static void sheet_paper(cairo_t *cr, double x, double y, double w, double h, con
 		/* the crease: where the flat of the sheet stops and the rise
 		 * begins, which on paper is a line and not a gradient */
 		cairo_set_line_width(cr, fmax(1.0, run * 0.016));
-		cairo_set_source_rgba(cr, 0.404, 0.356, 0.290, 0.20 * amount);
+		th_paper(0.404, 0.356, 0.290, pc);
+		cairo_set_source_rgba(cr, pc[0], pc[1], pc[2], 0.20 * amount);
 		cairo_move_to(cr, cx - side * run * 0.86, cy);
 		cairo_curve_to(cr,
 			cx - side * run * 0.50, cy - run * 0.18,
 			cx - side * run * 0.18, cy - run * 0.50,
 			cx, cy - run * 0.86);
 		cairo_stroke(cr);
-		cairo_set_source_rgba(cr, 1.0, 0.99, 0.96, 0.17 * amount);
+		th_paper(1.0, 0.99, 0.96, pc);
+		cairo_set_source_rgba(cr, pc[0], pc[1], pc[2], 0.17 * amount);
 		cairo_move_to(cr, cx - side * run * 0.86, cy - 1.2);
 		cairo_curve_to(cr,
 			cx - side * run * 0.50, cy - run * 0.18 - 1.2,
@@ -13534,7 +13742,9 @@ static void sheet_edge(cairo_t *cr, double x, double y, double w, double h)
 {
 	cairo_save(cr);
 	cairo_set_line_width(cr, 1.0);
-	cairo_set_source_rgba(cr, 0.20, 0.18, 0.16, 0.55);
+	double ic[3];
+	th_ink(0.20, 0.18, 0.16, ic);
+	cairo_set_source_rgba(cr, ic[0], ic[1], ic[2], 0.55);
 	desk_rounded(cr, x + 0.5, y + 0.5, w - 1, h - 1, DESK_RADIUS);
 	cairo_stroke(cr);
 	cairo_restore(cr);
@@ -13576,14 +13786,18 @@ static void ronin_seal(cairo_t *cr, double cx, double cy, double s, const char *
 	cairo_rotate(cr, tilt);
 	/* the seal's face, its corners a little round and its edge a little worn */
 	desk_rounded(cr, -s / 2, -s / 2, s, s, s * 0.10);
-	cairo_set_source_rgba(cr, RONIN_SEAL_INK, 0.90);
+	double sc[3], pc[3];
+	th_accent(RONIN_SEAL_INK, sc);
+	th_paper(0.95, 0.92, 0.86, pc);
+	cairo_set_source_rgba(cr, sc[0], sc[1], sc[2], 0.90);
 	cairo_fill_preserve(cr);
 	cairo_set_line_width(cr, 0.8);
-	cairo_set_source_rgba(cr, 0.55, 0.04, 0.04, 0.55);
+	th_accent(0.55, 0.04, 0.04, sc);
+	cairo_set_source_rgba(cr, sc[0], sc[1], sc[2], 0.55);
 	cairo_stroke(cr);
 	/* the character, cut out: paper where it is */
 	show_text_fit_as(cr, DESK_FONT_DISPLAY, "\xE6\xB5\xAA", 0.0, s * 0.30, s * 0.78, true,
-		0.95, 0.92, 0.86, 0.97, 0, s * 0.92);
+		pc[0], pc[1], pc[2], 0.97, 0, s * 0.92);
 	/* where the paste did not take: small clear specks, and a thin one
 	 * along an edge, as a real impression has */
 	cairo_new_path(cr);   /* (the text leaves a current point behind) */
@@ -13596,11 +13810,11 @@ static void ronin_seal(cairo_t *cr, double cx, double cy, double s, const char *
 		double py = ((double)(r >> 16) / 65535.0 - 0.5) * s * 0.92;
 		double pr = 0.35 + (double)(r % 7) * 0.12;
 		cairo_arc(cr, px, py, pr, 0, 2 * M_PI);
-		cairo_set_source_rgba(cr, 0.95, 0.92, 0.86, 0.55);
+		cairo_set_source_rgba(cr, pc[0], pc[1], pc[2], 0.55);
 		cairo_fill(cr);
 	}
 	cairo_rectangle(cr, -s / 2, s / 2 - 1.6, s * (0.35 + (seed % 40) / 100.0), 1.6);
-	cairo_set_source_rgba(cr, 0.95, 0.92, 0.86, 0.45);
+	cairo_set_source_rgba(cr, pc[0], pc[1], pc[2], 0.45);
 	cairo_fill(cr);
 	cairo_restore(cr);
 }
@@ -13647,6 +13861,9 @@ static void washi_fibres(cairo_t *cr, double x, double y, double w, double h, ui
 	cairo_rectangle(cr, x, y, w, h);
 	cairo_clip(cr);
 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	double lightc[3], darkc[3];
+	th_paper(1.0, 0.995, 0.97, lightc);
+	th_paper(0.50, 0.43, 0.33, darkc);
 	for (int i = 0; i < n; i++) {
 		double px = x + ronin_unit(&r) * w, py = y + ronin_unit(&r) * h;
 		double len = 4.0 + 20.0 * ronin_unit(&r) * ronin_unit(&r);
@@ -13657,10 +13874,10 @@ static void washi_fibres(cairo_t *cr, double x, double y, double w, double h, ui
 			px + ca * len * 0.66 + sa * bend * 0.5, py + sa * len * 0.66 - ca * bend * 0.5,
 			px + ca * len, py + sa * len);
 		if (ronin_unit(&r) < 0.68) {
-			cairo_set_source_rgba(cr, 1.0, 0.995, 0.97, 0.30 + 0.30 * ronin_unit(&r));
+			cairo_set_source_rgba(cr, lightc[0], lightc[1], lightc[2], 0.30 + 0.30 * ronin_unit(&r));
 			cairo_set_line_width(cr, 0.45 + 0.65 * ronin_unit(&r));
 		} else {
-			cairo_set_source_rgba(cr, 0.50, 0.43, 0.33, 0.10 + 0.10 * ronin_unit(&r));
+			cairo_set_source_rgba(cr, darkc[0], darkc[1], darkc[2], 0.10 + 0.10 * ronin_unit(&r));
 			cairo_set_line_width(cr, 0.35 + 0.35 * ronin_unit(&r));
 		}
 		cairo_stroke(cr);
@@ -13715,7 +13932,9 @@ static void sumi_rule(cairo_t *cr, double x0, double x1, double y, double thick,
 		for (int i = i0 + 1; i <= N; i++) {
 			cairo_line_to(cr, xs[i], (top[i] + bot[i]) * 0.5 + off * (bot[i] - top[i]));
 		}
-		cairo_set_source_rgba(cr, 0.95, 0.92, 0.85, 0.80);
+		double pc[3];
+		th_paper(0.95, 0.92, 0.85, pc);
+		cairo_set_source_rgba(cr, pc[0], pc[1], pc[2], 0.80);
 		cairo_set_line_width(cr, fmax(0.4, thick * 0.16));
 		cairo_stroke(cr);
 	}
@@ -13747,21 +13966,26 @@ void desk_draw_window_frame(cairo_t *cr, double x, double y, double w, double h,
 		 * in sumi -- in the seal's vermilion on the sheet being written on */
 		uint32_t seed = ronin_seed(title);
 		washi_fibres(cr, x, y, w, DESK_TITLE_H, seed, 1.6, 140);
+		double rc[3];
 		if (focused) {
-			sumi_rule(cr, x + 16.0, x + w - 16.0, rule_y + 1.5, 2.8, seed, RONIN_SEAL_INK, 0.88);
+			th_accent(RONIN_SEAL_INK, rc);
+			sumi_rule(cr, x + 16.0, x + w - 16.0, rule_y + 1.5, 2.8, seed, rc[0], rc[1], rc[2], 0.88);
 		} else {
-			sumi_rule(cr, x + 16.0, x + w - 16.0, rule_y + 1.5, 2.2, seed, 0.11, 0.09, 0.08, 0.55);
+			th_sumi(0.11, 0.09, 0.08, rc);
+			sumi_rule(cr, x + 16.0, x + w - 16.0, rule_y + 1.5, 2.2, seed, rc[0], rc[1], rc[2], 0.55);
 		}
 		if (focused && w >= 220.0) {
 			ronin_seal(cr, x + 16.0 + 13.0, y + DESK_TITLE_H * 0.5 - 1.0, 22.0, title);
 		}
 	} else {
 		cairo_set_line_width(cr, 1.0);
-		cairo_set_source_rgba(cr, 0.30, 0.24, 0.17, 0.30 + 0.22 * ink);
+		double rc[3];
+		th_ink(0.30, 0.24, 0.17, rc);
+		cairo_set_source_rgba(cr, rc[0], rc[1], rc[2], 0.30 + 0.22 * ink);
 		cairo_move_to(cr, x + 16.0, rule_y + 0.5);
 		cairo_line_to(cr, x + w - 16.0, rule_y + 0.5);
 		cairo_stroke(cr);
-		cairo_set_source_rgba(cr, 0.30, 0.24, 0.17, 0.16 + 0.12 * ink);
+		cairo_set_source_rgba(cr, rc[0], rc[1], rc[2], 0.16 + 0.12 * ink);
 		cairo_move_to(cr, x + 16.0, rule_y + 3.5);
 		cairo_line_to(cr, x + w - 16.0, rule_y + 3.5);
 		cairo_stroke(cr);
@@ -13771,9 +13995,10 @@ void desk_draw_window_frame(cairo_t *cr, double x, double y, double w, double h,
 		 * the left when there is one, and centred on what is left */
 		double seal = ronin && focused && w >= 220.0 ? 30.0 : 0.0;
 		double room = w - 32.0 - 60.0 - seal;
+		const struct desk_rgb tk = desk_theme_now()->ink;
 		show_text_fit_as(cr, DESK_FONT_PRINT, title, x + 16.0 + seal + room * 0.5,
 			y + DESK_TITLE_H * 0.5 + 3.0,
-			14.0, true, 0.20, 0.16, 0.12, 0.52 + 0.40 * ink, 0, room);
+			14.0, true, tk.r, tk.g, tk.b, 0.52 + 0.40 * ink, 0, room);
 	}
 	(void)hover_btn;
 	cairo_restore(cr);
@@ -15071,7 +15296,9 @@ static void paint_paper_back(cairo_t *cr, double x, double y, double w, double h
 	cairo_save(cr);
 	cairo_rectangle(cr, x, y, w, h);
 	cairo_clip(cr);
-	cairo_pattern_t *pat = tile_pattern(cr, paper_tile(), 1.0, 1.0, CAIRO_FILTER_GOOD);
+	cairo_surface_t *pt = paper_tile();
+	cairo_pattern_t *pat = tile_pattern(cr, pt, 1.0, 1.0, CAIRO_FILTER_GOOD);
+	cairo_surface_destroy(pt);   /* (the pattern holds it) */
 	cairo_set_source(cr, pat);
 	cairo_paint(cr);
 	cairo_pattern_destroy(pat);
@@ -22857,7 +23084,7 @@ static void book_paper(cairo_t *cr, const struct book_geom *g, double x0, double
 	ty = floor(ty + 0.5);
 	cairo_device_to_user(cr, &tx, &ty);
 	cairo_translate(cr, tx, ty);
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_restore(cr);
 	double gxx = gutter < 0 ? x0 : x1, dir = gutter < 0 ? 1.0 : -1.0;
 	cairo_pattern_t *gr = cairo_pattern_create_linear(gxx, 0, gxx + dir * (x1 - x0) * 0.16, 0);
@@ -26053,7 +26280,7 @@ static void form_note(cairo_t *cr, const struct form_layout *L, int i, double x,
 
 void desk_draw_pad_paper(cairo_t *cr)
 {
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_set_source_rgba(cr, 1.0, 1.0, 0.99, 0.30);
 	cairo_paint(cr);
 }
@@ -32324,7 +32551,31 @@ bool desk_first_letter_box(int screen_w, int screen_h, double box[4])
 	return true;
 }
 
+static void letter_on_desk(cairo_t *cr, int screen_w, int screen_h, const char *summary,
+	const char *body);
+
 void desk_draw_first_letter(cairo_t *cr, int screen_w, int screen_h)
+{
+	letter_on_desk(cr, screen_w, screen_h, TR("Setting out the desk"),
+		TR("The first start can take a while: a minute or two, and longer on some "
+		"machines. The desk works meanwhile; the bookcase, the Control Panel and the "
+		"post box open as each is ready."));
+}
+
+/* The same letter when a theme brings a wood the desk has not been made in
+ * here before (wm.c theme_applied): the room is traced again for it, and
+ * the desk is in the old wood until then. */
+void desk_draw_theme_letter(cairo_t *cr, int screen_w, int screen_h, const char *theme)
+{
+	char body[400];
+	snprintf(body, sizeof body, TR("%s brings a wood of its own, and the desk is being made in "
+		"it. That takes a minute or so, the first time; the desk works meanwhile, and the new "
+		"wood comes in when it is ready."), theme);
+	letter_on_desk(cr, screen_w, screen_h, TR("Setting out the desk"), body);
+}
+
+static void letter_on_desk(cairo_t *cr, int screen_w, int screen_h, const char *summary,
+	const char *body)
 {
 	double lw, lh;
 	first_letter_size(screen_w, screen_h, &lw, &lh);
@@ -32336,11 +32587,8 @@ void desk_draw_first_letter(cairo_t *cr, int screen_w, int screen_h)
 	note.id = 1;
 	note.at = time(NULL);
 	snprintf(note.app, sizeof note.app, "DEsk");
-	snprintf(note.summary, sizeof note.summary, "%s", TR("Setting out the desk"));
-	snprintf(note.body, sizeof note.body, "%s",
-		TR("The first start can take a while: a minute or two, and longer on some "
-		"machines. The desk works meanwhile; the bookcase, the Control Panel and the "
-		"post box open as each is ready."));
+	snprintf(note.summary, sizeof note.summary, "%s", summary);
+	snprintf(note.body, sizeof note.body, "%s", body);
 	cairo_surface_t *sheet = desk_letter_sheet(&note, ceil(lw * k), ceil(lh * k));
 	if (!sheet) {
 		return;
@@ -33285,11 +33533,25 @@ void desk_clock_set(const struct desk_clock_state *st)
 
 /* the colour they light: the clock's red, unless what is being drawn with
  * them is something else's (the viewfinder's green) */
-static double g_led_rgb[3] = { 1.00, 0.22, 0.11 };
+static double g_led_rgb[3] = { -1.0, 0.0, 0.0 };   /* (-1: the theme's, theme.h led) */
+
+static void led_rgb(double out[3])
+{
+	if (g_led_rgb[0] >= 0.0) {
+		memcpy(out, g_led_rgb, sizeof g_led_rgb);
+		return;
+	}
+	const struct desk_rgb c = desk_theme_now()->led;
+	out[0] = c.r;
+	out[1] = c.g;
+	out[2] = c.b;
+}
 
 static void led_on(cairo_t *cr, double a)
 {
-	cairo_set_source_rgba(cr, g_led_rgb[0], g_led_rgb[1], g_led_rgb[2], a);
+	double c[3];
+	led_rgb(c);
+	cairo_set_source_rgba(cr, c[0], c[1], c[2], a);
 }
 
 /* drawing only what shines -- the clock in the dark: the unlit segments
@@ -33298,7 +33560,15 @@ static bool g_led_lit_only;
 
 static void led_ghost(cairo_t *cr)
 {
-	cairo_set_source_rgba(cr, 0.60, 0.10, 0.06, g_led_lit_only ? 0.0 : 0.13);
+	/* the red one's unlit segments, (0.60, 0.10, 0.06): another LED's as
+	 * much darker as that is than it */
+	static const double RED[3] = { 1.00, 0.22, 0.11 }, GHOST[3] = { 0.60, 0.10, 0.06 };
+	double c[3];
+	led_rgb(c);
+	for (int i = 0; i < 3; i++) {
+		c[i] = fmin(1.0, GHOST[i] * c[i] / RED[i]);
+	}
+	cairo_set_source_rgba(cr, c[0], c[1], c[2], g_led_lit_only ? 0.0 : 0.13);
 }
 
 /* A lit shape, filled from the current path: a soft halo round it first,
@@ -37577,7 +37847,7 @@ static void cal_ring(cairo_t *cr, double cx, double cy, double rx, double ry, do
  * front half through it. */
 static void cal_paper(cairo_t *cr, double w, double h, bool wire)
 {
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_set_source_rgba(cr, 1.0, 1.0, 0.99, 0.30);
 	cairo_paint(cr);
 	double hy = cal_hole_y() * h;
@@ -37660,9 +37930,23 @@ static const double STICK_RGB[DESK_STICK_COLOURS][3] = {
 static void stick_ink(int c, double k, double *r, double *g, double *b)
 {
 	c = c < 0 || c >= DESK_STICK_COLOURS ? 0 : c;
-	*r = STICK_RGB[c][0] * k;
-	*g = STICK_RGB[c][1] * k;
-	*b = STICK_RGB[c][2] * k;
+	double rgb[3] = { STICK_RGB[c][0], STICK_RGB[c][1], STICK_RGB[c][2] };
+	/* a theme's pads with less colour (theme.h notes): towards a grey of
+	 * the same lightness, in the hue of its paper, as washi pads would be */
+	const struct desk_theme *th = desk_theme_now();
+	if (th->notes < 1.0) {
+		struct desk_rgb p = th->paper;
+		double yp = 0.2126 * p.r + 0.7152 * p.g + 0.0722 * p.b;
+		double y = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+		double grey[3] = { p.r, p.g, p.b };
+		for (int i = 0; i < 3; i++) {
+			grey[i] = fmin(1.0, yp > 0.01 ? grey[i] * y / yp : y);
+			rgb[i] = grey[i] + th->notes * (rgb[i] - grey[i]);
+		}
+	}
+	*r = rgb[0] * k;
+	*g = rgb[1] * k;
+	*b = rgb[2] * k;
 }
 
 void desk_stick_colour(int c, double *r, double *g, double *b)
@@ -40425,7 +40709,7 @@ static void agd_draw_flat(cairo_t *cr, double W, double H, const struct desk_age
 	cairo_rectangle(cr, g.px0, g.py0, g.px1 - g.px0, g.py1 - g.py0);
 	cairo_clip(cr);
 	cairo_translate(cr, g.px0, g.py0);
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_restore(cr);
 	cairo_save(cr);
 	cairo_set_source_rgba(cr, 0.40, 0.55, 0.72, 0.16);
@@ -41078,7 +41362,7 @@ static void memo_sheet(cairo_t *cr, double w, double h, const char *text, int ca
 	cairo_rectangle(cr, 0, 0, w, h);
 	cairo_clip(cr);
 	/* the room's paper, a little warmer: a memo pad's cream */
-	fill_tile(cr, paper_tile(), 1.0, 1.0);
+	fill_paper_tile(cr);
 	cairo_set_source_rgba(cr, 0.99, 0.94, 0.74, 0.26);
 	cairo_paint(cr);
 	/* the holes the wire goes through -- and on the shelf, where the
@@ -44476,7 +44760,11 @@ static void enso_stroke(cairo_t *cr, double cx, double cy, double R, double W, u
 		cairo_line_to(cr, ix[i], iy[i]);
 	}
 	cairo_close_path(cr);
-	cairo_set_source_rgb(cr, 0.065, 0.058, 0.056);
+	{
+		double ec[3];
+		th_sumi(0.065, 0.058, 0.056, ec);
+		cairo_set_source_rgb(cr, ec[0], ec[1], ec[2]);
+	}
 	cairo_fill(cr);
 	cairo_arc(cr, mx[0], my[0], hw[0] * 1.05, 0, 2.0 * M_PI);
 	cairo_fill(cr);
@@ -44501,7 +44789,9 @@ static void enso_stroke(cairo_t *cr, double cx, double cy, double R, double W, u
 				cairo_line_to(cr, px, py);
 			}
 		}
-		cairo_set_source_rgba(cr, 0.95, 0.92, 0.85, 0.65 + 0.30 * ronin_unit(&r));
+		double pc[3];
+		th_paper(0.95, 0.92, 0.85, pc);
+		cairo_set_source_rgba(cr, pc[0], pc[1], pc[2], 0.65 + 0.30 * ronin_unit(&r));
 		cairo_set_line_width(cr, fmax(0.6, W * (0.02 + 0.07 * ronin_unit(&r))));
 		cairo_stroke(cr);
 	}
@@ -44534,15 +44824,17 @@ static void enso_paint(cairo_t *cr, int w, int h)
 
 	double R = sw * 0.335, W = R * 0.24, cx = sw * 0.53, cy = sh * 0.43;
 	enso_stroke(cr, cx, cy, R, W, 0x51ed27u * (uint32_t)ws);
-	double size = R * 0.92;
+	double size = R * 0.92, ec[3], nc[3];
+	th_sumi(0.065, 0.058, 0.056, ec);
+	th_sumi(0.10, 0.09, 0.09, nc);
 	show_text_fit_as(cr, DESK_FONT_DISPLAY, RONIN_DAIJI[ws - 1], cx, cy + size * 0.36, size, true,
-		0.065, 0.058, 0.056, 0.90, 0, R * 1.3);
+		ec[0], ec[1], ec[2], 0.90, 0, R * 1.3);
 	/* the brush's name, down the left, and its seal under it */
 	double nsz = sw * 0.058, nx = sw * 0.13, ny = sh * 0.72;
 	show_text_fit_as(cr, DESK_FONT_PRINT, "\xE6\xB5\xAA", nx, ny, nsz, false,
-		0.10, 0.09, 0.09, 0.85, 0, nsz * 2.0);
+		nc[0], nc[1], nc[2], 0.85, 0, nsz * 2.0);
 	show_text_fit_as(cr, DESK_FONT_PRINT, "\xE4\xBA\xBA", nx, ny + nsz * 1.15, nsz, false,
-		0.10, 0.09, 0.09, 0.85, 0, nsz * 2.0);
+		nc[0], nc[1], nc[2], 0.85, 0, nsz * 2.0);
 	cairo_new_path(cr);
 	ronin_seal(cr, nx, ny + nsz * 2.35, nsz * 1.25, RONIN_DAIJI[ws - 1]);
 	cairo_restore(cr);
@@ -44934,6 +45226,8 @@ struct lk_rig {
 	vec3 sky_hi, sky_lo;       /* reflected: the sky overhead and at the horizon */
 	vec3 gnd_hi, gnd_lo;       /* and the street, near and far below */
 	double wet, snow;
+	double moon_key;           /* 0 .. 1: the moon is what the door is seen by (a snow
+	                            * night with its lamps turned low): it throws shadows */
 	vec3 haze;                 /* the haze, in linear light, and how thick, a metre */
 	double haze_k;
 	double exposure;
@@ -45032,8 +45326,35 @@ static double cloud_of(int wx)
 }
 
 /* the rig for a mood (see struct lk_rig) */
-static void lk_rig_for(const struct desk_door_mood *m, struct lk_rig *r)
+/* A theme may keep the door at one hour, or in one weather, whatever it is
+ * outside (theme.h [Lock]): Dojo Morning's door is always in the morning. */
+static void lk_theme_mood(const struct desk_door_mood *m, struct desk_door_mood *out)
 {
+	*out = *m;
+	const struct desk_theme *t = desk_theme_now();
+	/* (the morning's sun low and in front of the door, to light it warm) */
+	static const double EL[4] = { 13.5, 60.0, -5.0, -30.0 }, AZ[4] = { 150.0, 180.0, 275.0, 0.0 };
+	if (t->lock_sun >= 0 && t->lock_sun < 4) {
+		out->sun_el = EL[t->lock_sun];
+		out->sun_az = AZ[t->lock_sun];
+	}
+	if (t->lock_weather >= 0 && t->lock_weather < DESK_WX_N) {
+		out->weather = t->lock_weather;
+		out->heavy = t->lock_weather == DESK_WX_CLEAR ? 0.0 : 0.55;
+	}
+	if (t->lock_moon >= 0.0) {
+		out->moon = t->lock_moon;
+	}
+}
+
+static void lk_rig_for(const struct desk_door_mood *m0, struct lk_rig *r)
+{
+	struct desk_door_mood mm;
+	const struct desk_door_mood *m = m0;
+	if (m0 && m0->set) {
+		lk_theme_mood(m0, &mm);
+		m = &mm;
+	}
 	memset(r, 0, sizeof *r);
 	r->porch = r->lantern = r->glass = 1.0;
 	r->moon_col = LK_MOON_COL;
@@ -45065,6 +45386,11 @@ static void lk_rig_for(const struct desk_door_mood *m, struct lk_rig *r)
 	double low = smoothstepf(-5.0, 1.0, el) * (1.0 - smoothstepf(4.0, 22.0, el));
 	/* the lamps: on a sensor, which a dull day keeps on longer */
 	double on = 1.0 - smoothstepf(dull ? 3.0 : -2.5, dull ? 14.0 : 5.0, el);
+	/* (a theme's: turned down, or out, for the door by the moon alone) */
+	const struct desk_theme *th = desk_theme_now();
+	double lamps = clampf(th->lock_lamps, 0.0, 1.0);
+	bool snow_lying = th->lock_snow || wx == DESK_WX_SNOW;
+	on *= lamps;
 	r->porch = r->lantern = on;
 	r->glass = 1.0 - 0.50 * day;
 	/* the sun, through whatever is in the way */
@@ -45079,6 +45405,19 @@ static void lk_rig_for(const struct desk_door_mood *m, struct lk_rig *r)
 	}
 	double moon = 0.35 + 0.65 * clampf(m->moon, 0.0, 1.0);
 	r->moon_col = vmul(LK_MOON_COL, moon * (1.0 - day) * (1.0 - cloud_of(wx)));
+	/* a clear night after snow with the lamps turned low (Yuki): the moon,
+	 * off the snow, is the light the door is seen by -- cold, blue, from the
+	 * left, throwing shadows -- and the lamps are a glow in it: the porch
+	 * lamp overhead down further than the lantern, which is turned to the
+	 * theme's lamps and no more, and the room's light through the pane
+	 * a little less warm on the door */
+	double moonlit = snow_lying && !dull && lamps < 1.0 ? (1.0 - day) * (1.0 - lamps) : 0.0;
+	if (moonlit > 0.0) {
+		r->moon_col = vmul(r->moon_col, 1.0 + 5.0 * moonlit);
+		r->moon_key = moonlit;
+		r->porch *= 1.0 - moonlit;
+		r->glass *= 1.0 - 0.35 * moonlit;
+	}
 	/* the light all round: the night, the blue of the evening, the day --
 	 * a grey one, under cloud; darker for rain, lighter off snow */
 	vec3 day_hi = v3(0.36, 0.44, 0.60), day_lo = v3(0.22, 0.19, 0.15);
@@ -45098,6 +45437,11 @@ static void lk_rig_for(const struct desk_door_mood *m, struct lk_rig *r)
 		night_hi = v3(0.036, 0.032, 0.032);
 		dusk_hi = v3(0.075, 0.072, 0.085);
 	}
+	if (snow_lying && wx != DESK_WX_SNOW) {
+		/* snow on the ground under a clear sky: the moon off it, all round */
+		night_hi = vadd(night_hi, vmul(r->moon_col, 0.55));
+		night_lo = vadd(night_lo, vmul(r->moon_col, 0.80));
+	}
 	r->amb_hi = lk_mix3(night_hi, dusk_hi, day_hi, tw, dd);
 	r->amb_lo = lk_mix3(night_lo, dusk_lo, day_lo, tw, dd);
 	r->amb_lo = vadd(r->amb_lo, vmul(v3(0.10, 0.045, 0.015), low * through));
@@ -45114,6 +45458,12 @@ static void lk_rig_for(const struct desk_door_mood *m, struct lk_rig *r)
 			dgnd_lo = v3(0.50, 0.52, 0.56);
 		}
 	}
+	if (snow_lying && !dull) {
+		dgnd_hi = v3(0.70, 0.72, 0.76);
+		dgnd_lo = v3(0.50, 0.52, 0.56);
+		r->gnd_hi = vadd(r->gnd_hi, vmul(r->moon_col, 1.2));
+		r->gnd_lo = vadd(r->gnd_lo, vmul(r->moon_col, 0.8));
+	}
 	vec3 esky_hi = v3(0.10, 0.11, 0.24), esky_lo = v3(0.85, 0.42, 0.20);
 	if (dull) {
 		esky_hi = v3(0.08, 0.08, 0.10);
@@ -45125,7 +45475,7 @@ static void lk_rig_for(const struct desk_door_mood *m, struct lk_rig *r)
 	r->gnd_lo = lk_mix3(r->gnd_lo, vmul(r->gnd_lo, 2.0), dgnd_lo, tw, dd);
 	/* on things */
 	r->wet = wet_sky ? 0.55 + 0.45 * heavy : wx == DESK_WX_FOG ? 0.20 : 0.0;
-	r->snow = wx == DESK_WX_SNOW ? 0.40 + 0.60 * heavy : 0.0;
+	r->snow = wx == DESK_WX_SNOW ? 0.40 + 0.60 * heavy : snow_lying ? 0.75 : 0.0;
 	r->haze_k = wx == DESK_WX_FOG ? 0.30 : wx == DESK_WX_STORM ? 0.16
 		: wx == DESK_WX_RAIN ? 0.05 + 0.10 * heavy : wx == DESK_WX_SNOW ? 0.07 + 0.14 * heavy
 		: 0.0;
@@ -45139,7 +45489,9 @@ static void lk_rig_for(const struct desk_door_mood *m, struct lk_rig *r)
 	 * minutes all night for nothing. */
 	unsigned k = 2166136261u;
 	int q[8] = { (int)lround(fmax(el, -13.5) / 1.5), up > 0.0 ? (int)lround(az / 6.0) : 0, wx,
-		(int)lround(heavy * 4.0), (int)m->decor, 0, (int)lround(moon * 4.0), m->year };
+		(int)lround(heavy * 4.0), (int)m->decor, lamps < 1.0 || th->lock_snow
+		? 64 | (int)lround(lamps * 16.0) | th->lock_snow << 5 : 0,
+		(int)lround(moon * 4.0), m->year };
 	for (int i = 0; i < 8; i++) {
 		k = (k ^ (unsigned)q[i]) * 16777619u;
 	}
@@ -47005,7 +47357,18 @@ static vec3 lk_shade(const struct lk_scene *sc, vec3 p, vec3 v, const struct lk_
 		double nol = vdot(n, l);
 		if (nol > 0.0 && vdot(h->n, l) > -0.05) {
 			double sh = lk_in_doorway(p) ? lk_tunnel(p, l, 1e3, 1e3 * 0.012) : 1.0;
+			if (sc->rig.moon_key > 0.0 && sh > 0.002) {
+				/* the key light: its shadows, soft (a moon's disc, and the snow's glow) */
+				sh = lk_shadow(sc, p, h->n, l, 60.0, 60.0 * 0.02, 2, h);
+			}
 			col = vadd(col, vmul3(vmul(diff, 1.0 / M_PI), vmul(sc->rig.moon_col, nol * sh)));
+			if (sc->rig.moon_key > 0.0 && m->coat > 0.0 && sh > 0.002) {
+				/* and its sheen on the lacquer */
+				vec3 hv = vnorm(vadd(v, l));
+				double fw = pow(1.0 - fmax(vdot(v, hv), 0.0), 5.0);
+				double cs = lk_ggx(n, v, l, 0.10, 0.02) * (0.04 + 0.96 * fw) * m->coat;
+				col = vadd(col, vmul(sc->rig.moon_col, nol * sh * cs));
+			}
 		}
 	}
 	/* the room's light, out through the doorway once it is open */
@@ -47538,6 +47901,21 @@ static void lk_weather_on(const struct lk_scene *sc, const struct lk_hit *h, vec
 		/* on the wall, only the very lip of each course */
 		double ny = h->id == LK_WALL_ID ? (m->n.y - 0.22) * 4.0 : h->n.y;
 		double up = smoothstepf(0.40, 0.80, ny);
+		/* the lantern's roof is above the eye: what is seen of the snow on
+		 * it is its edge, a rounded white lip along the top of the cap and
+		 * its finial, a little uneven */
+		if (h->id == LK_IRON && fabs(h->n.y) < 0.5) {
+			for (int b = 1; b <= 2; b++) {
+				const vec3 lo = LK_LANTERN[b].lo, hi = LK_LANTERN[b].hi;
+				if (p.y >= lo.y - 1e-4 && p.y <= hi.y + 1e-4 && p.x >= lo.x - 1e-3
+					&& p.x <= hi.x + 1e-3 && p.z >= lo.z - 1e-3 && p.z <= hi.z + 1e-3) {
+					double lump = room_noise(p.x * 90.0 + p.z * 70.0, 3.0 + b);
+					double depth = (b == 1 ? 0.016 : 0.010) * (0.55 + 0.7 * lump)
+						* smoothstepf(0.25, 0.75, g->snow);
+					up = fmax(up, smoothstepf(hi.y - depth - 0.002, hi.y - depth + 0.002, p.y));
+				}
+			}
+		}
 		if (up > 0.0) {
 			double drift = room_noise(p.x * 23.0 + p.z * 11.0, p.z * 23.0 + p.y * 9.0);
 			double cover = up * smoothstepf(0.15, 0.45, g->snow * (0.55 + 0.6 * drift));
@@ -51372,14 +51750,20 @@ static void lk_slot(cairo_t *cr, const struct lk_scene *sc, const struct lk_cam 
 			a = 1.0;
 		}
 		cairo_arc(cr, x, 0, r, 0, 2 * M_PI);
-		cairo_set_source_rgba(cr, 0.45, 0.16, 0.06, 0.22 * fade);
+		double sock[3];
+		th_glow_deep(0.45, 0.16, 0.06, sock);   /* (Sumi's: a warm grey, not red) */
+		cairo_set_source_rgba(cr, sock[0], sock[1], sock[2], 0.22 * fade);
 		cairo_fill(cr);
 		if (a > 0.01) {
 			a *= fade;
 			cairo_pattern_t *g = cairo_pattern_create_radial(x, 0, 0, x, 0, r * 2.8);
-			cairo_pattern_add_color_stop_rgba(g, 0.0, 1.0, 0.96, 0.82, a);
-			cairo_pattern_add_color_stop_rgba(g, 0.30, 1.0, 0.62, 0.20, a * 0.95);
-			cairo_pattern_add_color_stop_rgba(g, 1.0, 1.0, 0.45, 0.10, 0.0);
+			double gc[3];
+			th_glow(1.0, 0.96, 0.82, gc);
+			cairo_pattern_add_color_stop_rgba(g, 0.0, gc[0], gc[1], gc[2], a);
+			th_glow(1.0, 0.62, 0.20, gc);
+			cairo_pattern_add_color_stop_rgba(g, 0.30, gc[0], gc[1], gc[2], a * 0.95);
+			th_glow(1.0, 0.45, 0.10, gc);
+			cairo_pattern_add_color_stop_rgba(g, 1.0, gc[0], gc[1], gc[2], 0.0);
 			cairo_set_source(cr, g);
 			cairo_arc(cr, x, 0, r * 2.8, 0, 2 * M_PI);
 			cairo_fill(cr);
@@ -51392,14 +51776,18 @@ static void lk_slot(cairo_t *cr, const struct lk_scene *sc, const struct lk_cam 
 			x = x0 + 0.002;
 		}
 		cairo_pattern_t *g = cairo_pattern_create_linear(x - 0.004, 0, x + 0.004, 0);
-		cairo_pattern_add_color_stop_rgba(g, 0.0, 1.0, 0.55, 0.15, 0.0);
-		cairo_pattern_add_color_stop_rgba(g, 0.5, 1.0, 0.80, 0.45, 0.95 * fade);
-		cairo_pattern_add_color_stop_rgba(g, 1.0, 1.0, 0.55, 0.15, 0.0);
+		double gc[3], gm[3];
+		th_glow(1.0, 0.55, 0.15, gc);
+		th_glow(1.0, 0.80, 0.45, gm);
+		cairo_pattern_add_color_stop_rgba(g, 0.0, gc[0], gc[1], gc[2], 0.0);
+		cairo_pattern_add_color_stop_rgba(g, 0.5, gm[0], gm[1], gm[2], 0.95 * fade);
+		cairo_pattern_add_color_stop_rgba(g, 1.0, gc[0], gc[1], gc[2], 0.0);
 		cairo_set_source(cr, g);
 		cairo_rectangle(cr, x - 0.004, -wh * 0.36, 0.008, wh * 0.72);
 		cairo_fill(cr);
 		cairo_pattern_destroy(g);
-		cairo_set_source_rgba(cr, 1.0, 0.92, 0.75, 0.95 * fade);
+		th_glow(1.0, 0.92, 0.75, gm);
+		cairo_set_source_rgba(cr, gm[0], gm[1], gm[2], 0.95 * fade);
 		cairo_rectangle(cr, x - 0.0006, -wh * 0.32, 0.0012, wh * 0.64);
 		cairo_fill(cr);
 	}
@@ -51526,6 +51914,16 @@ void desk_draw_lock(cairo_t *cr, int w, int h, const struct desk_lock_look *lk)
 		}
 	}
 	lk_cords(cr, &sc, &cam);
+	double sat = desk_theme_now()->lock_saturation;
+	if (sat < 0.999) {
+		/* a theme of ink (Sumi): the colour taken out of the door, so the
+		 * one thing left in colour is what is lit on the board */
+		cairo_save(cr);
+		cairo_set_operator(cr, CAIRO_OPERATOR_HSL_SATURATION);
+		cairo_set_source_rgba(cr, 0.5, 0.5, 0.5, 1.0 - clampf(sat, 0.0, 1.0));
+		cairo_paint(cr);
+		cairo_restore(cr);
+	}
 	g_lk_view.have = true;
 	g_lk_view.cam = cam;
 	g_lk_view.w = w;
@@ -51552,12 +51950,34 @@ bool desk_lock_key_at(int w, int h, double x, double y)
 	return hypot(x - kx, y - ky) < r;
 }
 
-bool desk_lock_fx_wanted(const struct desk_door_mood *m)
+bool desk_lock_fx_wanted(const struct desk_door_mood *m0)
 {
+	struct desk_door_mood mm;
+	const struct desk_door_mood *m = m0;
+	if (m0 && m0->set) {
+		lk_theme_mood(m0, &mm);   /* Yuki's snow falls whatever it does outside */
+		m = &mm;
+	}
 	return m && m->set && (m->weather == DESK_WX_RAIN || m->weather == DESK_WX_SNOW
-		|| m->weather == DESK_WX_STORM
+		|| m->weather == DESK_WX_STORM || desk_theme_now()->lock_snow
 		|| (m->decor & (DESK_DECOR_XMAS | DESK_DECOR_NEWYEAR | DESK_DECOR_BIRTHDAY
 			| DESK_DECOR_HALLOWEEN)));
+}
+
+/* Only the few flakes after the snow a theme has lying at the door (Yuki):
+ * slow enough to be drawn half as often as rain (lock_fx_period). */
+bool desk_lock_fx_calm(const struct desk_door_mood *m0)
+{
+	struct desk_door_mood mm;
+	const struct desk_door_mood *m = m0;
+	if (m0 && m0->set) {
+		lk_theme_mood(m0, &mm);
+		m = &mm;
+	}
+	return m && m->set && desk_theme_now()->lock_snow && m->weather != DESK_WX_RAIN
+		&& m->weather != DESK_WX_SNOW && m->weather != DESK_WX_STORM
+		&& !(m->decor & (DESK_DECOR_XMAS | DESK_DECOR_NEWYEAR | DESK_DECOR_BIRTHDAY
+			| DESK_DECOR_HALLOWEEN));
 }
 
 static double lkfx_hash(int i, int salt)
@@ -52029,8 +52449,10 @@ static void lkfx_confetti(cairo_t *cr, int w, int h, const struct lk_rig *g, dou
 
 void desk_draw_lock_fx(cairo_t *cr, int w, int h, const struct desk_lock_look *lk)
 {
-	const struct desk_door_mood *m = &lk->mood;
-	if (!desk_lock_fx_wanted(m) || !g_lk_view.have || g_lk_view.w != w || g_lk_view.h != h) {
+	struct desk_door_mood mm;
+	lk_theme_mood(&lk->mood, &mm);
+	const struct desk_door_mood *m = lk->mood.set ? &mm : &lk->mood;
+	if (!desk_lock_fx_wanted(&lk->mood) || !g_lk_view.have || g_lk_view.w != w || g_lk_view.h != h) {
 		return;
 	}
 	double t = lk->now_s;
@@ -52067,6 +52489,9 @@ void desk_draw_lock_fx(cairo_t *cr, int w, int h, const struct desk_lock_look *l
 		lkfx_rain(cr, w, h, t, m->weather == DESK_WX_STORM ? 1.0 : heavy, a, night);
 	} else if (m->weather == DESK_WX_SNOW) {
 		lkfx_snow(cr, w, h, t, heavy, a);
+	} else if (desk_theme_now()->lock_snow && !(m->weather == DESK_WX_FOG)) {
+		/* after the snow (Yuki): a few flakes still coming down, slowly */
+		lkfx_snow(cr, w, h, t * 0.7, 0.0, a * 0.55);
 	}
 	if (m->weather == DESK_WX_STORM) {
 		double f = lkfx_flash(t);

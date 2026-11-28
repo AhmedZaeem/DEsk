@@ -41,6 +41,7 @@
 #include "book-press.h"   /* rr/shelf-perf */
 #include "apps.h"
 #include "panel.h"
+#include "theme.h"
 #ifdef DESK_HAVE_GPU
 #include "storm.h"
 #include "wstrans.h"
@@ -295,6 +296,7 @@ struct shell_conf {
 	double desk_mat_size;       /* desk_mat_size: 0 .. 1 */
 	int desk_mat_under;         /* under a clear mat: DESK_MAT_UNDER_FREE or _WHOLE */
 	int desk_wood, desk_stain;  /* what the desk is made of: enum desk_wood, desk_stain */
+	char theme[DESK_THEME_ID];  /* theme = <id> (theme.h); empty: none named */
 	char language[16];          /* "auto", "en", "ja", "zh", ... */
 	bool drawer_closes;         /* the drawer goes back after something is used */
 	bool take_sheet;            /* ALL APPS: the sheet is carried down for the window */
@@ -907,6 +909,7 @@ struct desk_server {
 	int snd_slide[2], slide_of;
 	double slide_v, slide_x, slide_y, slide_at;
 	struct wl_event_source *slide_timer;
+	struct wl_event_source *lock_fx_timer;   /* the door's few flakes: their next picture */
 	/* the drawer on a finger, or let go of by one (drawer_snd_*): the same, its runs out or in,
 	 * how far out it was last (pixels) and which way it was going */
 	int snd_drun[2], drun_of;
@@ -1493,6 +1496,16 @@ struct desk_server {
 	struct desk_mat mat_next, mat_want;
 	int relight;
 	double relight_t0, relight_p, relight_ready_at, relight_chosen;
+	/* a theme's wood being traced with the lamp up (theme_wood_in): the old
+	 * room laid over the desk as it was (its desk's sheet, and the drawer's
+	 * if it is out: theme_veil) and
+	 * held there, a letter on it if it is traced from nothing, and when the
+	 * new one is in, let go of over DESK_THEME_CHANGE_S (theme_veil_t0 < 0:
+	 * held, theme_veil_k of the way gone already: another theme chosen
+	 * while it was going) */
+	bool theme_tracing;
+	double theme_trace_t0, theme_trace_real0, theme_veil_t0, theme_veil_k;
+	struct wlr_scene_buffer *theme_veil[2];
 	int relight_shown;
 	bool relight_counting;   /* the tracer's count is this trace's (it has been seen low) */
 	struct wlr_scene_buffer *lids;
@@ -14420,6 +14433,17 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 		}
 		return true;
 	}
+	if (!strcmp(key, "theme")) {
+		/* (themes: read, and laid over the rest, by theme_conf_over; none:
+		 * no theme, as with no line) */
+		if (!strcasecmp(val, "none")) {
+			c->theme[0] = '\0';
+		} else if (!desk_theme_id_of(val, c->theme, sizeof c->theme)) {
+			wlr_log(WLR_ERROR, "%s: theme is a theme's name, not \"%s\"", path, val);
+			snprintf(c->theme, sizeof c->theme, "%s", DESK_THEME_DEFAULT);
+		}
+		return true;
+	}
 	if (!strcmp(key, "desk_wood")) {
 		if (!desk_wood_parse(val, &c->desk_wood)) {
 			wlr_log(WLR_ERROR, "%s: desk_wood is walnut, oak, cherry, maple or ebony, not \"%s\"",
@@ -15006,6 +15030,7 @@ static void lang_switch(struct desk_server *server, enum desk_lang lang, const c
  * up stays up until the new one is there, as for a new screen. */
 static void relight_begin(struct desk_server *server);
 static void relight_end(struct desk_server *server);
+static void theme_wood_in(struct desk_server *server);
 
 /* The desk made of the wood Shell Settings says, to be traced in. */
 static void wood_apply(struct desk_server *server)
@@ -15055,6 +15080,123 @@ static int gfx_wanted(const struct desk_server *server)
 		: !c->gfx_set ? gfx_unchosen(server) : c->gfx;
 }
 
+/* ---- the theme (theme.h, docs/THEMES.md) ------------------------------
+ *
+ * shell.conf's `theme = <id>` says which. It is read from its file each
+ * time shell.conf is. A theme names its wood, its mat and its style too:
+ * those are written into shell.conf's own lines at the moment the theme is
+ * chosen (theme/chosen remembers which was), and are shell.conf's after
+ * that -- Shell Settings' MATERIAL and MAT rows go on working under a
+ * theme, and a theme chosen again sets them again. A name no folder has is
+ * Ronin Night's colours, and the log says so. desk-ctl do theme <id> and
+ * Shell Settings write that line, so a theme is chosen one way however it
+ * is chosen, by hand in the file too. */
+static void view_repaint_chrome(struct desk_toplevel *view);
+static void overlay_update(struct desk_server *server, bool force);
+
+/* A theme just chosen: its desk, into c and into shell.conf. */
+static bool theme_desk_put(struct shell_conf *c, const struct desk_theme *t)
+{
+	bool wrote = false;
+	if (t->wood >= 0 && desk_wood_name(t->wood)) {
+		c->desk_wood = t->wood;
+		wrote |= shell_conf_put("desk_wood", desk_wood_name(t->wood));
+	}
+	if (t->stain >= 0 || t->wood >= 0) {
+		int stain = t->stain >= 0 ? t->stain : c->desk_stain;
+		c->desk_stain = desk_stain_offered(c->desk_wood, stain) ? stain : DESK_STAIN_NATURAL;
+		wrote |= shell_conf_put("desk_stain", desk_stain_name(c->desk_stain));
+	}
+	if (t->mat[0]) {
+		snprintf(c->desk_mat, sizeof c->desk_mat, "%s", t->mat);
+		wrote |= shell_conf_put("desk_mat", t->mat);
+	}
+	if (t->style >= 0) {
+		c->tile.style_redronin = t->style == 1;
+		wrote |= shell_conf_put("ui_style", t->style == 1 ? "redronin" : "desk");
+	}
+	return wrote;
+}
+
+/* The theme c names, read, and -- when it has just been chosen -- its desk
+ * written into c and shell.conf (*wrote). True when it is another theme
+ * than the one the desk is in. */
+static bool theme_conf_over(struct shell_conf *c, bool *wrote)
+{
+	struct desk_theme t;
+	char why[256] = "", was[DESK_THEME_ID];
+	bool named = c->theme[0] != '\0', found = true;
+	*wrote = false;
+	if (!named) {
+		desk_theme_defaults(&t);
+	} else if (!desk_theme_load(c->theme, &t, why, sizeof why)) {
+		wlr_log(WLR_ERROR, "theme \"%s\": %s; the desk is in Ronin Night", c->theme, why);
+		found = false;
+		if (!desk_theme_load(DESK_THEME_DEFAULT, &t, NULL, 0)) {
+			desk_theme_defaults(&t);
+		}
+	} else if (why[0]) {
+		wlr_log(WLR_ERROR, "theme %s: %s (the rest of it is as it says)", t.id, why);
+	}
+	desk_theme_chosen(was, sizeof was);
+	if (!named && was[0]) {
+		desk_theme_choose("");   /* (so that choosing it again sets its desk again) */
+	} else if (named && found && strcmp(was, t.id) != 0) {
+		wlr_log(WLR_INFO, "theme %s chosen: its desk written into shell.conf", t.id);
+		*wrote = theme_desk_put(c, &t);
+		desk_theme_choose(t.id);
+	}
+	bool changed = named != desk_theme_explicit()
+		|| memcmp(&t, desk_theme_now(), sizeof t) != 0;
+	if (changed) {
+		desk_theme_set_explicit(named);
+		desk_theme_set(&t);
+	}
+	return changed;
+}
+
+/* The theme the desk is in now, for everything round it: the files for
+ * fuzzel and for a shell (theme.c), the environment the desk's programs
+ * start in (each time shell.conf is read), and -- when it has changed
+ * under a desk that is up -- every picture drawn again in its colours. The night's light goes over to it by
+ * itself (storm_tick); a wood it brings is traced in by shell_conf_poll. */
+static void theme_applied(struct desk_server *server, bool first, bool changed)
+{
+	const struct desk_theme *t = desk_theme_now();
+	char base[600], dir[512], fz[600];
+	snprintf(base, sizeof base, "%s/desk/redronin/fuzzel.ini", DESK_DATADIR);
+	if (!desk_theme_write_files(t, base)) {
+		wlr_log(WLR_ERROR, "theme %s: its files for fuzzel and the session could not be written",
+			t->id);
+	}
+	if (desk_theme_dir(dir, sizeof dir)) {
+		snprintf(fz, sizeof fz, "%s/fuzzel.ini", dir);
+		setenv("DESK_FUZZEL_INI", fz, 1);
+	}
+	setenv("DESK_THEME", t->id, 1);
+	setenv("DESK_THEME_GTK", t->gtk, 1);
+	if (!changed) {
+		return;   /* (only the files again: a desk/fuzzel.ini made since is included) */
+	}
+	if (first) {
+		wlr_log(WLR_INFO, "the desk is in %s (%s)", t->name, desk_theme_explicit() ? t->id
+			: "no theme named: Ronin Night's colours");
+		return;
+	}
+	wlr_log(WLR_INFO, "the desk is in %s now (%s)", t->name, t->id);
+	pictures_forget(server);
+	desk_lock_forget();
+	struct desk_toplevel *v;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (v->scene_tree) {
+			v->chrome_key = 0;
+			view_repaint_chrome(v);
+		}
+	}
+	overlay_update(server, true);
+	server_schedule_frames(server);
+}
+
 /* Once a second: read again if it has changed since it was last read. */
 static void tile_conf_applied(struct desk_server *server, const struct tile_conf *was);
 
@@ -15081,6 +15223,14 @@ static void shell_conf_poll(struct desk_server *server)
 	double night_was = c->night;
 	bool rotate_was = c->auto_rotate;
 	shell_conf_load(c);
+	bool theme_wrote = false;
+	bool theme_changed = theme_conf_over(c, &theme_wrote);   /* (before anything reads the wood) */
+	if (theme_wrote && stat(path, &st) == 0) {
+		/* (shell.conf as the theme wrote it is what was read) */
+		c->mtime = st.st_mtim.tv_sec;
+		c->mtime_ns = st.st_mtim.tv_nsec;
+		c->size = st.st_size;
+	}
 	if (!first && c->auto_rotate != rotate_was) {
 		orient_switched(server);
 	}
@@ -15137,10 +15287,15 @@ static void shell_conf_poll(struct desk_server *server)
 		}
 		gfx_switch(server);
 	} else if (wood_changed) {
-		relight_begin(server);
+		if (theme_changed) {
+			theme_wood_in(server);   /* (with the lamp up: theme_wood_in) */
+		} else {
+			relight_begin(server);
+		}
 	}
 	struct desk_occasion_conf oc = { c->bday_month, c->bday_day, c->celebrations, c->weather };
 	desk_occasion_conf(&oc);
+	theme_applied(server, first, first || theme_changed);
 	if (!first && locked(server)) {
 		paint_lock(server);
 		server_schedule_frames(server);
@@ -15445,6 +15600,14 @@ static bool mat_apply(struct desk_server *server, const struct shell_conf *c, bo
 		if (!strcasecmp(c->desk_mat, "photo")) {
 			wlr_log(WLR_ERROR, "desk_mat is photo, but desk_mat_photo names no picture");
 		}
+	}
+	/* a theme's mat of its own colour (Sumi's grey felt: theme.h mat_colour) */
+	const struct desk_theme *th = desk_theme_now();
+	if (desk_theme_explicit() && th->mat_tint && m.kind != DESK_MAT_NONE
+		&& m.kind != DESK_MAT_CLEAR && m.kind != DESK_MAT_PHOTO) {
+		m.rgb[0] = (float)th->mat_colour.r;
+		m.rgb[1] = (float)th->mat_colour.g;
+		m.rgb[2] = (float)th->mat_colour.b;
 	}
 	return mat_lay(server, &m, roll);
 }
@@ -20511,6 +20674,70 @@ static void overlay_update(struct desk_server *server, bool force)
 	overlay_place(server);
 }
 
+/* A theme's new wood coming (theme_wood_in): the room as it is, both its
+ * sheets, laid over itself and held while the new one is traced or read
+ * back -- whatever stands in for it meanwhile is under them, not seen --
+ * then let go of over DESK_THEME_CHANGE_S, the same time and the same
+ * curve as the light, so the wood comes in as the light did and nothing
+ * runs on its own clock (theme_tick). Taken again while one is held, the
+ * one held stays: it is the room that was there. */
+static struct wlr_scene_buffer *theme_veil_of(struct wlr_scene_buffer *was, cairo_surface_t *sheet)
+{
+	/* (drawn again from the sheet: the scene has let go of what it was
+	 * given once it is on the GPU) */
+	if (!was || !was->node.enabled || !sheet) {
+		return NULL;
+	}
+	struct desk_buf *b = buf_create(cairo_image_surface_get_width(sheet),
+		cairo_image_surface_get_height(sheet));
+	cairo_set_source_surface(b->cr, sheet, 0, 0);
+	cairo_set_operator(b->cr, CAIRO_OPERATOR_SOURCE);
+	cairo_paint(b->cr);
+	cairo_surface_flush(b->surface);
+	struct wlr_scene_buffer *v = wlr_scene_buffer_create(was->node.parent, &b->base);
+	wlr_buffer_drop(&b->base);
+	if (!v) {
+		return NULL;
+	}
+	wlr_scene_node_set_position(&v->node, was->node.x, was->node.y);
+	wlr_scene_buffer_set_source_box(v, &was->src_box);
+	wlr_scene_buffer_set_dest_size(v, was->dst_width, was->dst_height);
+	wlr_scene_node_place_above(&v->node, &was->node);
+	v->point_accepts_input = shadow_accepts;
+	return v;
+}
+
+static void theme_veil_lay(struct desk_server *server)
+{
+	struct desk_room_sheets sh;
+	if ((server->theme_veil[0] || server->theme_veil[1]) && server->theme_veil_t0 >= 0.0) {
+		/* chosen again while the old room was going: held where it had got
+		 * to, not put back -- that was the room from two themes ago */
+		double t = (monotonic_sec() - server->theme_veil_t0) / DESK_THEME_CHANGE_S;
+		server->theme_veil_k = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
+	}
+	if (!server->theme_veil[0] && !server->theme_veil[1]
+		&& desk_room_sheets(server->desk_w, server->desk_h, &sh)) {
+		server->theme_veil_k = 0.0;
+		server->theme_veil[0] = theme_veil_of(server->wallpaper, sh.background);
+		server->theme_veil[1] = theme_veil_of(server->drawer_sheet, sh.drawer);
+		wlr_log(WLR_INFO, "the room as it was held over the desk (%s, %s) until the new wood is in",
+			server->theme_veil[0] ? "its desk" : "no desk", server->theme_veil[1] ? "its drawer"
+			: "no drawer");
+	}
+	server->theme_veil_t0 = -1.0;
+}
+
+static void theme_veil_drop(struct desk_server *server)
+{
+	for (int i = 0; i < 2; i++) {
+		if (server->theme_veil[i]) {
+			wlr_scene_node_destroy(&server->theme_veil[i]->node);
+			server->theme_veil[i] = NULL;
+		}
+	}
+}
+
 static void desktop_paint_body(struct desk_server *server)
 {
 	int w = server->desk_w;
@@ -22374,7 +22601,10 @@ static double boot_light_s(void)
  * is where it really is, not where it was guessed to be. */
 static void room_landed(struct desk_server *server)
 {
-	if (!server->icons_shown) {
+	static bool up_once;
+	if (!server->icons_shown && !up_once) {
+		/* (once: a room traced again later is not the desk coming up) */
+		up_once = true;
 		wlr_log(WLR_INFO, "the desk is up (%.1f s)", real_sec() - g_start_real);
 		/* what the first window's paper is cut from, made meanwhile */
 		desk_warm_tiles();
@@ -22396,7 +22626,12 @@ static void first_letter_tick(struct desk_server *server, double light)
 {
 	struct desk_sprite *sp = &server->first_letter;
 	int w = server->desk_w, h = server->desk_h;
-	bool want = server->boot_on && desk_scene_first_run() && w >= 64 && h >= 64;
+	/* (and while a theme's wood is traced, after a moment: theme_tick --
+	 * traced from nothing, that is; a room kept for that wood is read back
+	 * in a second or two, and there is nothing to say about it) */
+	bool theme = !server->boot_on && server->theme_tracing && desk_scene_first_run()
+		&& monotonic_sec() - server->theme_trace_t0 > 0.8;
+	bool want = ((server->boot_on && desk_scene_first_run()) || theme) && w >= 64 && h >= 64;
 	if (!want) {
 		if (server->first_letter_up && sp->node) {
 			wlr_scene_node_set_enabled(&sp->node->node, false);
@@ -22406,14 +22641,19 @@ static void first_letter_tick(struct desk_server *server, double light)
 		return;
 	}
 	double box[4];
-	uint64_t key = ((uint64_t)w << 32) ^ (uint64_t)h ^ ((uint64_t)desk_lang_get() << 60);
+	uint64_t key = ((uint64_t)w << 32) ^ (uint64_t)h ^ ((uint64_t)desk_lang_get() << 60)
+		^ (theme ? (uint64_t)desk_theme_gen() << 40 | 1u << 31 : 0);
 	if ((!sp->drawn || sp->key != key) && desk_first_letter_box(w, h, box)) {
 		sp->key = key;
 		int bx = (int)box[0], by = (int)box[1], bw = (int)box[2], bh = (int)box[3];
 		struct desk_buf *b = buf_create(bw, bh);
 		cairo_save(b->cr);
 		cairo_translate(b->cr, -bx, -by);
-		desk_draw_first_letter(b->cr, w, h);
+		if (theme) {
+			desk_draw_theme_letter(b->cr, w, h, desk_theme_now()->name);
+		} else {
+			desk_draw_first_letter(b->cr, w, h);
+		}
 		cairo_restore(b->cr);
 		struct wlr_scene_tree *at = sp->node ? sp->node->node.parent : server->layer_top;
 		scene_put(&sp->node, at, b, bx, by, NULL);
@@ -22730,6 +22970,57 @@ static void relight_tick(struct desk_server *server)
 			return;
 		}
 		lids_paint(server, lids_open_at(q));
+		server_schedule_frames(server);
+	}
+}
+
+/* A theme's wood, traced with the lamp up: the desk works in the old one
+ * meanwhile (as on a first start, with the letter that says so), and the
+ * new one comes in under the old as the old is let go (theme_veil_lay, theme_tick).
+ * Its room kept from the last time (draw.c keeps one for each wood), that
+ * is a second or two; the first time, a minute or so. With a relight under
+ * way, that is let finish in the new wood instead. */
+static void theme_wood_in(struct desk_server *server)
+{
+	if (server->relight || gfx_flat() || locked(server) || server->boot_on) {
+		relight_begin(server);
+		return;
+	}
+	theme_veil_lay(server);   /* (before anything is drawn in the new wood) */
+	wood_apply(server);
+	gfx_switch(server);
+	server->theme_tracing = true;
+	server->theme_trace_t0 = monotonic_sec();
+	server->theme_trace_real0 = real_sec();
+	server_schedule_frames(server);
+}
+
+static void theme_tick(struct desk_server *server)
+{
+	double now = monotonic_sec();
+	if (server->theme_tracing) {
+		bool ready = desk_scene_ready(server->desk_w, server->desk_h);
+		if (ready && server->icons_shown) {
+			server->theme_tracing = false;
+			/* (and the old room let go of, from as far as it had gone) */
+			server->theme_veil_t0 = now - server->theme_veil_k * DESK_THEME_CHANGE_S;
+			wlr_log(WLR_INFO, "the desk is made in %s's wood (%.1f s)", desk_theme_now()->name,
+				real_sec() - server->theme_trace_real0);
+		}
+		first_letter_tick(server, 1.0);
+	}
+	if ((server->theme_veil[0] || server->theme_veil[1]) && server->theme_veil_t0 >= 0.0) {
+		double t = (now - server->theme_veil_t0) / DESK_THEME_CHANGE_S;
+		if (t >= 1.0) {
+			theme_veil_drop(server);
+		} else {
+			float a = (float)(0.5 + 0.5 * cos(3.14159265358979 * (t < 0.0 ? 0.0 : t)));
+			for (int i = 0; i < 2; i++) {
+				if (server->theme_veil[i]) {
+					wlr_scene_buffer_set_opacity(server->theme_veil[i], a);
+				}
+			}
+		}
 		server_schedule_frames(server);
 	}
 }
@@ -23596,7 +23887,7 @@ static int tick_cb(void *data)
 	struct desk_server *server = data;
 	prof_report(real_sec());
 	/* the lamp's count, while nothing else is moving (boot_tick, relight_tick) */
-	if (server->boot_on || server->relight) {
+	if (server->boot_on || server->relight || server->theme_tracing) {
 		server_schedule_frames(server);
 	}
 	/* The room is ray traced on a worker. Check first, so that the tick it
@@ -25813,17 +26104,52 @@ static void storm_drop(struct desk_server *server)
 #endif
 }
 
+#ifdef DESK_HAVE_GPU
+/* The theme's light over the desk (theme.h [Light], storm.h): what the
+ * storm's shader is given, and whether there is any to give without a
+ * night or a storm (a morning's sun, petals, snow). */
+static void theme_storm_light(struct desk_storm_light *l)
+{
+	const struct desk_theme *t = desk_theme_now();
+	const struct desk_rgb *c[3] = { &t->shade, &t->lamp, &t->window };
+	float *o[3] = { l->shade, l->lamp, l->window };
+	for (int i = 0; i < 3; i++) {
+		o[i][0] = (float)c[i]->r;
+		o[i][1] = (float)c[i]->g;
+		o[i][2] = (float)c[i]->b;
+	}
+	l->window_k = (float)t->window_k;
+	l->day = t->day ? 1.0f : 0.0f;
+	l->snow = t->snow ? 1.0f : 0.0f;
+	l->petals = t->petals ? 1.0f : 0.0f;
+}
+
+static bool theme_storm_wanted(void)
+{
+	const struct desk_theme *t = desk_theme_now();
+	return (t->day && t->window_k > 0.0) || t->snow || t->petals;
+}
+#endif
+
 static void storm_tick(struct desk_server *server)
 {
 #ifdef DESK_HAVE_GPU
 	struct wlr_output *out = first_output(server);
 	/* (not on a turned screen: the shader draws the panel's own way round) */
-	bool wanted = out && !gfx_flat() && server->layer_storm
-		&& out->transform == WL_OUTPUT_TRANSFORM_NORMAL
-		&& (server->conf.storm || server->conf.night_dark > 0);
-	if (server->storm && (!wanted || desk_storm_output(server->storm) != out
+	bool can = out && !gfx_flat() && server->layer_storm
+		&& out->transform == WL_OUTPUT_TRANSFORM_NORMAL;
+	/* (a theme with none: storm = no) */
+	bool theme_off = desk_theme_explicit() && desk_theme_now()->storm_off;
+	bool wanted = can && !theme_off
+		&& (server->conf.storm || server->conf.night_dark > 0 || theme_storm_wanted());
+	/* not wanted any more, it goes as the light changes, and is let go of
+	 * once it has (desk_storm_present); another screen, or none, at once */
+	if (server->storm && (!can || desk_storm_output(server->storm) != out
 			|| desk_storm_stale(server->storm))) {
 		storm_drop(server);
+	}
+	if (!wanted && !server->storm) {
+		return;
 	}
 	if (wanted && !server->storm) {
 		struct wlr_scene_output *so = wlr_scene_get_scene_output(server->scene, out);
@@ -25839,17 +26165,30 @@ static void storm_tick(struct desk_server *server)
 		return;
 	}
 	const char *test = getenv("DESK_STORM_TEST");
-	struct desk_storm_conf sc = {
+	struct desk_storm_conf sc = {   /* (compared field by field: desk_storm_configure) */
 		.lightning = server->conf.storm,
 		.night = server->conf.night_dark / 100.0,
 		.rain_gain = server->conf.rain_volume / 100.0,
 		.test = test && *test && *test != '0',
 		.rain_sound = server->conf.rain_sound,   /* Red Ronin sound */
 	};
+	/* the theme's night: as dark as desk_night says, by its darkness */
+	double nd = sc.night * desk_theme_now()->darkness;
+	sc.night = nd < 0.0 ? 0.0 : nd > 1.0 ? 1.0 : nd;
+	struct desk_storm_light sl;
+	theme_storm_light(&sl);
+	desk_storm_light(server->storm, &sl);
+	desk_storm_present(server->storm, wanted);
+	if (!wanted || desk_theme_now()->snow) {
+		sc.lightning = false;   /* (a snow night is a still one: no storm in it) */
+	}
 	desk_storm_configure(server->storm, &sc);
 	bool paused = locked(server) || screen_all_dark(server);
 	if (desk_storm_tick(server->storm, monotonic_sec(), paused)) {
 		server_schedule_frames(server);
+	}
+	if (!wanted && !desk_storm_light_moving(server->storm)) {
+		storm_drop(server);   /* gone */
 	}
 #else
 	(void)server;
@@ -27723,7 +28062,9 @@ static void launcher_open(struct desk_server *server)
 		}
 	}
 	if (has_fuzzel) {
-		spawn("fuzzel");
+		/* in the theme's colours (theme_applied wrote them, over your own) */
+		const char *fz = getenv("DESK_FUZZEL_INI");
+		spawn(fz && access(fz, R_OK) == 0 ? "fuzzel --config \"$DESK_FUZZEL_INI\"" : "fuzzel");
 	} else {
 		handle_keybinding(server, XKB_KEY_a, WLR_MODIFIER_LOGO);   /* the bookcase */
 	}
@@ -28133,7 +28474,8 @@ static void ctl_query(struct desk_server *server, FILE *f)
 {
 	struct desk_toplevel *front = view_of_surface(server,
 		server->seat->keyboard_state.focused_surface);
-	fprintf(f, "{\"workspace\":%d,\"previous\":%d,\"tiling\":%s,\"layout\":\"%s\","
+	fprintf(f, "{\"theme\":\"%s\",", desk_theme_now()->id);   /* (themes) */
+	fprintf(f, "\"workspace\":%d,\"previous\":%d,\"tiling\":%s,\"layout\":\"%s\","
 		"\"ratio\":%.3f,\"gap\":%.1f,\"binds\":%d,\"enso\":%d,\"flip\":%s,\"screens\":[",
 		server->ws, server->ws_back, server->tiling ? "true" : "false",
 		tile_layout_name(server->tile_layout), server->tile_ratio, server->tile_gap_pt,
@@ -28188,6 +28530,42 @@ static void ctl_query(struct desk_server *server, FILE *f)
 	fputs("}\n", f);
 }
 
+/* desk-ctl do theme <name>: written into shell.conf, as Shell Settings
+ * would, and read from there at once -- so it is the theme next time too.
+ * With no name: which it is, and which there are. */
+static void shell_conf_poll(struct desk_server *server);
+static bool shell_conf_put(const char *key, const char *value);
+
+static void ctl_theme(struct desk_server *server, const char *arg, FILE *f)
+{
+	while (*arg == ' ') {
+		arg++;
+	}
+	char ids[32][DESK_THEME_ID], id[DESK_THEME_ID], path[512];
+	int n = desk_theme_list(ids, 32);
+	if (!*arg) {
+		fprintf(f, "theme %s\n", desk_theme_now()->id);
+		for (int i = 0; i < n; i++) {
+			fprintf(f, "  %s\n", ids[i]);
+		}
+		return;
+	}
+	if (!desk_theme_id_of(arg, id, sizeof id) || !desk_theme_find(id, path, sizeof path)) {
+		fprintf(f, "error: no theme called \"%s\"; there are", arg);
+		for (int i = 0; i < n; i++) {
+			fprintf(f, "%s %s", i ? "," : "", ids[i]);
+		}
+		fprintf(f, "\n");
+		return;
+	}
+	if (!shell_conf_put("theme", id)) {
+		fprintf(f, "error: shell.conf could not be written\n");
+		return;
+	}
+	shell_conf_poll(server);
+	fprintf(f, "ok\n");
+}
+
 static void ctl_conn_end(struct ctl_conn *c)
 {
 	wl_event_source_remove(c->src);
@@ -28229,6 +28607,9 @@ static int ctl_readable(int fd, uint32_t mask, void *data)
 		}
 	} else if (!strncmp(cmd, "tool ", 5)) {
 		ctl_tool(c->server, cmd + 5, f);   /* Red Ronin: the study's tools */
+	} else if (!strncmp(cmd, "do theme", 8) && (!cmd[8] || cmd[8] == ' ')) {
+		/* (themes: not a key bind's action, so not tile.c's) */
+		ctl_theme(c->server, cmd + 8, f);
 	} else if (!strncmp(cmd, "do ", 3)) {
 		struct tile_action a;
 		char why[200];
@@ -29458,6 +29839,12 @@ static void lock_key(struct desk_server *server, struct xkb_state *xkb, uint32_t
 }
 
 /* Once a frame while something about the door is moving. */
+static int lock_fx_timer_cb(void *data)
+{
+	server_schedule_frames(data);
+	return 0;
+}
+
 static void lock_tick(struct desk_server *server)
 {
 	if (!locked(server)) {
@@ -29535,11 +29922,23 @@ static void lock_tick(struct desk_server *server)
 		struct desk_lock_look lk;
 		lock_look(server, &lk);
 		if (desk_lock_fx_wanted(&lk.mood) && !gfx_flat()) {
-			if (real_sec() - server->lock_fx_at >= lock_fx_period(server)) {
+			double period = lock_fx_period(server);
+			bool calm = desk_lock_fx_calm(&lk.mood);
+			if (calm) {
+				period = fmax(period, 1.0 / 15.0);   /* (a few slow flakes) */
+			}
+			if (real_sec() - server->lock_fx_at >= period) {
 				double op = server->lock_node ? server->lock_node->opacity : 1.0;
 				paint_lock_fx(server, &lk, op);
 			}
-			server_schedule_frames(server);
+			if (calm && server->lock_fx_timer) {
+				/* not a frame every refresh for them: the next when it is due */
+				double wait = server->lock_fx_at + period - real_sec();
+				wl_event_source_timer_update(server->lock_fx_timer,
+					wait > 0.001 ? (int)ceil(wait * 1000.0) : 1);
+			} else {
+				server_schedule_frames(server);
+			}
 		}
 	}
 }
@@ -39984,6 +40383,7 @@ static void output_frame_work(struct desk_server *server)
 	TICK_T(memo_tick, memo_tick(server));
 	TICK_T(boot_tick, boot_tick(server));
 	TICK_T(relight_tick, relight_tick(server));
+	TICK_T(theme_tick, theme_tick(server));
 	TICK_T(mat_roll_tick, mat_roll_tick(server));
 	TICK_T(lock_tick, lock_tick(server));
 	TICK_T(show_tick, show_tick(server));
@@ -42778,6 +43178,7 @@ int main(int argc, char **argv)
 	desk_occasion_init(loop, occasion_changed_cb, &server);
 	server.cc_timer = wl_event_loop_add_timer(loop, console_live_cb, &server);
 	server.slide_timer = wl_event_loop_add_timer(loop, slide_timer_cb, &server);
+	server.lock_fx_timer = wl_event_loop_add_timer(loop, lock_fx_timer_cb, &server);
 	server.slide_of = -1;
 	server.drun_timer = wl_event_loop_add_timer(loop, drun_timer_cb, &server);
 	server.drun_of = -1;

@@ -6,7 +6,8 @@
  * SIGUSR1 opens a second toplevel, titled TITLE + "dlg", with the first as
  * its parent -- as a file chooser or a Save As dialog comes up; it is its
  * own size (420x180) unless told one, and the next SIGUSR1, or the desk's
- * close, takes it down again as a dialog's OK does (rr/dialogs). SIGURG
+ * close, takes it down again as a dialog's OK does (rr/dialogs); SIGWINCH
+ * puts up a dialog of that dialog, TITLE + "sub", and takes it down. SIGURG
  * puts up a menu (an xdg_popup, 200x150, at 40,40 of the first) and takes
  * it down on the next. SIGUSR2
  * takes the first one off the screen (a null buffer) and, on the next
@@ -66,7 +67,7 @@ static struct wl_shm *shm;
 static struct xdg_wm_base *wm_base;
 static int sigpipe[2] = { -1, -1 };
 static volatile sig_atomic_t got_usr1, got_usr2, got_term, got_hup, got_alrm, got_urg, got_ttin,
-	got_ttou;
+	got_ttou, got_winch;
 static struct wl_seat *seat;
 static bool echo_states;   /* "echo": asks again for what it is told it is */
 static int dlg_w = 420, dlg_h = 180;   /* "dlg=WxH": the dialog's own size */
@@ -83,6 +84,8 @@ static void on_signal(int sig)
 		got_alrm = 1;
 	} else if (sig == SIGURG) {
 		got_urg = 1;
+	} else if (sig == SIGWINCH) {
+		got_winch = 1;
 	} else if (sig == SIGTTIN) {
 		got_ttin = 1;
 	} else if (sig == SIGTTOU) {
@@ -363,6 +366,7 @@ int main(int argc, char **argv)
 	sigaction(SIGHUP, &sa, NULL);
 	sigaction(SIGALRM, &sa, NULL);
 	sigaction(SIGURG, &sa, NULL);
+	sigaction(SIGWINCH, &sa, NULL);
 	sigaction(SIGTTIN, &sa, NULL);
 	sigaction(SIGTTOU, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
@@ -374,7 +378,7 @@ int main(int argc, char **argv)
 		fprintf(stderr, "rr-tile-client: the compositor lacks wl_shm or xdg_wm_base\n");
 		return 1;
 	}
-	struct win main_w = { 0 }, dlg = { 0 }, menu = { 0 };
+	struct win main_w = { 0 }, dlg = { 0 }, menu = { 0 }, sub = { 0 };
 	win_up(&main_w, title, NULL);
 	char dlg_title[128];
 	snprintf(dlg_title, sizeof dlg_title, "%sdlg", title);
@@ -385,10 +389,30 @@ int main(int argc, char **argv)
 				dlg.dialog = true;
 				win_up(&dlg, dlg_title, &main_w);
 			} else {
+				if (sub.surface) {
+					win_down(&sub);
+				}
 				win_down(&dlg);
 			}
 		}
+		if (got_winch) {
+			got_winch = 0;
+			if (dlg.surface && !sub.surface) {
+				char sub_title[136];
+				snprintf(sub_title, sizeof sub_title, "%ssub", title);
+				sub.dialog = true;
+				win_up(&sub, sub_title, &dlg);
+			} else if (sub.surface) {
+				win_down(&sub);
+			}
+		}
+		if (sub.surface && sub.close_asked) {
+			win_down(&sub);
+		}
 		if (dlg.surface && dlg.close_asked) {
+			if (sub.surface) {
+				win_down(&sub);
+			}
 			win_down(&dlg);
 		}
 		if (got_urg) {

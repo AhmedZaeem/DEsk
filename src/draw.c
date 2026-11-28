@@ -13309,8 +13309,34 @@ static void paper_age_coarse(cairo_t *cr, double w, double h, unsigned seed, dou
 		return;
 	}
 	cairo_surface_t *s = NULL;
-	if (g_age_hold_w && g_age_held.s && g_age_held.w == g_age_hold_w && g_age_held.h == g_age_hold_h
-		&& g_age_held.seed == seed && g_age_held.years == years) {
+	/* ---- rr/glitch: the age of the last few sheets, kept ----
+	 * A window's paper is drawn again whole on every change of focus, of
+	 * title (a browser's, every page), and for every sheet the tiling moves
+	 * when a window opens; working its age out again each time was half of
+	 * all that (2026-11-28, sampled: 20 ms of a 36 ms frame at 2560x1440).
+	 * The same sheet at the same size ages the same: kept, the last few. */
+	enum { AGE_KEPT = 6 };
+	static _Thread_local struct {
+		cairo_surface_t *s;
+		double w, h;
+		unsigned seed;
+		double years;
+		unsigned used;
+	} kept[AGE_KEPT];
+	static _Thread_local unsigned kept_clock;
+	double kw = aw, kh = ah;
+	for (int i = 0; i < AGE_KEPT && !s; i++) {
+		if (kept[i].s && kept[i].w == kw && kept[i].h == kh && kept[i].seed == seed
+			&& kept[i].years == years) {
+			kept[i].used = ++kept_clock;
+			s = cairo_surface_reference(kept[i].s);
+		}
+	}
+	/* ---- end rr/glitch ---- */
+	if (s) {
+		/* (kept: rr/glitch) */
+	} else if (g_age_hold_w && g_age_held.s && g_age_held.w == g_age_hold_w
+		&& g_age_held.h == g_age_hold_h && g_age_held.seed == seed && g_age_held.years == years) {
 		s = cairo_surface_reference(g_age_held.s);
 	} else {
 		s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sw, sh);
@@ -13328,6 +13354,25 @@ static void paper_age_coarse(cairo_t *cr, double w, double h, unsigned seed, dou
 			g_age_held.seed = seed;
 			g_age_held.years = years;
 		}
+		/* rr/glitch: and kept, in the place of the one wanted longest ago */
+		int slot = 0;
+		for (int i = 1; i < AGE_KEPT; i++) {
+			if (!kept[i].s || (kept[slot].s && kept[i].used < kept[slot].used)) {
+				slot = i;
+				if (!kept[i].s) {
+					break;
+				}
+			}
+		}
+		if (kept[slot].s) {
+			cairo_surface_destroy(kept[slot].s);
+		}
+		kept[slot].s = cairo_surface_reference(s);
+		kept[slot].w = kw;
+		kept[slot].h = kh;
+		kept[slot].seed = seed;
+		kept[slot].years = years;
+		kept[slot].used = ++kept_clock;
 	}
 	cairo_save(cr);
 	cairo_rectangle(cr, 0, 0, w, h);
@@ -20529,6 +20574,90 @@ static bool held_light_whole_target(cairo_t *cr, int dw, int dh)
 	return whole;
 }
 
+/* ---- rr/glitch: the held book's light, kept, laid through a clip ----
+ * The leaf going over is lit as the book under it is, through the leaf's
+ * own outline; the light was filled a pixel at a time through that clip on
+ * every frame of every turn -- a third of the desk's thread while the All
+ * Apps book was being leafed through (2026-11-28, sampled: 362 of 1120
+ * samples, frames of 50 to 135 ms at 2560x1440). The light on the face
+ * does not change as the leaf turns, only the window of it the leaf's
+ * sprite is: so it is filled once at the scale the sprite is drawn at,
+ * onto clear, and laid through the clip at the sprite's offset -- a whole
+ * number of pixels, or it is filled as before. The shade and the shine are
+ * kept as one: laid over in turn or laid over together, OVER is the same. */
+static void held_face_light_through(cairo_t *cr, const struct turn3 *t, double x, double y,
+	double w, double h, double foot)
+{
+	static _Thread_local struct {
+		cairo_surface_t *s;
+		double xx, yy;
+		int bx, by;
+		struct turn3 t;
+		double r[5];
+	} kept;
+	cairo_matrix_t m;
+	cairo_get_matrix(cr, &m);
+	cairo_surface_t *dst = cairo_get_target(cr);
+	if (m.xy != 0.0 || m.yx != 0.0 || m.xx <= 0.0 || m.yy <= 0.0
+		|| fabs(m.x0 - round(m.x0)) > 1e-6 || fabs(m.y0 - round(m.y0)) > 1e-6
+		|| cairo_surface_get_type(dst) != CAIRO_SURFACE_TYPE_IMAGE
+		|| cairo_get_operator(cr) != CAIRO_OPERATOR_OVER) {
+		held_face_light(cr, t, x, y, w, h, foot);
+		return;
+	}
+	double dxo = 0.0, dyo = 0.0;
+	cairo_surface_get_device_offset(dst, &dxo, &dyo);
+	if (dxo != 0.0 || dyo != 0.0) {
+		held_face_light(cr, t, x, y, w, h, foot);
+		return;
+	}
+	double r[5] = { x, y, w, h, foot };
+	if (!kept.s || kept.xx != m.xx || kept.yy != m.yy || memcmp(&kept.t, t, sizeof *t) != 0
+		|| memcmp(kept.r, r, sizeof r) != 0) {
+		if (kept.s) {
+			cairo_surface_destroy(kept.s);
+			kept.s = NULL;
+		}
+		/* the face's quad at the scale, from the origin: what it covers */
+		double qx0 = 1e30, qy0 = 1e30, qx1 = -1e30, qy1 = -1e30;
+		const double cx[4] = { x, x + w, x + w, x }, cy[4] = { y, y, y + h, y + h };
+		for (int i = 0; i < 4; i++) {
+			double px, py;
+			turn3_point(t, cx[i], cy[i], &px, &py, NULL);
+			qx0 = fmin(qx0, px * m.xx);
+			qy0 = fmin(qy0, py * m.yy);
+			qx1 = fmax(qx1, px * m.xx);
+			qy1 = fmax(qy1, py * m.yy);
+		}
+		int bx = (int)floor(qx0) - 2, by = (int)floor(qy0) - 2;
+		int bw = (int)ceil(qx1) + 2 - bx, bh = (int)ceil(qy1) + 2 - by;
+		if (bw < 1 || bh < 1 || (long)bw * bh > 16L << 20) {
+			held_face_light(cr, t, x, y, w, h, foot);
+			return;
+		}
+		cairo_surface_t *ls = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, bw, bh);
+		cairo_t *lc = cairo_create(ls);
+		cairo_translate(lc, -bx, -by);
+		cairo_scale(lc, m.xx, m.yy);
+		held_face_light(lc, t, x, y, w, h, foot);
+		cairo_destroy(lc);
+		cairo_surface_flush(ls);
+		kept.s = ls;
+		kept.xx = m.xx;
+		kept.yy = m.yy;
+		kept.bx = bx;
+		kept.by = by;
+		kept.t = *t;
+		memcpy(kept.r, r, sizeof r);
+	}
+	cairo_save(cr);
+	cairo_identity_matrix(cr);
+	cairo_set_source_surface(cr, kept.s, kept.bx + round(m.x0), kept.by + round(m.y0));
+	cairo_paint(cr);
+	cairo_restore(cr);
+}
+/* ---- end rr/glitch ---- */
+
 static void held_face_light_kept(cairo_t *cr, const struct turn3 *t, double x, double y,
 	double w, double h, double foot)
 {
@@ -23806,11 +23935,13 @@ static void book_draw_flat_parts(cairo_t *cr, int w, int h, const struct desk_bo
 	cairo_line_to(cr, g.gx, g.py1);
 	cairo_stroke(cr);
 	cairo_restore(cr);
-	book_tabs(cr, w, h, &g, lk, frac > 0.5 ? n + 1 : n);
+	/* rr/glitch: the tabs over the leaf going over, not under it (as
+	 * desk_draw_book_leaf lays them) */
 	if (frac > 0.0005 && !(parts & BOOK_FLAT_NOLEAF)) {
 		double t = frac * frac * (3.0 - 2.0 * frac);
 		book_leaf(cr, w, h, &g, lk, n, M_PI * t);
 	}
+	book_tabs(cr, w, h, &g, lk, frac > 0.5 ? n + 1 : n);
 	book_ribbon(cr, &g);
 	book_cands(cr, &g, lk);
 }
@@ -24692,6 +24823,50 @@ void desk_draw_book_leaf(cairo_t *cr, int w, int h, const struct desk_book_look 
 		warp_paint(cr, top, r[0], r[1], k, &held, 1.0);
 		cairo_surface_destroy(top);
 	}
+	/* ---- rr/glitch: the thumb index over the leaf as it lifts ----
+	 * The tabs stand out of the fore edge of every leaf; the leaf going
+	 * over was laid on them, and as each turn set off the whole index went
+	 * out under paper for a frame or three and came back (2026-11-28, the
+	 * owner: "glitches when I use the All Apps book"). Where the leaf lies
+	 * over them, they are drawn again on it, as the ribbon is. */
+	double tx0 = 1e30, ty0 = 1e30, tx1 = -1e30, ty1 = -1e30;
+	for (int ti = 0; ti < DESK_BOOK_TABS; ti++) {
+		double tr[4];
+		book_tab_rect(&g, ti, tr);
+		tx0 = fmin(tx0, tr[0] - tr[2] * 0.25);
+		ty0 = fmin(ty0, tr[1]);
+		tx1 = fmax(tx1, tr[0] + tr[2] + g.bw * 0.012);
+		ty1 = fmax(ty1, tr[1] + tr[3]);
+	}
+	double lx0 = 1e30, lx1 = -1e30;
+	for (int i = 0; i < 4; i++) {
+		lx0 = fmin(lx0, q[i][0]);
+		lx1 = fmax(lx1, q[i][0]);
+	}
+	tx0 = fmax(tx0, lx0);
+	tx1 = fmin(tx1, lx1);
+	double tb[4] = { floor(tx0) - 2.0, floor(ty0) - 2.0, ceil(tx1 - tx0) + 4.0,
+		ceil(ty1 - ty0) + 4.0 };
+	int tw = (int)ceil(tb[2] * k), tht = (int)ceil(tb[3] * k);
+	if (tx1 > tx0 && tw >= 2 && tht >= 2) {
+		const struct book_index *bi = book_index(w, h, lk->query);
+		double frac = clampf(lk->page, 0.0, fmax(bi->spreads - 1, 0)) - n;
+		cairo_surface_t *tabs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, tht);
+		cairo_t *c = cairo_create(tabs);
+		cairo_scale(c, k, k);
+		cairo_translate(c, -tb[0], -tb[1]);
+		cairo_move_to(c, q[0][0], q[0][1]);
+		for (int i = 1; i < 4; i++) {
+			cairo_line_to(c, q[i][0], q[i][1]);
+		}
+		cairo_close_path(c);
+		cairo_clip(c);
+		book_tabs(c, w, h, &g, lk, frac > 0.5 ? n + 1 : n);
+		cairo_destroy(c);
+		warp_paint(cr, tabs, tb[0], tb[1], k, &held, 1.0);
+		cairo_surface_destroy(tabs);
+	}
+	/* ---- end rr/glitch ---- */
 	/* and the lamps' light on the face, over the leaf and what is on it
 	 * (the book under it has its own) */
 	cairo_save(cr);
@@ -24701,7 +24876,7 @@ void desk_draw_book_leaf(cairo_t *cr, int w, int h, const struct desk_book_look 
 	}
 	cairo_close_path(cr);
 	cairo_clip(cr);
-	held_face_light(cr, &t, g.bx, g.by, g.bw, g.bh, 0.06);
+	held_face_light_through(cr, &t, g.bx, g.by, g.bw, g.bh, 0.06);   /* rr/glitch */
 	cairo_restore(cr);
 	g_light = lamp_was;
 }

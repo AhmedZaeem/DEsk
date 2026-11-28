@@ -1400,6 +1400,20 @@ cmp -s "$sk/fuzzel.ini" "$isod/../fuzzel.ini" && ! grep -qE 'dolphin|chromium|bt
 	&& pass "the ISO's shell.conf is the workstation's, less the programs it does not ship" \
 	|| fail "ISO skel shell.conf or fuzzel.ini drifted from packaging/redronin"
 # --- end ISO ---
+# ---- a session ended while the room is still being made (base bug: SIGFPE in
+# room_build_now dividing by the films' size on pixman, where there are none) ----
+for t in 3 8; do
+	XDG_CACHE_HOME=/tmp/desk-cache-cold-$t; rm -rf "$XDG_CACHE_HOME"; mkdir -p "$XDG_CACHE_HOME"
+	XDG_CACHE_HOME=$XDG_CACHE_HOME DESK_TEST_NO_POWER=1 desk --headless --size 1600x1000 \
+		> /out/desk-cold-$t.log 2>&1 &
+	cold=$!
+	sleep "$t"; kill -TERM "$cold" 2>/dev/null; wait "$cold"; rc=$?
+	[ "$rc" -lt 128 ] || [ "$rc" -eq 143 ] && ! grep -q -i 'arithmetic\|segfault' /out/desk-cold-$t.log \
+		&& pass "ended $t s into a first room's making: out cleanly (exit $rc)" \
+		|| fail "ended $t s into the room's making: exit $rc"
+	rm -rf "$XDG_CACHE_HOME"
+done
+XDG_CACHE_HOME=/tmp/desk-cache
 # ---- Red Ronin sound: the chimes and the rain's options, on a desk of their
 # own with a session bus for the post box (sound-post.sh) ----
 if command -v dbus-run-session >/dev/null 2>&1 && command -v busctl >/dev/null 2>&1; then

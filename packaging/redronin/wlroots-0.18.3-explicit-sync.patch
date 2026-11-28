@@ -1,7 +1,52 @@
---- a/types/wlr_linux_drm_syncobj_v1.c	2025-10-23 13:00:25.000000000 +0300
-+++ b/types/wlr_linux_drm_syncobj_v1.c	2026-11-25 23:50:18.907288763 +0200
-@@ -212,15 +212,20 @@
- 	surface_commit_destroy(commit);
+--- a/types/wlr_linux_drm_syncobj_v1.c
++++ b/types/wlr_linux_drm_syncobj_v1.c
+@@ -25,7 +25,11 @@
+ };
+ 
+ struct wlr_linux_drm_syncobj_surface_v1_commit {
+-	struct wlr_linux_drm_syncobj_surface_v1 *surface;
++	// DEsk/Red Ronin: the wl_surface, not the syncobj surface: a client may
++	// destroy its wp_linux_drm_syncobj_surface_v1 while a commit still waits
++	// on its acquire point, which freed it under this pointer (upstream 0.18;
++	// seen as a crash in wlr_surface_unlock_cached when the window went)
++	struct wlr_surface *surface;
+ 	struct wlr_drm_syncobj_timeline_waiter waiter;
+ 	uint32_t cached_seq;
+ 
+@@ -191,14 +195,22 @@
+ 	return surface;
+ }
+ 
+-static void surface_commit_destroy(struct wlr_linux_drm_syncobj_surface_v1_commit *commit) {
+-	wlr_surface_unlock_cached(commit->surface->surface, commit->cached_seq);
++static void surface_commit_free(struct wlr_linux_drm_syncobj_surface_v1_commit *commit) {
+ 	wl_list_remove(&commit->surface_destroy.link);
+ 	wl_list_remove(&commit->waiter_ready.link);
+ 	wlr_drm_syncobj_timeline_waiter_finish(&commit->waiter);
+ 	free(commit);
+ }
+ 
++static void surface_commit_destroy(struct wlr_linux_drm_syncobj_surface_v1_commit *commit) {
++	struct wlr_surface *surface = commit->surface;
++	uint32_t seq = commit->cached_seq;
++	surface_commit_free(commit);
++	// (last: unlocking may commit the cached state, and that may destroy
++	// another commit of this surface's -- not this one, already gone)
++	wlr_surface_unlock_cached(surface, seq);
++}
++
+ static void surface_commit_handle_waiter_ready(struct wl_listener *listener, void *data) {
+ 	struct wlr_linux_drm_syncobj_surface_v1_commit *commit =
+ 		wl_container_of(listener, commit, waiter_ready);
+@@ -209,18 +221,26 @@
+ 		void *data) {
+ 	struct wlr_linux_drm_syncobj_surface_v1_commit *commit =
+ 		wl_container_of(listener, commit, surface_destroy);
+-	surface_commit_destroy(commit);
++	// DEsk/Red Ronin: the surface is going, and its cached states with it
++	// (surface_handle_resource_destroy destroys them, locked or not): not
++	// unlocked, which would apply a cached state to a surface being destroyed
++	surface_commit_free(commit);
  }
  
 -// Block the surface commit until the fence materializes
@@ -27,7 +72,7 @@
  		return true;
  	}
  
-@@ -233,7 +238,7 @@
+@@ -233,12 +253,12 @@
  	struct wl_display *display = wl_client_get_display(client);
  	struct wl_event_loop *loop = wl_display_get_event_loop(display);
  	if (!wlr_drm_syncobj_timeline_waiter_init(&commit->waiter, timeline, point,
@@ -36,7 +81,13 @@
  		free(commit);
  		return false;
  	}
-@@ -250,6 +255,78 @@
+ 
+-	commit->surface = surface;
++	commit->surface = surface->surface;
+ 	commit->cached_seq = wlr_surface_lock_pending(surface->surface);
+ 
+ 	commit->waiter_ready.notify = surface_commit_handle_waiter_ready;
+@@ -250,6 +270,78 @@
  	return true;
  }
  
@@ -115,7 +166,7 @@
  static void surface_handle_client_commit(struct wl_listener *listener,
  		void *data) {
  	struct wlr_linux_drm_syncobj_surface_v1 *surface =
-@@ -300,6 +377,14 @@
+@@ -300,6 +392,14 @@
  		wl_resource_post_no_memory(surface->resource);
  		return;
  	}

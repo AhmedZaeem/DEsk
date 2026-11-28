@@ -11,7 +11,7 @@ and the paper winds on to the next one.
 | | Lesson | What it waits for |
 |---|---|---|
 | 壱 | Open a terminal | a terminal's window coming onto the desk (any of the usual terminals, or the window that follows the terminal bind) |
-| 弐 | Call the launcher | the launcher action (a lone Super tap, or its bind) |
+| 弐 | Call the launcher | the launcher action (its bind, Super+D; a lone Super tap too with `super_tap = launcher`) |
 | 参 | Share the table | two windows sharing the screen, then a `layout` or `split` |
 | 四 | Move your eyes | a `focus` / `cyclenext` with two windows open (the note says focus also follows the pointer) |
 | 五 | Walk the rooms | another workspace, back home, and a window sent with `movetoworkspace(silent)` |

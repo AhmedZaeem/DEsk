@@ -79,7 +79,7 @@ These stay out of the tiling and float:
 - folded, fullscreen and opened-out (maximised) sheets;
 - sheets you float yourself.
 
-A program that asks for its own window maximised (kitty does, when the size it remembers is too big) is tiled instead; the maximise key still opens a sheet out. A tiled sheet floats only when you ask: `float`, a Super drag let go away from the other sheets, or one of its edges really pulled (more than 12 points, two and a half times that with a finger; a click on an edge, or a hand's jitter, leaves it tiled, and the edge does not jump when it goes). Dragged by its heading (the desk's, or the program's own, with any button), it goes back into the tiling where you let it go -- over another tiled sheet, the two change places -- unless you lay it at an edge. A program asking by itself to be moved, pulled to a size or opened out does not take a tiled sheet out of the tiling; its own maximise button, a double click on its tabs or header bar -- asked for within half a second of a press on it, or a key typed in it -- opens it out as asked; and an X11 program asking for another size is kept to its tile. Dragging the sheet seen of a group takes that sheet out of the group (the group stays in its tile). Whenever a sheet leaves the tiling the log says why ("... leaves the tiling: floated (float)"). In `monocle`, focus left/up and right/down go through the sheets in order. A window that asks for attention (a link opening in the browser) takes the desk to its stack.
+A program that asks for its own window maximised (kitty does, when the size it remembers is too big) is tiled instead; the maximise key still opens a sheet out. A tiled sheet floats only when you ask: `float`, a Super drag let go away from the other sheets, or one of its edges really pulled (more than 12 points, two and a half times that with a finger; a click on an edge, or a hand's jitter, leaves it tiled, and the edge does not jump when it goes). Dragged by its heading (the desk's, or the program's own, with any button), it goes back into the tiling where you let it go: over another tiled sheet of the screen it came from, the two change places; over a tiled sheet of another screen, it goes into that sheet's place (which moves one on), in the stack that screen shows, and the screen it left closes up; anywhere else on a screen, back into the tiling of that screen. Laid at an edge where no tiled sheet is, it is laid there. A program asking by itself to be moved, pulled to a size or opened out does not take a tiled sheet out of the tiling; its own maximise button, a double click on its tabs or header bar -- asked for within half a second of a press on it, or a key typed in it -- opens it out as asked; and an X11 program asking for another size is kept to its tile. Dragging the sheet seen of a group takes that sheet out of the group (the group stays in its tile). Whenever a sheet leaves the tiling the log says why ("... leaves the tiling: floated (float)"). In `monocle`, focus left/up and right/down go through the sheets in order. A window that asks for attention (a link opening in the browser) takes the desk to its stack.
 `tiling off` puts every sheet back where it was before tiling took it.
 
 ## A double click on a heading
@@ -113,7 +113,7 @@ With `bind_defaults = redronin`, or a `bindm` line:
 
 | | |
 | --- | --- |
-| Super + left button | takes any sheet wherever the hand is on it. A tiled one is lifted out of the tiling once it moves; let go over another tiled sheet, the two **change places**; let go anywhere else, it floats there. |
+| Super + left button | takes any sheet wherever the hand is on it. A tiled one is lifted out of the tiling once it moves; let go over another tiled sheet, the two **change places** (on another screen: it goes into that sheet's place, as with the heading); let go anywhere else, it floats there. |
 | Super + right button | sizes it. A loose sheet from the corner nearest the hand; a tiled one by its split, which follows the hand (in `centered`, the split on the hand's side). |
 
 While a tiled sheet is carried over another, the one it would change
@@ -140,10 +140,50 @@ drawn); `none` lays it nowhere. Picking it up again puts it back at the size
 it was.
 
 By the keys, `snap left|right|up|down` (Super+Ctrl+arrows) does the same to
-the sheet in front, a tiled one floated first: Left lays it on the left
-half, again on the left third, again on two thirds, then the half again;
-Right the same on the right; Up opens it out; Down puts it back as it was
-before, or into the middle of the screen.
+a loose sheet in front: Left lays it on the left half, again on the left
+third, again on two thirds, then the half again; Right the same on the
+right; Up opens it out; Down puts it back as it was before, or into the
+middle of the screen. A tiled sheet is not floated by them: the same keys
+size it by its split, 40 points a time, Right and Down wider and taller,
+Left and Up narrower and shorter (as Hyprland's `resizeactive`). Only the
+layout's first split is sized: on a landscape screen Left and Right, on
+the turned one Up and Down; the other two do nothing there.
+
+## Moving and sizing by the keys alone
+
+Every move a hand makes with the mouse has a key, and the tiling stays
+whole after each (`tests/redronin/headless.sh`, the rr/tile2 block, checks
+it on three screens, one turned):
+
+- `move left|right|up|down` (Super+Shift+arrows or H J K L): a tiled sheet
+  changes places with the one that way. With none that way on its screen,
+  it goes to the next screen that way, into the tiling beside the nearest
+  sheet there: just before or just after it in the order, whichever place
+  that screen's layout puts nearer the edge it came in by (moving right,
+  the left edge; on a screen standing up, in dwindle or columns alike), in
+  the stack that screen shows; the screen it left closes up. A floating sheet goes 40 points that way at once (a held key
+  repeats); `move left 8` (Super+Alt+H J K L, Super+Alt+Shift+arrows) goes
+  8, for the last few pixels. Its heading never goes off the screens.
+- `movetoscreen DIR` (Super+Ctrl+Shift+arrows): to the screen that way, the
+  newest sheet in its tiling there (or in the middle, floating).
+- `float` (Super+Shift+V): a tiled sheet out of the tiling; a sheet out of
+  it -- floating, laid on a half, or opened out (a double click on its
+  heading) -- back into its tile, with the one key.
+- `snap DIR` (Super+Ctrl+arrows): a loose sheet snapped to a half, a third,
+  opened out or back; a tiled one sized by its split.
+- `resize W H` (Super+minus / equal, with Shift taller / shorter): a
+  floating sheet that much bigger, a tiled one by its split.
+- `center` (Super+Alt+C), `pin` (Super+P), `fullscreen` (Super+F),
+  `maximize` (Super+Shift+F), `movetoworkspace N` (Super+Shift+N; with Alt,
+  staying), `pseudo` (Super+Shift+P, Super+U), `togglegroup` (Super+G).
+
+A sheet moved, sent or sized by these keys is ringed along its margin by
+four brush strokes in the seal's vermilion -- the drop target's ring, not
+sunk -- while Super is held, and 0.9 s after the last key; then it is gone.
+`desk-ctl query` gives it as `kb_mark`. Nothing glows, pulses or fades.
+
+Super on its own does nothing in the Red Ronin set (`super_tap = none`):
+the launcher is Super+D. `super_tap = launcher` brings the tap back.
 
 ## Window rules
 
@@ -158,7 +198,16 @@ A rule is `MATCH , EFFECT, EFFECT ...`, the fields split at commas. A comma
 inside a pattern's `{2,3}` or `[,;]` belongs to the pattern; anywhere else
 in a pattern write it `\,` (`title:^Save\, please$`). The match is `app_id:REGEX`
 and/or `title:REGEX` (POSIX extended, matching anywhere unless anchored;
-Hyprland's `class:` and `initialTitle:` are read as the same). Every rule
+Hyprland's `class:` and `initialTitle:` are read as the same). `app_id:`
+matches if any of the window's names does: its Wayland app_id (what
+`kitty --class NAME` or `foot --app-id NAME` sets), an X11 window's class
+and instance, and the id of the desktop file it was found to be
+(`org.gnome.Nautilus`, say). So `app_id:^kitty-float$` matches
+`kitty --class kitty-float`, which has no desktop file of its own (before
+2026-11-28 only the desktop id was tried, and that rule never matched).
+A pattern is searched for in each of those names, not matched whole, so
+anchor it: `app_id:steam` also hits a game's `steam_app_1234` and the
+desktop id `com.valvesoftware.Steam`; `app_id:^steam$` hits Steam alone. Every rule
 that matches a window is applied when it comes up, in order, a later one
 winning where they disagree. A rule whose regex does not compile is
 reported in the log and left out.
@@ -291,25 +340,30 @@ yours always win. The set matches `~/.config/hypr/ronin-binds.lua`:
 | keys | action |
 | --- | --- |
 | Super+T, Super+Return / Super+E / Super+B | terminal / file manager / browser (the desk's standard programs) |
-| Super+D, Super+Shift+D | the bookcase (apps), the drawer |
+| Super+D, Super+A, Super+Shift+D | the launcher, the bookcase (apps), the drawer (Super alone: nothing) |
+| Super+/ | the key scroll: every key in force, grouped, searchable |
 | Super+Q, Super+F, Super+Shift+F | close, fullscreen, maximise |
 | Super+H J K L (or the arrows) | focus that way |
-| Super+Shift+H J K L (or the arrows), Super+Alt+H J K L | move that way: swap places when tiled; left half, right half, maximise or restore when floating |
+| Super+Shift+H J K L (or the arrows) | move that way: swap places when tiled (across a screen, in beside the one there); 40 pt when floating |
+| Super+Alt+H J K L, Super+Alt+Shift+arrows | the same, 8 pt at a time when floating |
 | Super+Shift+Return | promote to master |
-| Super+Shift+V, Super+W, Super+V | float / tile this sheet; tiling on / off; next layout |
-| Super+minus / equal, Super+Shift+minus / equal | master ratio −/+ 0.05, gaps −/+ 2 pt |
+| Super+Shift+V, Super+W, Super+V, Super+Ctrl+V | float / back into the tiling; tiling on / off; turn the split; next layout |
+| Super+minus / equal, Super+Shift+minus / equal | narrower / wider, shorter / taller (60 pt; a tiled sheet by its split) |
+| Super+Ctrl+minus / equal, Super+Ctrl+Shift+minus / equal | master ratio −/+ 0.05, gaps −/+ 2 pt |
+| Super+Alt+arrows, Super+Ctrl+Shift+arrows | to the screen that way; send the sheet there |
 | Super+1…0, Super+Shift+1…0, Super+Alt+1…0 | go to a stack (on its home screen); send a sheet there and follow; send it there and stay |
 | Super+Ctrl+1…0 | bring a stack to the screen you are on (`bringworkspace N`), its home now |
 | Super+grave, Super+Ctrl+H / L | the previous stack; the stack before / after |
 | Super+Tab, Super+Shift+Tab | next / previous sheet in tiling order |
 | Super+P, Super+Alt+C, Super+M | pin to every stack, centre, fold |
 | Super+Alt+V, Super+N, Super+C | clipboard, post box, Control Panel |
+| Super+Shift+N, Super+Alt+N | a new note (tanzaku); the last thrown away back |
 | Super+Shift+S, Super+Ctrl+Escape, Super+Escape | snip, lock, log out |
 | Super+Shift+R | read shell.conf again |
 | Super+S, Super+Alt+S | let the scratchpad down / draw it up; send a sheet to it |
 | Super+G, Super+] / Super+[ | make a group / undo it; the next / previous sheet of the group |
 | Super+Shift+P (or Super+U, as in Hyprland), Super+Ctrl+C | pseudotile; the centred master layout |
-| Super+Ctrl+Left / Right / Up / Down | snap: left or right half, third, two thirds; opened out; back |
+| Super+Ctrl+Left / Right / Up / Down | snap a loose sheet: left or right half, third, two thirds; opened out; back. A tiled one: narrower, wider, shorter, taller by its split |
 | Super+Ctrl+Shift+H J K L | into the group that way |
 | Super+Ctrl+G, Super+Shift+G, Super+Ctrl+Shift+G | out of the group; lock the group in front; lock every group |
 | Super+Ctrl+Return | swap with the master |
@@ -330,7 +384,7 @@ and Super+Ctrl+H and L still go between stacks.
 `exec CMD`, `none`, `close`, `fullscreen`, `maximize`, `fold`, `float`,
 `pin`, `center`, `promote`, `tiling on|off|toggle`,
 `layout master|dwindle|columns|monocle|next`, `ratio +0.05|0.6`,
-`gap +2|8`, `focus left|right|up|down`, `move left|right|up|down`,
+`gap +2|8`, `focus left|right|up|down`, `move left|right|up|down [POINTS]`,
 `cycle next|prev`, `workspace 1-10|next|prev|previous|special`,
 `movetoworkspace N|special`, `movetoworkspacesilent N|special`, `bringworkspace N`, `terminal`, `browser`,
 `files`, `editor`, `drawer`, `shelf`, `console`, `post`, `lock`,
@@ -395,6 +449,7 @@ running. A bad action prints why on stderr.
 | `double_click_distance` | pixels, `0` … `64` | `6` |
 | `float_snap` | `corners`, `halves`, `none` | `halves` (preset: `corners`) |
 | `bind` | `KEYS ACTION` (repeatable) | |
+| `super_tap` | an action for Super pressed and let go alone, or `none` | `none` |
 
 ## The Red Ronin look
 

@@ -1,6 +1,6 @@
 /* rr/tiling: a bare test window for tests/redronin/headless.sh.
  *
- *   rr-tile-client TITLE
+ *   rr-tile-client TITLE [ssd] [app=APP_ID] ...
  *
  * Puts up one xdg toplevel (app_id rr-tile-client) filled with plain paper.
  * SIGUSR1 opens a second toplevel, titled TITLE + "dlg", with the first as
@@ -50,6 +50,7 @@
 
 static struct zxdg_decoration_manager_v1 *deco_mgr;
 static bool want_ssd;
+static const char *app_id = "rr-tile-client";   /* rr/tile2: app=NAME gives it another */
 static bool dark;   /* "dark" after "ssd": filled as a dark terminal is, not paper */
 
 struct win {
@@ -380,7 +381,7 @@ static void win_up(struct win *v, const char *title, struct win *parent)
 	xdg_surface_add_listener(v->xs, &xs_listener, v);
 	v->top = xdg_surface_get_toplevel(v->xs);
 	xdg_toplevel_add_listener(v->top, &top_listener, v);
-	xdg_toplevel_set_app_id(v->top, "rr-tile-client");
+	xdg_toplevel_set_app_id(v->top, app_id);
 	xdg_toplevel_set_title(v->top, title);
 	if (parent) {
 		xdg_toplevel_set_parent(v->top, parent->top);
@@ -403,6 +404,9 @@ int main(int argc, char **argv)
 	dark = argc > 3 && !strcmp(argv[3], "dark");
 	for (int i = 2; i < argc; i++) {
 		echo_states = echo_states || !strcmp(argv[i], "echo");
+		if (!strncmp(argv[i], "app=", 4)) {
+			app_id = argv[i] + 4;
+		}
 		if (!strncmp(argv[i], "dlg=", 4) && sscanf(argv[i] + 4, "%dx%d", &dlg_w, &dlg_h) != 2) {
 			dlg_w = 420;
 			dlg_h = 180;
@@ -526,7 +530,7 @@ int main(int argc, char **argv)
 				main_w.hidden = false;
 				main_w.configured = false;
 				/* (the unmap reset the toplevel's title and app_id) */
-				xdg_toplevel_set_app_id(main_w.top, "rr-tile-client");
+				xdg_toplevel_set_app_id(main_w.top, app_id);
 				xdg_toplevel_set_title(main_w.top, title);
 				wl_surface_commit(main_w.surface);
 			}

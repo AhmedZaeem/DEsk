@@ -200,7 +200,36 @@ static void binds(void)
 		"super+shift+minus shorter");
 	b = tile_bind_find(&c, TILE_MOD_LOGO | TILE_MOD_CTRL, mkey, 1);
 	CHECK(b && b->action.act == TILE_ACT_RATIO, "super+ctrl+minus ratio");
-	CHECK(c.super_tap_set && c.super_tap.act == TILE_ACT_LAUNCHER, "a tap of super: launcher");
+	CHECK(c.super_tap_set && c.super_tap.act == TILE_ACT_NONE, "a tap of super: nothing (Super+D is the launcher)");
+	/* rr/tile2: the keyboard's window keys */
+	{
+		uint32_t left[] = { XKB_KEY_Left }, hk[] = { XKB_KEY_h }, vk[] = { XKB_KEY_V };
+		b = tile_bind_find(&c, TILE_MOD_LOGO | TILE_MOD_SHIFT, left, 1);
+		CHECK(b && b->action.act == TILE_ACT_MOVE && b->action.dir == TILE_LEFT
+			&& b->action.num == 0.0, "super+shift+left move left");
+		b = tile_bind_find(&c, TILE_MOD_LOGO | TILE_MOD_ALT | TILE_MOD_SHIFT, left, 1);
+		CHECK(b && b->action.act == TILE_ACT_MOVE && b->action.num == 8.0,
+			"super+alt+shift+left a little");
+		b = tile_bind_find(&c, TILE_MOD_LOGO | TILE_MOD_ALT, hk, 1);
+		CHECK(b && b->action.act == TILE_ACT_MOVE && b->action.num == 8.0, "super+alt+h a little");
+		b = tile_bind_find(&c, TILE_MOD_LOGO | TILE_MOD_CTRL, left, 1);
+		CHECK(b && b->action.act == TILE_ACT_SNAP, "super+ctrl+left snap (tiled: narrower)");
+		b = tile_bind_find(&c, TILE_MOD_LOGO | TILE_MOD_CTRL | TILE_MOD_SHIFT, left, 1);
+		CHECK(b && b->action.act == TILE_ACT_TO_SCREEN, "super+ctrl+shift+left to a screen");
+		b = tile_bind_find(&c, TILE_MOD_LOGO | TILE_MOD_SHIFT, vk, 1);
+		CHECK(b && b->action.act == TILE_ACT_FLOAT, "super+shift+v float");
+		struct tile_action ma;
+		CHECK(tile_action_parse("move right 12", &ma, err, sizeof err) && ma.dir == TILE_RIGHT
+			&& ma.num == 12.0, "move right 12");
+		CHECK(tile_action_parse("movewindow l", &ma, err, sizeof err) && ma.dir == TILE_LEFT
+			&& ma.num == 0.0, "movewindow l");
+		CHECK(!tile_action_parse("move right far", &ma, err, sizeof err), "move right far refused");
+		CHECK(!tile_action_parse("move sideways 3", &ma, err, sizeof err), "move sideways refused");
+		b = tile_bind_find(&c, TILE_MOD_LOGO | TILE_MOD_ALT | TILE_MOD_SHIFT, left, 1);
+		char fl[200];
+		tile_bind_format(b, fl, sizeof fl);
+		CHECK(strstr(fl, "move left 8") != NULL, "format [%s]", fl);
+	}
 
 	/* written back as shell.conf has it */
 	char line[400];
@@ -320,6 +349,18 @@ static void test_rr_tiling(void)
 		&& r.fx == (TILE_FX_FLOAT | TILE_FX_SIZE | TILE_FX_CENTER) && r.w == 800 && r.h == 500,
 		"rule fields [%s] [%s] %x", r.app_id, r.title, r.fx);
 	CHECK(tile_rule_matches(&r, "foot", "my scratch pad"), "rule matches");
+	{
+		/* rr/tile2: app_id: matches the window's own app_id, not only its desktop id */
+		struct tile_rule kr, km;
+		CHECK(tile_rule_parse("app_id:^kitty-float$ , float", &kr, err, sizeof err), "kitty-float rule");
+		const char *no_desktop[] = { "", "kitty-float", NULL };
+		CHECK(tile_rules_for_ids(&kr, 1, no_desktop, 3, "~", &km) && (km.fx & TILE_FX_FLOAT),
+			"app_id kitty-float with no desktop file: floated");
+		const char *plain[] = { "kitty", "kitty", NULL };
+		CHECK(!tile_rules_for_ids(&kr, 1, plain, 3, "~", &km), "plain kitty: not floated");
+		const char *by_class[] = { "", NULL, "kitty-float" };
+		CHECK(tile_rules_for_ids(&kr, 1, by_class, 3, "~", &km), "X11 class kitty-float: floated");
+	}
 	CHECK(!tile_rule_matches(&r, "footclient", "scratch pad"), "rule anchored");
 	CHECK(tile_rule_parse("float, class:^(kitty-float)$", &r, err, sizeof err)
 		&& r.fx == TILE_FX_FLOAT, "Hyprland order");

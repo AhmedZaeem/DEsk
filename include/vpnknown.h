@@ -57,6 +57,10 @@ struct vpn_known_up {
 	const char *uuid, *kind, *name, *file;
 };
 bool vpn_known_update(const struct vpn_known_up *up, int nup, const char *const *gone, int ngone,
-	struct vpn_known_rec *out, int max, int *nout);
+	struct vpn_known_rec *out, int max, int *nout, int lock_ms);
+/* lock_ms: how long the lock may be waited for -- the desk (netman.c) about 200 ms, and if it is
+ * held longer nothing is kept this time (the next look keeps it); Settings waits (-1). The file is
+ * written only when the list in it would differ: tunnels that stay up stay where they are, so a
+ * look at two that are up writes nothing. */
 
 #endif

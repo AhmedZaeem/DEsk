@@ -610,7 +610,7 @@ static void refresh_vpn(void)
 	}
 	struct vpn_known_rec rec[VPN_KNOWN_CAP];
 	int nrec = 0;
-	vpn_known_update(up, nup, gone, ngone, rec, VPN_KNOWN_CAP, &nrec);
+	vpn_known_update(up, nup, gone, ngone, rec, VPN_KNOWN_CAP, &nrec, 200);
 	/* the drawer's own picture of them: kept, with where each is on the bus now */
 	g.nvpn = 0;
 	for (int i = 0; i < nrec && g.nvpn < NM_VPNS_MAX; i++) {

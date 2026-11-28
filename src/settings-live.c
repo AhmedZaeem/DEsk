@@ -449,7 +449,7 @@ bool live_net_read(struct live_net *net)
 	}
 	struct vpn_known_rec rec[VPN_KNOWN_CAP];
 	int nrec = 0;
-	vpn_known_update(up, nup, gone, ngone, rec, VPN_KNOWN_CAP, &nrec);
+	vpn_known_update(up, nup, gone, ngone, rec, VPN_KNOWN_CAP, &nrec, -1);
 	net->vpn_known = nrec;
 	for (int k = 0; k < nrec && net->nvpn < LIVE_VPNS; k++) {
 		struct live_vpn v;

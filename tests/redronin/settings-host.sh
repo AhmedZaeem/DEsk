@@ -317,6 +317,33 @@ for size in $sizes; do
 			&& [ "$(settings_pids | wc -w)" = 1 ] \
 			&& pass "Super+I brings the open Settings back, focused, and starts no other" \
 			|| fail "raise: $(win) ($(settings_pids | wc -w) running)"
+		# shell.conf held by another writer: the desk does not wait for it, keeps its line,
+		# writes it once the lock is let go -- but never over a newer word written meanwhile
+		sc="$XDG_CONFIG_HOME/desk/shell.conf"
+		flock "$sc.lock" sleep 3 & hold=$!
+		sleep 0.3
+		t0=$(date +%s%N); dctl do theme yuki >/dev/null; t1=$(date +%s%N)
+		[ $(( (t1 - t0) / 1000000 )) -lt 1500 ] && conf_has theme ronin-night \
+			&& pass "shell.conf locked elsewhere: the desk answers at once and writes nothing yet" \
+			|| fail "locked: $(( (t1 - t0) / 1000000 )) ms, $(grep '^theme' "$sc")"
+		wait "$hold"
+		i=0; while ! conf_has theme yuki && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
+		conf_has theme yuki && pass "and once it is let go, the desk's line is written" \
+			|| fail "queued line: $(grep '^theme' "$sc")"
+		flock "$sc.lock" sleep 3 & hold=$!
+		sleep 0.3
+		dctl do theme sumi >/dev/null
+		sed -i 's/^theme = .*/theme = sakura/' "$sc"   # (Settings' newer word, meanwhile)
+		wait "$hold"; sleep 2.5
+		conf_has theme sakura && pass "a newer word written meanwhile is not written over by the desk's queued one" \
+			|| fail "newer word lost: $(grep '^theme' "$sc")"
+		# and at the end: a line still waiting is written before the desk goes
+		flock "$sc.lock" sleep 0.8 & hold=$!
+		sleep 0.2
+		dctl do theme dojo-morning >/dev/null
+		kill "$desk_pid"; wait "$desk_pid" 2>/dev/null; wait "$hold"
+		conf_has theme dojo-morning && pass "a line waiting when the desk quits is written as it goes" \
+			|| fail "lost at quit: $(grep '^theme' "$sc")"
 	fi
 	grep -c -i -E 'segfault|AddressSanitizer|assert' "$out/desk-$size.log" | grep -q '^0$' \
 		&& pass "$size: no crash in the desk's log" || fail "$size: crash in the log"

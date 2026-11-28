@@ -6,7 +6,9 @@
 #define _GNU_SOURCE
 #include "vpnknown.h"
 
+#include <fcntl.h>
 #include <stdio.h>
+#include <sys/file.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -78,7 +80,7 @@ int main(void)
 	struct vpn_known_up up = { "55555555-0000-4000-8000-000000000005", "vpn",
 		"Evil\t\n66666666-0000-4000-8000-000000000006\twireguard\tForged", "" };
 	int nout = 0;
-	CHECK(vpn_known_update(&up, 1, NULL, 0, r, VPN_KNOWN_CAP, &nout), "learnt and kept");
+	CHECK(vpn_known_update(&up, 1, NULL, 0, r, VPN_KNOWN_CAP, &nout, -1), "learnt and kept");
 	vpn_known_free(r, nout);
 	n = vpn_known_load(r, VPN_KNOWN_CAP);
 	bool forged = false;
@@ -93,7 +95,7 @@ int main(void)
 
 	/* gone: forgotten */
 	const char *gone[] = { "11111111-0000-4000-8000-000000000001" };
-	vpn_known_update(NULL, 0, gone, 1, r, VPN_KNOWN_CAP, &nout);
+	vpn_known_update(NULL, 0, gone, 1, r, VPN_KNOWN_CAP, &nout, -1);
 	bool still = false;
 	for (int i = 0; i < nout; i++) {
 		still |= !strcmp(r[i].uuid, gone[0]);
@@ -108,9 +110,9 @@ int main(void)
 		uuid_of(ids[k], 0xc, k);
 		ups[k] = (struct vpn_known_up){ ids[k], "wireguard", "Up", "" };
 	}
-	vpn_known_update(ups, 12, NULL, 0, r, VPN_KNOWN_CAP, &nout);
+	vpn_known_update(ups, 12, NULL, 0, r, VPN_KNOWN_CAP, &nout, -1);
 	vpn_known_free(r, nout);
-	vpn_known_update(ups, 13, NULL, 0, r, VPN_KNOWN_CAP, &nout);
+	vpn_known_update(ups, 13, NULL, 0, r, VPN_KNOWN_CAP, &nout, -1);
 	bool all12 = nout == 12;
 	for (int k = 0; k < 12 && all12; k++) {
 		bool there = false;
@@ -122,7 +124,7 @@ int main(void)
 	CHECK(all12, "full of tunnels that are up: none of them pushed out (%d kept)", nout);
 	vpn_known_free(r, nout);
 	/* with only one up, a new one pushes out the least lately seen */
-	vpn_known_update(&ups[12], 1, NULL, 0, r, VPN_KNOWN_CAP, &nout);
+	vpn_known_update(&ups[12], 1, NULL, 0, r, VPN_KNOWN_CAP, &nout, -1);
 	bool first_gone = true, new_in = false;
 	for (int i = 0; i < nout; i++) {
 		first_gone &= strcmp(r[i].uuid, ids[0]) != 0;
@@ -143,7 +145,7 @@ int main(void)
 				struct vpn_known_up one = { u, w ? "vpn" : "wireguard", w ? "B" : "A", "" };
 				struct vpn_known_rec rr[VPN_KNOWN_CAP];
 				int nn = 0;
-				vpn_known_update(&one, 1, NULL, 0, rr, VPN_KNOWN_CAP, &nn);
+				vpn_known_update(&one, 1, NULL, 0, rr, VPN_KNOWN_CAP, &nn, -1);
 				vpn_known_free(rr, nn);
 			}
 			_exit(0);
@@ -160,6 +162,42 @@ int main(void)
 	CHECK(n == 12 && a == 6 && b == 6, "two programs at once: all twelve kept (%d and %d)", a, b);
 	vpn_known_free(r, n);
 
+	/* two up at every look: the file is not written again (its inode and mtime kept) */
+	unlink(g_path);
+	struct vpn_known_up two[2] = { { ids[0], "vpn", "One", "" }, { ids[1], "wireguard", "Two", "" } };
+	vpn_known_update(two, 2, NULL, 0, r, VPN_KNOWN_CAP, &nout, -1);
+	vpn_known_free(r, nout);
+	struct stat s0, s1;
+	stat(g_path, &s0);
+	usleep(20000);
+	for (int i = 0; i < 5; i++) {
+		vpn_known_update(two, 2, NULL, 0, r, VPN_KNOWN_CAP, &nout, -1);
+		vpn_known_free(r, nout);
+		struct vpn_known_up swapped[2] = { two[1], two[0] };
+		vpn_known_update(swapped, 2, NULL, 0, r, VPN_KNOWN_CAP, &nout, -1);
+		vpn_known_free(r, nout);
+	}
+	stat(g_path, &s1);
+	CHECK(s0.st_ino == s1.st_ino && s0.st_mtim.tv_sec == s1.st_mtim.tv_sec
+		&& s0.st_mtim.tv_nsec == s1.st_mtim.tv_nsec,
+		"two tunnels up, looked at again and again (either order): the file is not written again");
+	/* the lock held by another: a writer that may not wait keeps nothing, and says so */
+	char lk[600];
+	snprintf(lk, sizeof lk, "%s.lock", g_path);
+	int hold = open(lk, O_RDWR | O_CREAT, 0600);
+	flock(hold, LOCK_EX);
+	struct vpn_known_up three = { ids[2], "vpn", "Three", "" };
+	bool kept = vpn_known_update(&three, 1, NULL, 0, r, VPN_KNOWN_CAP, &nout, 50);
+	vpn_known_free(r, nout);
+	flock(hold, LOCK_UN);
+	close(hold);
+	n = vpn_known_load(r, VPN_KNOWN_CAP);
+	bool has3 = false;
+	for (int i = 0; i < n; i++) {
+		has3 |= !strcmp(r[i].uuid, ids[2]);
+	}
+	vpn_known_free(r, n);
+	CHECK(!kept && !has3, "with the lock held elsewhere, the desk's way waits no more than it may");
 	char rm[300];
 	snprintf(rm, sizeof rm, "rm -rf %s", dir);
 	system(rm);

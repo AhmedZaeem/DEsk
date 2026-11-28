@@ -187,8 +187,38 @@ static bool save(const char *path, const char *dir, const struct vpn_known_rec *
 	return true;
 }
 
+/* the lock: waited for (lock_ms < 0), or tried for lock_ms at most */
+static bool lock_take(int fd, int lock_ms)
+{
+	for (int waited = 0;; waited += 10) {
+		if (flock(fd, lock_ms < 0 ? LOCK_EX : LOCK_EX | LOCK_NB) == 0) {
+			return true;
+		}
+		if ((errno != EWOULDBLOCK && errno != EINTR) || (lock_ms >= 0 && waited >= lock_ms)) {
+			return false;
+		}
+		if (lock_ms >= 0) {
+			usleep(10000);
+		}
+	}
+}
+
+static bool same_list(const struct vpn_known_rec *a, int na, const struct vpn_known_rec *b, int nb)
+{
+	if (na != nb) {
+		return false;
+	}
+	for (int i = 0; i < na; i++) {
+		if (strcmp(a[i].uuid, b[i].uuid) || strcmp(a[i].kind, b[i].kind)
+			|| strcmp(a[i].name, b[i].name) || strcmp(a[i].file, b[i].file)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool vpn_known_update(const struct vpn_known_up *up, int nup, const char *const *gone, int ngone,
-	struct vpn_known_rec *out, int max, int *nout)
+	struct vpn_known_rec *out, int max, int *nout, int lock_ms)
 {
 	*nout = 0;
 	char path[1024], dir[1024], lock[1100];
@@ -217,10 +247,39 @@ bool vpn_known_update(const struct vpn_known_up *up, int nup, const char *const 
 	}
 	snprintf(lock, sizeof lock, "%s.lock", path);
 	int lfd = open(lock, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-	while (lfd >= 0 && flock(lfd, LOCK_EX) < 0 && errno == EINTR) {
-		;
+	if (lfd >= 0 && !lock_take(lfd, lock_ms)) {
+		/* another is writing it: nothing kept this time (the next look keeps it) */
+		close(lfd);
+		n = vpn_known_load(r, VPN_KNOWN_CAP);
+		for (int i = 0; i < n; i++) {
+			if (i < max) {
+				out[i] = r[i];
+			} else {
+				free(r[i].more);
+			}
+		}
+		*nout = n < max ? n : max;
+		return false;
 	}
 	n = vpn_known_load(r, VPN_KNOWN_CAP);
+	/* the list as read, to tell whether anything changed at all */
+	struct vpn_known_rec before[VPN_KNOWN_CAP];
+	int nbefore = n;
+	memcpy(before, r, sizeof r[0] * (size_t)n);
+	/* where the ones up already lie last of all (after every one that is not up), they stay
+	 * where they are: seen up and up still, nothing to move -- so two up at once are not swapped
+	 * and written again at every look */
+	int tail = n;
+	while (tail > 0) {
+		bool is_up = false;
+		for (int q = 0; q < nup && !is_up; q++) {
+			is_up = up[q].uuid && !strcmp(up[q].uuid, r[tail - 1].uuid);
+		}
+		if (!is_up) {
+			break;
+		}
+		tail--;
+	}
 	bool changed = false;
 	for (int u = 0; u < nup; u++) {
 		if (!vpn_known_uuid_ok(up[u].uuid) || !kind_ok(up[u].kind)) {
@@ -230,11 +289,28 @@ bool vpn_known_update(const struct vpn_known_up *up, int nup, const char *const 
 		while (k < n && strcmp(r[k].uuid, up[u].uuid)) {
 			k++;
 		}
+		if (k < n && k >= tail) {
+			/* up, and already among the last: only what it says brought up to date */
+			char name[64], file[512];
+			snprintf(name, sizeof name, "%s", up[u].name ? up[u].name : "");
+			snprintf(file, sizeof file, "%s", up[u].file ? up[u].file : "");
+			vpn_known_clean(name);
+			vpn_known_clean(file);
+			snprintf(r[k].kind, sizeof r[k].kind, "%s", up[u].kind);
+			if (name[0]) {
+				snprintf(r[k].name, sizeof r[k].name, "%s", name);
+			}
+			if (file[0]) {
+				snprintf(r[k].file, sizeof r[k].file, "%s", file);
+			}
+			continue;
+		}
 		struct vpn_known_rec v;
 		if (k < n) {
 			v = r[k];
 			memmove(r + k, r + k + 1, sizeof r[0] * (size_t)(n - k - 1));
 			n--;
+			tail--;   /* (one fewer before the ones up) */
 		} else {
 			memset(&v, 0, sizeof v);
 			snprintf(v.uuid, sizeof v.uuid, "%s", up[u].uuid);
@@ -257,6 +333,7 @@ bool vpn_known_update(const struct vpn_known_up *up, int nup, const char *const 
 				free(r[old].more);
 				memmove(r + old, r + old + 1, sizeof r[0] * (size_t)(n - old - 1));
 				n--;
+				tail -= old < tail;
 			}
 		}
 		char name[64], file[512];
@@ -293,7 +370,8 @@ bool vpn_known_update(const struct vpn_known_up *up, int nup, const char *const 
 		}
 	}
 	bool ok = true;
-	if (changed) {
+	(void)changed;
+	if (!same_list(before, nbefore, r, n)) {
 		ok = save(path, dir, r, n);
 	}
 	if (lfd >= 0) {

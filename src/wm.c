@@ -15288,8 +15288,65 @@ static void shell_conf_read_file(struct shell_conf *c, const char *path)
 /* rr/settings: what could not be written yet, the lock being held by Settings (or anyone):
  * written from shell_conf_poll, the next second or so -- the desk's loop never waits for it */
 #define CONF_PENDING_MAX 16
-static struct { char key[64], value[256]; } g_conf_pending[CONF_PENDING_MAX];
+/* each line waiting: its key, its value, and what the file said for the key when it was put
+ * by (NULL: no such line) -- if the file says something else by the time it is written,
+ * Settings (or a hand) has set it since, and the newer word stands */
+static struct { char *key, *value, *was; } g_conf_pending[CONF_PENDING_MAX];
 static int g_conf_npending;
+
+/* the key's value in shell.conf now (malloc'd), or NULL for none */
+static char *shell_conf_value_of(const char *key)
+{
+	char path[512];
+	shell_conf_path(path, sizeof path);
+	FILE *f = path[0] ? fopen(path, "re") : NULL;
+	if (!f) {
+		return NULL;
+	}
+	char *line = NULL, *found = NULL;
+	size_t cap = 0;
+	size_t kl = strlen(key);
+	while (getline(&line, &cap, f) > 0) {
+		char *p = line;
+		while (*p == ' ' || *p == '\t') {
+			p++;
+		}
+		if (*p == '#' || strncmp(p, key, kl)) {
+			continue;
+		}
+		p += kl;
+		while (*p == ' ' || *p == '\t') {
+			p++;
+		}
+		if (*p != '=') {
+			continue;
+		}
+		p++;
+		while (*p == ' ' || *p == '\t') {
+			p++;
+		}
+		p[strcspn(p, "\r\n")] = '\0';
+		size_t e = strlen(p);
+		while (e > 0 && (p[e - 1] == ' ' || p[e - 1] == '\t')) {
+			p[--e] = '\0';
+		}
+		found = strdup(p);
+		break;
+	}
+	free(line);
+	fclose(f);
+	return found;
+}
+
+static void pending_drop(int k)
+{
+	free(g_conf_pending[k].key);
+	free(g_conf_pending[k].value);
+	free(g_conf_pending[k].was);
+	memmove(g_conf_pending + k, g_conf_pending + k + 1,
+		sizeof g_conf_pending[0] * (size_t)(g_conf_npending - k - 1));
+	g_conf_npending--;
+}
 
 static bool shell_conf_put(const char *key, const char *value)
 {
@@ -15310,13 +15367,28 @@ static bool shell_conf_put(const char *key, const char *value)
 		while (k < g_conf_npending && strcmp(g_conf_pending[k].key, key)) {
 			k++;
 		}
-		if (k == CONF_PENDING_MAX) {
+		if (k < g_conf_npending) {
+			/* the same key again: the newer value, behind the rest */
+			char *was = g_conf_pending[k].was;
+			g_conf_pending[k].was = NULL;
+			pending_drop(k);
+			k = g_conf_npending;
+			g_conf_pending[k].was = was;
+		} else if (k == CONF_PENDING_MAX) {
 			wlr_log(WLR_ERROR, "%s; and too much is waiting: %s not written", why, key);
 			return false;
+		} else {
+			g_conf_pending[k].was = shell_conf_value_of(key);
 		}
-		snprintf(g_conf_pending[k].key, sizeof g_conf_pending[k].key, "%s", key);
-		snprintf(g_conf_pending[k].value, sizeof g_conf_pending[k].value, "%s", value);
-		g_conf_npending += k == g_conf_npending;
+		g_conf_pending[k].key = strdup(key);
+		g_conf_pending[k].value = strdup(value);
+		if (!g_conf_pending[k].key || !g_conf_pending[k].value) {
+			free(g_conf_pending[k].key);
+			free(g_conf_pending[k].value);
+			free(g_conf_pending[k].was);
+			return false;
+		}
+		g_conf_npending = k + 1;
 		wlr_log(WLR_INFO, "%s", why);
 		return true;
 	}
@@ -15327,23 +15399,44 @@ static bool shell_conf_put(const char *key, const char *value)
 	return true;
 }
 
-/* the lines that were waiting, written now if the lock is free (in the order they came) */
-static void shell_conf_flush(void)
+/* the lines that were waiting, written now if the lock is free (in the order they came), each
+ * only if the file still says for its key what it said when it was put by; lock_ms: how long
+ * the lock may be waited for (0 from the tick, about a second at the end) */
+static void shell_conf_flush_wait(int lock_ms)
 {
 	while (g_conf_npending > 0) {
 		char path[512], why[700];
 		shell_conf_path(path, sizeof path);
+		char *now = shell_conf_value_of(g_conf_pending[0].key);
+		const char *was = g_conf_pending[0].was;
+		if ((now == NULL) != (was == NULL) || (now && strcmp(now, was))) {
+			wlr_log(WLR_INFO, "%s was set since (to %s): the desk's %s is not written over it",
+				g_conf_pending[0].key, now ? now : "nothing", g_conf_pending[0].value);
+			free(now);
+			pending_drop(0);
+			continue;
+		}
+		free(now);
 		int r = desk_conf_put(path, g_conf_pending[0].key, g_conf_pending[0].value,
-			"# DEsk's shell settings. Settings writes this; so may you.", 0, why, sizeof why);
+			"# DEsk's shell settings. Settings writes this; so may you.", lock_ms, why,
+			sizeof why);
 		if (r == DESK_CONF_BUSY) {
+			if (lock_ms > 0) {
+				wlr_log(WLR_ERROR, "%s: %d line%s of shell.conf not written", why,
+					g_conf_npending, g_conf_npending == 1 ? "" : "s");
+			}
 			return;
 		}
 		if (r != DESK_CONF_OK) {
 			wlr_log(WLR_ERROR, "%s", why);
 		}
-		memmove(g_conf_pending, g_conf_pending + 1,
-			sizeof g_conf_pending[0] * (size_t)(--g_conf_npending));
+		pending_drop(0);
 	}
+}
+
+static void shell_conf_flush(void)
+{
+	shell_conf_flush_wait(0);
 }
 
 /* A display tool's scale: the size of a point, which is Shell Settings'
@@ -29768,6 +29861,11 @@ static bool settings_raise(struct desk_server *server)
 		snprintf(link, sizeof link, "/proc/%d/exe", (int)pid);
 		ssize_t k = pid > 0 ? readlink(link, exe, sizeof exe - 1) : -1;
 		exe[k > 0 ? k : 0] = '\0';
+		/* (the program replaced while it runs -- an upgrade -- is "... (deleted)") */
+		size_t el = strlen(exe);
+		if (el > 10 && !strcmp(exe + el - 10, " (deleted)")) {
+			exe[el - 10] = '\0';
+		}
 		const char *base = strrchr(exe, '/');
 		if (base && !strcmp(base + 1, "desk-settings")) {
 			found = v;
@@ -47940,6 +48038,9 @@ int main(int argc, char **argv)
 	/* rr/console: the drawers' threads, which let go of the agent and the discovery */
 	netman_stop();
 	bluez_stop();
+	/* rr/settings: what was waiting to go into shell.conf, written before the desk goes (the
+	 * lock waited on for a second at most) */
+	shell_conf_flush_wait(1000);
 	wl_display_destroy_clients(server.wl_display);
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_xcursor_manager_destroy(server.cursor_mgr);

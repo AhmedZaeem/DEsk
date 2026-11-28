@@ -14453,6 +14453,7 @@ static char *conf_trim(char *s)
 static void shell_conf_defaults(struct shell_conf *c)
 {
 	tile_conf_defaults(&c->tile);
+	desk_station_conf_reset();   /* rr/workstation */
 	for (int i = 0; i < DESK_STD_COUNT; i++) {
 		desk_apps_set_std(i, "");
 	}
@@ -14523,7 +14524,8 @@ static void shell_conf_defaults(struct shell_conf *c)
 static bool conf_other(struct shell_conf *c, const char *path, const char *key, const char *val)
 {
 	char why[200];
-	if (tile_conf_key(&c->tile, key, val, why, sizeof why)) {
+	if (tile_conf_key(&c->tile, key, val, why, sizeof why)
+			|| desk_station_conf_key(key, val, why, sizeof why)) {   /* rr/workstation */
 		if (why[0]) {
 			wlr_log(WLR_ERROR, "%s: %s", path, why);
 		}
@@ -21984,6 +21986,13 @@ static void post_changed(void *data)
 	}
 	bool heard = server->post_seen_set && newest > server->post_seen && server->conf.letter_sound
 		&& !quiet;
+	/* rr/workstation: while the focus incense burns, a letter goes into the box unheard
+	 * (but one that says it cannot wait); one sound for them all when it is out */
+	if (heard && urgency != DESK_URGENCY_CRITICAL && desk_station_hushed()) {
+		heard = false;
+		desk_station_letter_held();
+		wlr_log(WLR_INFO, "post: a letter, held unheard while the incense burns");
+	}
 	if (heard) {
 		desk_sound_play(DESK_SND_LETTER_ARRIVE, 0.55, 1.0, 0.0);
 	}
@@ -27625,7 +27634,7 @@ static bool tile_declines_max(struct desk_toplevel *v, bool want)
 	 * button, a double click on its tabs or its header bar) */
 	coming_up = coming_up || (v->tiled && !(v->user_at > 0.0 && now - v->user_at < 0.5));
 	return want && coming_up && !v->maximized && v->server->tiling && !v->floating && !v->pinned
-		&& !v->unmanaged && !view_thing(v) && !tile_dialog(v)
+		&& !v->unmanaged && (!view_thing(v) || view_thing(v)->tiles) && !tile_dialog(v)
 		&& !view_refuses(v, THING_NO_HALF);
 }
 
@@ -27651,8 +27660,8 @@ static bool tile_takes(struct desk_toplevel *v, struct wlr_output *out)
 {
 	if (!v->scene_tree || v->unmanaged || v->ime_popup || (v->floating && !tile_held(v)) || v->pinned
 		|| v->ws_hidden || !tile_ws_here(v) || v->sheet.phase != SHEET_IDLE || v->sheet.in_drawer
-		|| v->fullscreen || v->maximized || v->above || view_thing(v) || v->ua_on
-		|| view_refuses(v, THING_NO_HALF) || !v->scene_tree->node.enabled) {
+		|| v->fullscreen || v->maximized || v->above || (view_thing(v) && !view_thing(v)->tiles)
+		|| v->ua_on || view_refuses(v, THING_NO_HALF) || !v->scene_tree->node.enabled) {
 		return false;
 	}
 	/* rr/tiling: the scratchpad's are laid out by special_tick; of a group,
@@ -27851,6 +27860,21 @@ static void tile_tick(struct desk_server *server)
 		areas[nout] = max_area(server, out);
 		int ows = out_ws(server, out);
 		lays[nout] = ws_layout_of(server, ows);
+		/* rr/workstation: the editor first, its terminal next, then the rest as they came */
+		if (lays[nout] == TILE_LAYOUT_WORKSTATION) {
+			for (int i = first + 1; i < n; i++) {
+				struct desk_toplevel *k = list[i];
+				int rk = desk_station_rank(k), j = i - 1;
+				while (j >= first && desk_station_rank(list[j]) > rk) {
+					list[j + 1] = list[j];
+					j--;
+				}
+				list[j + 1] = k;
+			}
+			for (int i = first; i < n; i++) {
+				TILE_MIX(sig, desk_station_rank(list[i]));
+			}
+		}
 		rats[nout] = ws_ratio_of(server, ows);
 		TILE_MIX(sig, lays[nout]);
 		TILE_MIX(sig, (int)lround(rats[nout] * 1000.0));
@@ -27886,6 +27910,7 @@ static void tile_tick(struct desk_server *server)
 			struct wlr_box a = areas[k];
 			/* rr/tiling: smart_gaps, a sheet alone (or monocle's) to the edges */
 			int go = server->conf.tile.smart_gaps && (c == 1 || lays[k] == TILE_LAYOUT_MONOCLE)
+				&& lays[k] != TILE_LAYOUT_WORKSTATION   /* rr/workstation: never alone */
 				? 0 : gap_out;
 			tile_arrange_shape(lays[k], (struct tile_box){ a.x, a.y, a.width, a.height }, c,
 				rats[k], gap, go, &shapes[k], boxes);
@@ -31042,7 +31067,7 @@ static bool tile_do_act(struct desk_server *server, const struct tile_action *a,
 		 * keys in it), each stack keeping its own */
 		int cws = tile_ws_current(server);
 		enum tile_layout was = ws_layout_of(server, cws);
-		enum tile_layout l = a->arg < 0 ? (enum tile_layout)((was + 1) % TILE_LAYOUT_COUNT)
+		enum tile_layout l = a->arg < 0 ? (enum tile_layout)(was >= TILE_LAYOUT_CYCLE - 1 ? 0 : was + 1)   /* rr/workstation: not into it */
 			: (enum tile_layout)a->arg;
 		server->ws_lay[cws] = (int)l + 1;
 		server->tile_sig = 0;
@@ -31185,6 +31210,10 @@ static bool tile_do_act(struct desk_server *server, const struct tile_action *a,
 		break;
 	case TILE_ACT_FOCUS:
 		ok = at_desk && tile_focus_dir(server, a->dir);
+		break;
+	case TILE_ACT_WORKSTATION:
+		/* rr/workstation: into the editor's workstation, or out of it */
+		ok = desk_station_act(server, a->cmd);
 		break;
 	case TILE_ACT_NOTE:
 		/* rr/tanzaku: a strip out of the box, or the last one back (the lessons see it
@@ -31566,7 +31595,8 @@ static void ctl_query(struct desk_server *server, FILE *f)
 			"\"floating\":%s,\"pinned\":%s,\"hidden\":%s,\"folded\":%s,\"fullscreen\":%s,"
 			"\"maximized\":%s,\"focused\":%s,\"seq\":%u,\"pseudo\":%s,\"group\":%u,"
 			"\"group_front\":%s,\"seen\":%s,\"tabs\":%s,\"fakefull\":%s,\"group_locked\":%s,"
-			"\"snapped\":%d,\"minimized\":%s,\"drop_hl\":%s,\"pin\":%s,\"corner\":%s}",
+			"\"snapped\":%d,\"minimized\":%s,\"drop_hl\":%s,\"pin\":%s,\"corner\":%s,"
+			"\"thing\":\"%s\"}",   /* rr/workstation: the thing it is, or "" */
 			v->ws, b.x, b.y, b.width, b.height, v->tiled ? "true" : "false",
 			v->floating ? "true" : "false", v->pinned ? "true" : "false",
 			v->ws_hidden ? "true" : "false", v->sheet.phase != SHEET_IDLE ? "true" : "false",
@@ -31578,7 +31608,8 @@ static void ctl_query(struct desk_server *server, FILE *f)
 			v->drop_hl ? "true" : "false", v->pinned ? "true" : "false",
 			/* the folded corner shown, and at the sheet's top right */
 			v->curl && v->curl->node.enabled && v->curl->node.x == v->outer_w - (int)v->curl_box
-				&& v->curl->node.y == 0 ? "true" : "false");
+				&& v->curl->node.y == 0 ? "true" : "false",
+			view_thing(v) ? view_thing(v)->name : "");
 		first = false;
 	}
 	fputs("]", f);
@@ -42865,6 +42896,106 @@ struct wlr_scene_tree *desk_on_desk(const struct desk_server *server)
 {
 	return server->layer_mat;
 }
+
+/* ---- rr/workstation: what the workstation asks of the desk (thing.h) ---- */
+
+int view_stack(const struct desk_toplevel *view)
+{
+	return view->ws;
+}
+
+int desk_stack_here(struct desk_server *server)
+{
+	return tile_ws_current(server);
+}
+
+void desk_stack_raw(struct desk_server *server, int ws, int *layout, double *ratio)
+{
+	bool ok = ws >= 1 && ws <= TILE_WS_SPECIAL;
+	*layout = ok ? server->ws_lay[ws] : 0;
+	*ratio = ok ? server->ws_rat[ws] : 0.0;
+}
+
+void desk_stack_raw_set(struct desk_server *server, int ws, int layout, double ratio)
+{
+	if (ws < 1 || ws > TILE_WS_SPECIAL) {
+		return;
+	}
+	server->ws_lay[ws] = layout;
+	server->ws_rat[ws] = ratio;
+	server->tile_sig = 0;
+	server->special_sig = 0;
+	wlr_log(WLR_INFO, "stack %d laid out %s", ws, tile_layout_name(ws_layout_of(server, ws)));
+	server_schedule_frames(server);
+}
+
+bool desk_tiling_on(const struct desk_server *server)
+{
+	return server->tiling;
+}
+
+void desk_tiling_set(struct desk_server *server, bool on)
+{
+	struct tile_action a = { .act = TILE_ACT_TILING, .arg = on ? 1 : 0 };
+	tile_do_act(server, &a, NULL, 0);
+}
+
+void desk_stack_go(struct desk_server *server, int ws)
+{
+	if (ws >= 1 && ws <= TILE_WS_MAX && ws != server->ws) {
+		ws_go(server, ws);
+	}
+}
+
+bool desk_station_area(struct desk_server *server, int ws, struct wlr_output **out,
+	struct tile_station *st)
+{
+	if (!server->tiling || ws < 1 || ws > TILE_WS_MAX
+			|| ws_layout_of(server, ws) != TILE_LAYOUT_WORKSTATION) {
+		return false;
+	}
+	struct desk_output *o;
+	wl_list_for_each(o, &server->outputs, link) {
+		if (!o->wlr_output || !o->wlr_output->enabled || out_ws(server, o->wlr_output) != ws) {
+			continue;
+		}
+		struct wlr_box a = max_area(server, o->wlr_output);
+		int gap = (int)lround(server->tile_gap_pt * desk_px_per_pt(server->desk_w));
+		int gap_out = (int)lround(server->tile_gap_out_pt * desk_px_per_pt(server->desk_w));
+		tile_station_arrange((struct tile_box){ a.x, a.y, a.width, a.height }, 1,
+			ws_ratio_of(server, ws), gap, gap_out, NULL, st);
+		*out = o->wlr_output;
+		return true;
+	}
+	return false;
+}
+
+bool view_dialog_like(const struct desk_toplevel *view)
+{
+	return tile_dialog(view) || view_is_dialog(view);
+}
+
+void view_reconsider(struct desk_toplevel *view)
+{
+	const struct desk_thing *was = view->thing_want;
+	const struct desk_thing *want = thing_claiming(view, false);
+	if (want == was) {
+		return;
+	}
+	view->thing_want = want;
+	if (was && was->forget) {
+		was->forget(view);
+	}
+	view_frame_update(view);
+	view->server->tile_sig = 0;
+	server_schedule_frames(view->server);
+}
+
+bool view_maps_whole(const struct desk_toplevel *view)
+{
+	return view->fullscreen || view->maximized;
+}
+/* ---- end rr/workstation ---- */
 
 /* rr/tanzaku: a window (or a fullscreen one, or an X window over all) over the desk at x, y
  * (thing.h) */

@@ -164,6 +164,8 @@ Programs
   post                      the post box: the letters that came
   clipboard                 what was copied lately
   note [new DYE|undo]       a tanzaku strip out of the box, or the last thrown away back
+  workstation [enter|leave] the editor's workstation, in or out (rr/workstation); also
+                            incense [on|off], refresh, status
 
 System
   power                     the power tray: lock, log out, suspend, restart, power off

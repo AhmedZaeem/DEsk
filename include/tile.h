@@ -30,8 +30,12 @@ enum tile_layout {
 	TILE_LAYOUT_COLUMNS,     /* side by side, all as wide */
 	TILE_LAYOUT_MONOCLE,     /* every one over all of it, the front one seen */
 	TILE_LAYOUT_CENTERED,    /* rr/tiling: the master in the middle, the rest either side of it */
+	TILE_LAYOUT_WORKSTATION, /* rr/workstation: the editor in its case, the side cabinet by it
+	                          * (not one of those `layout next` goes round: TILE_LAYOUT_CYCLE) */
 	TILE_LAYOUT_COUNT,
 };
+/* rr/workstation: the layouts `layout next` goes round (master .. centered) */
+#define TILE_LAYOUT_CYCLE TILE_LAYOUT_WORKSTATION
 
 const char *tile_layout_name(enum tile_layout l);
 bool tile_layout_parse(const char *s, enum tile_layout *out);
@@ -65,6 +69,27 @@ struct tile_shape {
 };
 void tile_arrange_shape(enum tile_layout layout, struct tile_box area, int n, double ratio,
 	int gap_in, int gap_out, const struct tile_shape *shape, struct tile_box *out);
+
+/* ---- rr/workstation (docs/redronin/WORKSTATION.md) ----
+ * The workstation layout: the first sheet (the editor, in its case) takes ratio of the
+ * screen's width -- of its height less a little on a screen taller than wide, where all of
+ * it stacks downward -- and the side cabinet the rest. In the cabinet, the bay (where the
+ * rest of the sheets lie, a terminal first, one under the other or side by side, whichever
+ * keeps them nearer square) over the tray (the task strips, the incense, the status
+ * plate). With one sheet the bay is there, empty. */
+struct tile_station {
+	struct tile_box editor;  /* the first sheet's tile */
+	struct tile_box side;    /* the whole cabinet beside (or under) it */
+	struct tile_box bay;     /* in it, where the other sheets lie */
+	struct tile_box tray;    /* in it, under the bay: drawn, no sheet */
+	bool portrait;
+};
+/* area as tile_arrange_shape has it (gap_out round its edge); out gets n boxes */
+void tile_station_arrange(struct tile_box area, int n, double ratio, int gap_in, int gap_out,
+	struct tile_box *out, struct tile_station *st);
+/* the editor's share the workstation starts with */
+#define TILE_STATION_RATIO 0.70
+/* ---- end rr/workstation ---- */
 /* rr/tiling: the master's side (layoutmsg orientationleft ... orientationcenter);
  * TILE_ORIENT_NEXT / _PREV go round them in that order */
 enum tile_orient {
@@ -182,6 +207,8 @@ enum tile_act {
 	                          * before) in the order change places (layoutmsg swapnext) */
 	TILE_ACT_BRING_WS,       /* arg a stack: shown on the screen the pointer is on, and made
 	                          * at home there (focusworkspaceoncurrentmonitor) */
+	TILE_ACT_WORKSTATION,    /* rr/workstation: cmd "" or "toggle", "enter", "leave": the editor's
+	                          * workstation (docs/redronin/WORKSTATION.md) */
 	TILE_ACT_COUNT,
 };
 

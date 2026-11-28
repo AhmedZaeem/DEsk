@@ -2,7 +2,7 @@
  *
  *   rr-tile-client TITLE
  *
- * Puts up one xdg toplevel (app_id rr-tile-client) filled with plain paper.
+ * Puts up one xdg toplevel (app_id rr-tile-client, or $RR_APP_ID: rr/workstation) filled with plain paper.
  * SIGUSR1 opens a second toplevel, titled TITLE + "dlg", with the first as
  * its parent -- as a file chooser or a Save As dialog comes up; it is its
  * own size (420x180) unless told one, and the next SIGUSR1, or the desk's
@@ -380,7 +380,7 @@ static void win_up(struct win *v, const char *title, struct win *parent)
 	xdg_surface_add_listener(v->xs, &xs_listener, v);
 	v->top = xdg_surface_get_toplevel(v->xs);
 	xdg_toplevel_add_listener(v->top, &top_listener, v);
-	xdg_toplevel_set_app_id(v->top, "rr-tile-client");
+	xdg_toplevel_set_app_id(v->top, getenv("RR_APP_ID") ? getenv("RR_APP_ID") : "rr-tile-client");
 	xdg_toplevel_set_title(v->top, title);
 	if (parent) {
 		xdg_toplevel_set_parent(v->top, parent->top);
@@ -526,7 +526,7 @@ int main(int argc, char **argv)
 				main_w.hidden = false;
 				main_w.configured = false;
 				/* (the unmap reset the toplevel's title and app_id) */
-				xdg_toplevel_set_app_id(main_w.top, "rr-tile-client");
+				xdg_toplevel_set_app_id(main_w.top, getenv("RR_APP_ID") ? getenv("RR_APP_ID") : "rr-tile-client");
 				xdg_toplevel_set_title(main_w.top, title);
 				wl_surface_commit(main_w.surface);
 			}

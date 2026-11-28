@@ -1,0 +1,71 @@
+/* ================================================================
+ * rr/workstation: the editor's workstation (docs/redronin/WORKSTATION.md).
+ *
+ * What it is made of that has nothing to do with the screen, here (src/workstation.c,
+ * plain C, tested by tests/workstation-test.c): shell.conf's keys for it, which windows
+ * are the editor's, the project an editor's title names, the git branch of that project,
+ * and the tanzaku strips that are work. The case, the cabinet and the hand on them are
+ * src/thing-workstation.c.
+ * ================================================================ */
+
+#ifndef DESK_WORKSTATION_H
+#define DESK_WORKSTATION_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#define WS_NAME 128
+#define WS_PATH 1024
+
+struct ws_conf {
+	char editor[WS_NAME];        /* editor = android-studio | code | ... | none ("": none) */
+	char editor_command[WS_PATH];/* workstation_editor_command: what starts it ("": its desktop file) */
+	char terminal[WS_PATH];      /* workstation_terminal: a command ("": the desk's terminal) */
+	char projects[WS_PATH];      /* workstation_projects: more folders projects are in, ':' between */
+	char tag[32];                /* workstation_tag: the strips that are work ("work": #work) */
+	bool on;                     /* workstation = on | off */
+	bool auto_enter;             /* workstation_auto = yes: entered as the editor comes up */
+	bool spawn_terminal;         /* workstation_terminal_slot = yes: a terminal in the bay */
+	bool strips;                 /* workstation_strips = yes: the task strips */
+	bool incense;                /* workstation_incense = yes: the focus incense */
+	bool status;                 /* workstation_status = yes: the status plate */
+	bool hush;                   /* workstation_hush = yes: lit incense holds letters' sounds */
+	int incense_min;             /* workstation_incense_minutes = 25 (5 .. 120): one stick */
+};
+
+void ws_conf_defaults(struct ws_conf *c);
+/* One shell.conf line: true if the key is one of the workstation's (why says what was
+ * wrong with its value, or is ""). */
+bool ws_conf_key(struct ws_conf *c, const char *key, const char *val, char *why, size_t whyn);
+/* Is there an editor to have a workstation for? */
+bool ws_conf_active(const struct ws_conf *c);
+
+/* Is a window that calls itself program_id (a Wayland app_id, an X class) the editor
+ * named (a desktop file id, with or without .desktop, or an app_id)? also_class is the
+ * editor's desktop file's StartupWMClass, or NULL. Android Studio is jetbrains-studio
+ * on X; code, codium, cursor, zed, kate, gedit and the rest by their usual ids. */
+bool ws_editor_matches(const char *editor, const char *also_class, const char *program_id);
+/* The editor's name as the plate says it: "Android Studio", "VS Code" ... (or editor). */
+const char *ws_editor_label(const char *editor);
+
+/* The project an editor's title names, as a folder that is there: a path in the title
+ * (~/ or /), else a word of it that is a folder in home, or one of the usual folders
+ * projects are in there (Projects, AndroidStudioProjects, src, code, ...), or in extra
+ * (':' between). False, out "", if none. */
+bool ws_project_from_title(const char *title, const char *home, const char *extra, char *out,
+	size_t n);
+/* The top of the git work tree dir is in (it, or a folder over it, with a .git): false
+ * if none within 8 folders. */
+bool ws_git_root(const char *dir, char *out, size_t n);
+/* The branch checked out there ("main"), or the commit's first 7 when detached: read
+ * from .git/HEAD (or the gitdir a .git file names), no git run. */
+bool ws_git_branch(const char *root, char *out, size_t n);
+
+/* Is a strip's text work (#tag anywhere in it, a word of its own, any case; or the
+ * whole first word "tag:")? Then out has it without the tag, spaces tidied. */
+bool ws_strip_is_work(const char *text, const char *tag, char *out, size_t n);
+
+/* m:ss or h:mm:ss of a number of seconds, as the incense's plate says it */
+void ws_elapsed(long secs, char *out, size_t n);
+
+#endif

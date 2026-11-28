@@ -16,7 +16,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 static const char *const LAYOUT_NAMES[TILE_LAYOUT_COUNT] = { "master", "dwindle", "columns",
-	"monocle", "centered" };
+	"monocle", "centered", "workstation" };
 
 const char *tile_layout_name(enum tile_layout l)
 {
@@ -217,6 +217,10 @@ void tile_arrange_shape(enum tile_layout layout, struct tile_box area, int n, do
 	struct tile_box b = { area.x + eg, area.y + eg, at_least_1(area.w - 2 * eg),
 		at_least_1(area.h - 2 * eg) };
 	ratio = clamp_ratio(ratio);
+	if (layout == TILE_LAYOUT_WORKSTATION) {   /* rr/workstation: its own gaps, from area */
+		tile_station_arrange(area, n, ratio, gap_in, gap_out, out, NULL);
+		return;
+	}
 	if (n == 1 || layout == TILE_LAYOUT_MONOCLE) {
 		for (int i = 0; i < n; i++) {
 			out[i] = b;
@@ -272,6 +276,62 @@ void tile_arrange_shape(enum tile_layout layout, struct tile_box area, int n, do
 		}
 		return;
 	}
+	}
+}
+
+/* ---- rr/workstation: the editor in its case, the side cabinet by it ---- */
+
+static int clampi(int v, int lo, int hi)
+{
+	return v < lo ? lo : v > hi ? hi : v;
+}
+
+void tile_station_arrange(struct tile_box area, int n, double ratio, int gap_in, int gap_out,
+	struct tile_box *out, struct tile_station *st)
+{
+	int gap = gap_in < 0 ? 0 : gap_in;
+	int eg = gap_out < 0 ? 0 : gap_out;
+	eg = eg * 2 >= area.w || eg * 2 >= area.h ? 0 : eg;
+	struct tile_box b = { area.x + eg, area.y + eg, at_least_1(area.w - 2 * eg),
+		at_least_1(area.h - 2 * eg) };
+	struct tile_station s;
+	s.portrait = b.h > b.w;
+	ratio = clamp_ratio(ratio);
+	if (!s.portrait) {
+		/* the cabinet never narrower than a terminal of 60 columns wants (about 420
+		 * pixels) nor than a fifth, the editor never less than half */
+		int side_min = clampi(b.w / 5, 1, 420);
+		int room = b.w - gap;
+		int ew = clampi((int)lround(room * ratio), room / 2, room - side_min);
+		ew = clampi(ew, 1, room > 1 ? room - 1 : 1);
+		s.editor = (struct tile_box){ b.x, b.y, ew, b.h };
+		s.side = (struct tile_box){ b.x + ew + gap, b.y, at_least_1(room - ew), b.h };
+	} else {
+		/* stacked downward: a little less of the height for the editor, for the
+		 * terminal and the tray under it are both as wide as the screen */
+		int room = b.h - gap;
+		int eh = clampi((int)lround(room * (ratio - 0.07)), room * 2 / 5, room - room / 4);
+		eh = clampi(eh, 1, room > 1 ? room - 1 : 1);
+		s.editor = (struct tile_box){ b.x, b.y, b.w, eh };
+		s.side = (struct tile_box){ b.x, b.y + eh + gap, b.w, at_least_1(room - eh) };
+	}
+	/* the cabinet's lip round the bay, and the tray along its foot */
+	int lip = clampi((s.portrait ? s.side.h : s.side.w) / 48, 6, 12);
+	int th = s.portrait ? clampi(s.side.h * 34 / 100, 150, 260) : clampi(s.side.h * 36 / 100, 220, 420);
+	th = th > s.side.h / 2 ? s.side.h / 2 : th;
+	s.tray = (struct tile_box){ s.side.x, s.side.y + s.side.h - th, s.side.w, th };
+	s.bay = (struct tile_box){ s.side.x + lip, s.side.y + lip, at_least_1(s.side.w - 2 * lip),
+		at_least_1(s.side.h - th - 2 * lip) };
+	if (out && n > 0) {
+		out[0] = s.editor;
+		if (n > 1) {
+			/* the bay's sheets side by side in a bay more than twice as wide as
+			 * tall (a portrait screen's), else one under the other */
+			even(s.bay, s.bay.w > s.bay.h * 2, n - 1, gap, out + 1);
+		}
+	}
+	if (st) {
+		*st = s;
 	}
 }
 
@@ -438,6 +498,7 @@ static const char *const ACT_NAMES[TILE_ACT_COUNT] = {
 	[TILE_ACT_MASTERS] = "masters",
 	[TILE_ACT_ORIENT] = "orientation",
 	[TILE_ACT_FAKEFULL] = "fakefullscreen",
+	[TILE_ACT_WORKSTATION] = "workstation",   /* rr/workstation */
 	[TILE_ACT_FOCUS_LAST] = "focuscurrentorlast",
 	[TILE_ACT_TO_TOP] = "bringactivetotop",
 	[TILE_ACT_BALANCE] = "balance",
@@ -817,6 +878,13 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 		return true;
 	}
 	switch (out->act) {
+	case TILE_ACT_WORKSTATION:   /* rr/workstation: toggle (nothing), enter, leave */
+		if (arg[0] && strcmp(arg, "toggle") && strcmp(arg, "enter") && strcmp(arg, "leave")) {
+			say(err, errn, "workstation is toggle, enter or leave, not \"%s\"", arg);
+			return false;
+		}
+		snprintf(out->cmd, sizeof out->cmd, "%s", arg);
+		return true;
 	case TILE_ACT_NOTE:   /* rr/tanzaku: nothing or "new [dye]" a new strip, "undo" the last back */
 		if (strlen(arg) >= sizeof out->cmd) {
 			say(err, errn, "%s", "note is new [dye] or undo");
@@ -1564,6 +1632,7 @@ void tile_bind_format(const struct tile_bind *b, char *out, size_t n)
 		snprintf(act, sizeof act, "exec %s", a->cmd);
 		break;
 	case TILE_ACT_NOTE:      /* (their words after them: "note undo", "sound furin") */
+	case TILE_ACT_WORKSTATION:
 	case TILE_ACT_SOUND:
 	case TILE_ACT_CABINET:
 		snprintf(act, sizeof act, "%s%s%s", ACT_NAMES[a->act], a->cmd[0] ? " " : "", a->cmd);
@@ -1792,6 +1861,10 @@ void tile_binds_redronin(struct tile_conf *c)
 		 * Super+Shift+Z is the tiling's restorelast, the other half of Super+Z */
 		{ "SUPER+SHIFT+N", "note new" },
 		{ "SUPER+ALT+N", "note undo" },
+		/* ---- rr/workstation: into the editor's workstation and out (Super+E is the
+		 * file manager; Super+Shift+E is free here and in ronin-binds.lua) ---- */
+		{ "SUPER+SHIFT+E", "workstation" },
+		/* ---- end rr/workstation ---- */
 	};
 	/* rr/tiling: Super and the left button moves a sheet, the right one sizes it */
 	if (!c->mouse_set) {

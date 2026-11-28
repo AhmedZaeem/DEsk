@@ -2,7 +2,7 @@
  *
  *   rr-x11-dialog-client TITLE
  *
- * One 640x400 window (WM_CLASS rr-x11-client). SIGUSR1 puts up a 400x160
+ * One 640x400 window (WM_CLASS rr-x11-client, or $RR_WM_CLASS). SIGUSR1 puts up a 400x160
  * dialog, TITLE + "dlg", transient for it (WM_TRANSIENT_FOR), of type
  * _NET_WM_WINDOW_TYPE_DIALOG and _NET_WM_STATE_MODAL -- as a "save
  * changes?" alert comes up -- and takes it down on the next SIGUSR1, or
@@ -71,8 +71,11 @@ static xcb_window_t win_new(int x, int y, int w, int h, bool override, uint32_t 
 static void named(xcb_window_t w, const char *title)
 {
 	xcb_icccm_set_wm_name(c, w, XCB_ATOM_STRING, 8, (uint32_t)strlen(title), title);
-	static const char cls[] = "rr-x11-client\0rr-x11-client";
-	xcb_icccm_set_wm_class(c, w, sizeof cls, cls);
+	/* rr/workstation: $RR_WM_CLASS for both halves of it (jetbrains-studio) */
+	const char *k = getenv("RR_WM_CLASS") ? getenv("RR_WM_CLASS") : "rr-x11-client";
+	char cls[160];
+	int n = snprintf(cls, sizeof cls, "%s%c%s", k, '\0', k);
+	xcb_icccm_set_wm_class(c, w, (uint32_t)n + 1, cls);
 	xcb_change_property(c, XCB_PROP_MODE_REPLACE, w, a_protocols, XCB_ATOM_ATOM, 32, 1, &a_delete);
 }
 

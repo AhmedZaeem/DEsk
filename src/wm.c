@@ -15231,6 +15231,45 @@ static bool theme_conf_over(struct shell_conf *c, bool *wrote)
  * start in (each time shell.conf is read), and -- when it has changed
  * under a desk that is up -- every picture drawn again in its colours. The night's light goes over to it by
  * itself (storm_tick); a wood it brings is traced in by shell_conf_poll. */
+static void tools_palette_changed(struct desk_server *server);
+
+/* rr/integrate: the study's tools in the theme's colours -- Ronin Night's palette moved as far
+ * as the theme is from it (desk_theme_shift), each pair that carries words kept to its
+ * contrast (TOOLS.md: 7:1 body, 4.5:1 the rest), else Ronin Night's own for that pair */
+static void tools_palette_from_theme(void)
+{
+	desk_palette_set(NULL);
+	const struct desk_palette rn = *desk_palette();
+	struct desk_palette p = rn;
+	p.name = desk_theme_now()->id;
+	desk_theme_shift(DESK_THEME_PAPER, rn.washi, p.washi);
+	desk_theme_shift(DESK_THEME_PAPER, rn.washi_edge, p.washi_edge);
+	desk_theme_shift(DESK_THEME_SUMI, rn.sumi, p.sumi);
+	desk_theme_shift(DESK_THEME_INK, rn.sumi_soft, p.sumi_soft);
+	desk_theme_shift(DESK_THEME_ACCENT, rn.vermilion, p.vermilion);
+	desk_theme_shift(DESK_THEME_LACQUER, rn.lacquer, p.lacquer);
+	desk_theme_shift(DESK_THEME_BRASS, rn.brass, p.brass);
+	desk_theme_shift(DESK_THEME_BRASS, rn.brass_ink, p.brass_ink);
+	if (desk_contrast(p.sumi, p.washi) < 7.0) {
+		memcpy(p.sumi, rn.sumi, sizeof p.sumi);
+		memcpy(p.washi, rn.washi, sizeof p.washi);
+	}
+	if (desk_contrast(p.sumi_soft, p.washi) < 4.5) {
+		memcpy(p.sumi_soft, rn.sumi_soft, sizeof p.sumi_soft);
+	}
+	if (desk_contrast(p.vermilion, p.washi) < 4.5) {
+		memcpy(p.vermilion, rn.vermilion, sizeof p.vermilion);
+	}
+	if (desk_contrast(p.brass_ink, p.washi) < 4.5) {
+		memcpy(p.brass_ink, rn.brass_ink, sizeof p.brass_ink);
+	}
+	if (desk_contrast(p.brass, p.lacquer) < 4.5) {
+		memcpy(p.brass, rn.brass, sizeof p.brass);
+		memcpy(p.lacquer, rn.lacquer, sizeof p.lacquer);
+	}
+	desk_palette_set(&p);
+}
+
 static void theme_applied(struct desk_server *server, bool first, bool changed)
 {
 	const struct desk_theme *t = desk_theme_now();
@@ -15249,12 +15288,18 @@ static void theme_applied(struct desk_server *server, bool first, bool changed)
 	if (!changed) {
 		return;   /* (only the files again: a desk/fuzzel.ini made since is included) */
 	}
+	/* rr/integrate: the parts with palettes of their own (THEMES.md, Hooks) -- the console
+	 * reads desk_theme_now() itself (draw.c cc_pal) */
+	tools_palette_from_theme();
+	desk_tanzaku_theme_changed(server);
 	if (first) {
 		wlr_log(WLR_INFO, "the desk is in %s (%s)", t->name, desk_theme_explicit() ? t->id
 			: "no theme named: Ronin Night's colours");
 		return;
 	}
 	wlr_log(WLR_INFO, "the desk is in %s now (%s)", t->name, t->id);
+	tools_palette_changed(server);
+	desk_lessons_theme_changed(server);
 	pictures_forget(server);
 	desk_lock_forget();
 	struct desk_toplevel *v;
@@ -28996,6 +29041,7 @@ static void rt_keys_open(struct desk_server *server)
 		wlr_scene_buffer_set_opacity(g_rt.panel, 0.0f);
 	}
 	wlr_log(WLR_INFO, "tools: the key scroll, %d rows", g_rt.keys.n);
+	desk_lessons_saw(server, LESSON_SAW_KEYS_SCROLL);   /* (the dojo's last lesson) */
 }
 
 /* ---- the snip ---- */
@@ -30370,6 +30416,11 @@ static bool tile_do_act(struct desk_server *server, const struct tile_action *a,
 		break;
 	case TILE_ACT_FOCUS:
 		ok = at_desk && tile_focus_dir(server, a->dir);
+		break;
+	case TILE_ACT_NOTE:
+		/* rr/tanzaku: a strip out of the box, or the last one back (the lessons see it
+		 * done as the "note" action) */
+		ok = desk_tanzaku_note(server, a->cmd);
 		break;
 	case TILE_ACT_CABINET:
 		/* rr/console: the drawers, driven for the tests */

@@ -58,6 +58,8 @@ void desk_lessons_saw(struct desk_server *server, enum desk_lesson_saw what);
 bool desk_lessons_ctl(struct desk_server *server, const char *args, FILE *out);
 /* Shell Settings' LESSONS row, or `desk-ctl do lessons`: from the first lesson again */
 void desk_lessons_replay(struct desk_server *server);
+/* The desk's theme has changed (wm.c theme_applied): drawn again in its inks. */
+void desk_lessons_theme_changed(struct desk_server *server);
 
 /* The windows' area on the desk's screen (max_area), in the desk's coordinates: taken in
  * at the bottom while the scroll is unrolled there. */

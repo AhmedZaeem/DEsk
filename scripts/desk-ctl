@@ -163,6 +163,7 @@ Programs
   console                   the Control Panel
   post                      the post box: the letters that came
   clipboard                 what was copied lately
+  note [new DYE|undo]       a tanzaku strip out of the box, or the last thrown away back
 
 System
   power                     the power tray: lock, log out, suspend, restart, power off

@@ -154,6 +154,8 @@ enum tile_act {
 	TILE_ACT_POINTER,        /* the pointer to X Y on the layout, as a mouse would take it (for tests) */
 	TILE_ACT_SOUND,          /* Red Ronin: a sound heard by its name (cmd), to choose a chime by */
 	TILE_ACT_CABINET,        /* rr/console: the Control Panel's drawers, driven (for tests) */
+	TILE_ACT_NOTE,           /* rr/tanzaku: a strip out of the box (cmd "", "new [dye]") or the
+	                          * last thrown away back (cmd "undo") */
 	/* ---- rr/tiling ---- */
 	TILE_ACT_BUTTON,         /* a mouse button: arg BTN code, num 1 down 0 up 2 click; num2 mods held */
 	TILE_ACT_PSEUDO,         /* the tiled sheet in front kept at its own size in its tile, or not */

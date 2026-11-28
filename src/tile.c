@@ -424,6 +424,7 @@ static const char *const ACT_NAMES[TILE_ACT_COUNT] = {
 	[TILE_ACT_POINTER] = "pointer",
 	[TILE_ACT_SOUND] = "sound",
 	[TILE_ACT_CABINET] = "cabinet",   /* rr/console */
+	[TILE_ACT_NOTE] = "note",   /* rr/tanzaku */
 	[TILE_ACT_BUTTON] = "button",
 	[TILE_ACT_PSEUDO] = "pseudo",
 	[TILE_ACT_SPECIAL] = "togglespecial",
@@ -816,6 +817,17 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 		return true;
 	}
 	switch (out->act) {
+	case TILE_ACT_NOTE:   /* rr/tanzaku: nothing or "new [dye]" a new strip, "undo" the last back */
+		if (strlen(arg) >= sizeof out->cmd) {
+			say(err, errn, "%s", "note is new [dye] or undo");
+			return false;
+		}
+		if (arg[0] && strncmp(arg, "new", 3) && strcmp(arg, "undo")) {
+			say(err, errn, "note is new [dye] or undo, not \"%s\"", arg);
+			return false;
+		}
+		snprintf(out->cmd, sizeof out->cmd, "%s", arg);
+		return true;
 	case TILE_ACT_CABINET:   /* rr/console: what to do with the drawers, as words */
 		if (!arg[0] || strlen(arg) >= sizeof out->cmd) {
 			say(err, errn, "%s", "cabinet needs what to do: click X Y, wifi, bt, shut, type ...");
@@ -1770,6 +1782,11 @@ void tile_binds_redronin(struct tile_conf *c)
 		{ "SUPER+U", "pseudo" },
 		{ "SUPER+Z", "minimize" },
 		{ "SUPER+SHIFT+Z", "restorelast" },
+		/* rr/tanzaku, bound here since the integration (they were the strips' own keys):
+		 * Super+Shift+N a new strip; the last thrown away back on Super+Alt+N, as
+		 * Super+Shift+Z is the tiling's restorelast, the other half of Super+Z */
+		{ "SUPER+SHIFT+N", "note new" },
+		{ "SUPER+ALT+N", "note undo" },
 	};
 	/* rr/tiling: Super and the left button moves a sheet, the right one sizes it */
 	if (!c->mouse_set) {

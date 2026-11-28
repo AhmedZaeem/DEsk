@@ -239,12 +239,26 @@ if [ "${DESK_LOOK:-1}" != 0 ] && [ -n "$look_share" ] && [ -z "${DCONF_PROFILE:-
 		case "$said" in
 		1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss]) dark_ini=1 ;;
 		esac
+		# The desk's theme (rr/themes) asks for GTK's ink (dark) or paper variant: its
+		# theme.env, written by the desk when a theme is chosen, says so as
+		# DESK_THEME_DARK=1 (Yuki is ink). A theme asking for ink is one more place
+		# asking for dark: the colour scheme is set for it (and GTK 3 given DEsk's
+		# settings.ini below), taken back as for the user's word when it no longer asks.
+		# Only that line is read: the file is not run. (A theme chosen mid-session reaches
+		# GTK at the next login; programs the desk starts have DESK_THEME_GTK at once.)
+		theme_dark=0
+		theme_env="${XDG_CONFIG_HOME:-$HOME/.config}/desk/theme/theme.env"
+		if [ -f "$theme_env" ] && [ "$(sed -n 's/^DESK_THEME_DARK=\([01]\)$/\1/p' "$theme_env" | tail -n 1)" = 1 ]; then
+			theme_dark=1
+		fi
+		want_dark=0
+		[ "$dark_ini" = 1 ] || [ "$theme_dark" = 1 ] && want_dark=1
 		dark_given="${XDG_STATE_HOME:-$HOME/.local/state}/desk/dark-given"
 		scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null)
-		if [ "$dark_ini" = 1 ] && [ "$scheme" != "'prefer-dark'" ]; then
+		if [ "$want_dark" = 1 ] && [ "$scheme" != "'prefer-dark'" ]; then
 			gsettings set org.gnome.desktop.interface color-scheme prefer-dark 2>/dev/null \
 				&& mkdir -p "$(dirname "$dark_given")" && : > "$dark_given"
-		elif [ "$dark_ini" = 0 ] && [ -e "$dark_given" ]; then
+		elif [ "$want_dark" = 0 ] && [ -e "$dark_given" ]; then
 			[ "$scheme" = "'prefer-dark'" ] \
 				&& gsettings reset org.gnome.desktop.interface color-scheme 2>/dev/null
 			rm -f "$dark_given"

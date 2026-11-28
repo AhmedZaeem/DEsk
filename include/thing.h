@@ -187,6 +187,13 @@ extern const struct desk_thing *const desk_things[];
 /* desk-ctl's "do" words that are a thing's (ctl_word): true if one took cmd, and has answered. */
 bool desk_things_ctl(struct desk_server *server, const char *cmd, FILE *out);
 
+/* rr/tanzaku: the "note" action (a bind's, tile.c): "" or "new [dye]" a strip out of the box,
+ * "undo" the last thrown away back. False if it could not be done (not Red Ronin's desk, the
+ * desk busy, full, or covered by windows; nothing to bring back). */
+bool desk_tanzaku_note(struct desk_server *server, const char *args);
+/* rr/themes: the strips' dyes as the theme now has them, and the strips drawn again. */
+void desk_tanzaku_theme_changed(struct desk_server *server);
+
 /* ---- what a thing can ask of the desk ---------------------------- */
 
 struct wl_display *desk_display(const struct desk_server *server);

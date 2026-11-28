@@ -27307,9 +27307,9 @@ static void cc_nameplate(cairo_t *cr, const struct room_cam *cam,
  * passing over: a state is where a thing is -- a tag turned, a bridge along a string, a seal down
  * in its pad, a cord tied -- and wm.c moves each thing from one place to the other in one motion. */
 
-/* rr/themes has desk_theme_now()->lacquer and ->brass; that is not on this branch, so the
- * cabinet's colours are Ronin Night's own, here. When rr/themes lands, cc_pal() is the one place
- * to read the theme from. */
+/* The cabinet's colours: Ronin Night's own, moved with the theme (desk_theme_shift: its
+ * lacquer and brass, and the washi, sumi and shu the panel shares with the sheets). Under
+ * Ronin Night they are these to the bit. */
 struct cc_pal {
 	double lacquer[3], negoro[3], brass[3], iron[3], gold[3], hinoki[3], washi[3], sumi[3];
 	double shu[3], silk[3], bone[3], kiri[3], cord[3], night[3], bead[3], frame[3];
@@ -27335,7 +27335,26 @@ static const struct cc_pal *cc_pal(void)
 		.bead = { 0.40, 0.22, 0.10 },
 		.frame = { 0.115, 0.075, 0.050 },
 	};
-	return &RONIN_NIGHT;
+	/* (per thread: the console is drawn on more than one; made again when the theme changes) */
+	static _Thread_local struct cc_pal p;
+	static _Thread_local unsigned gen;
+	static _Thread_local bool made;
+	unsigned g = desk_theme_gen();
+	if (!made || gen != g) {
+		p = RONIN_NIGHT;
+		desk_theme_shift(DESK_THEME_LACQUER, RONIN_NIGHT.lacquer, p.lacquer);
+		desk_theme_shift(DESK_THEME_LACQUER, RONIN_NIGHT.frame, p.frame);
+		desk_theme_shift(DESK_THEME_BRASS, RONIN_NIGHT.brass, p.brass);
+		desk_theme_shift(DESK_THEME_BRASS, RONIN_NIGHT.gold, p.gold);
+		desk_theme_shift(DESK_THEME_PAPER, RONIN_NIGHT.washi, p.washi);
+		desk_theme_shift(DESK_THEME_PAPER, RONIN_NIGHT.silk, p.silk);
+		desk_theme_shift(DESK_THEME_PAPER, RONIN_NIGHT.bone, p.bone);
+		desk_theme_shift(DESK_THEME_SUMI, RONIN_NIGHT.sumi, p.sumi);
+		desk_theme_shift(DESK_THEME_ACCENT, RONIN_NIGHT.shu, p.shu);
+		gen = g;
+		made = true;
+	}
+	return &p;
 }
 
 static void cc_rgb(cairo_t *cr, const double c[3], double k, double a)

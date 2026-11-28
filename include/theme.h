@@ -119,6 +119,15 @@ unsigned desk_theme_gen(void);
 bool desk_theme_explicit(void);
 void desk_theme_set_explicit(bool on);
 
+/* For the parts of the desk with palettes of their own (the Control Panel's cc_pal, the
+ * study's tools, the dojo's lessons, the tanzaku): one of their Ronin Night colours moved
+ * as far as the theme now is from Ronin Night in that part -- exactly the colour given
+ * under Ronin Night, so each keeps its own tuning. Clamped to 0..1. */
+enum desk_theme_part {
+	DESK_THEME_PAPER, DESK_THEME_INK, DESK_THEME_SUMI, DESK_THEME_ACCENT,
+	DESK_THEME_LACQUER, DESK_THEME_BRASS,
+};
+void desk_theme_shift(enum desk_theme_part part, const double in[3], double out[3]);
 /* A colour's RRGGBBAA for fuzzel. */
 void desk_theme_hex(struct desk_rgb c, double a, char out[10]);
 

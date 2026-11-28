@@ -23,6 +23,7 @@
 #include "lock.h"
 #include "sound.h"
 #include "tile.h"
+#include "theme.h"   /* lessons_ink moves with the theme */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -87,10 +88,25 @@ static const double RONIN_NIGHT[INK_COUNT][4] = {
 	[INK_SHADOW] = { 0.0, 0.0, 0.0, 1.0 },
 };
 
+/* which part of a theme each moves with (desk_theme_shift); -1 none: the same in every theme */
+static const int INK_PART[INK_COUNT] = {
+	[INK_WASHI] = DESK_THEME_PAPER, [INK_WASHI_EDGE] = DESK_THEME_PAPER,
+	[INK_FIBRE] = -1, [INK_SUMI] = DESK_THEME_SUMI, [INK_SUMI_SOFT] = DESK_THEME_INK,
+	[INK_SUMI_FAINT] = DESK_THEME_INK, [INK_PENCIL] = -1, [INK_SHU] = DESK_THEME_ACCENT,
+	[INK_SHU_DARK] = DESK_THEME_ACCENT, [INK_ROLLER] = DESK_THEME_LACQUER,
+	[INK_ROLLER_LIT] = DESK_THEME_LACQUER, [INK_KNOB] = -1, [INK_CAP] = -1, [INK_CAP_EDGE] = -1,
+	[INK_CAP_TEXT] = -1, [INK_SILK] = -1, [INK_SHADOW] = -1,
+};
+
 static void lessons_ink(cairo_t *cr, enum lessons_colour c, double alpha)
 {
+	/* Ronin Night's, moved with the theme the desk is in (rr/themes) */
 	const double *v = RONIN_NIGHT[c];
-	cairo_set_source_rgba(cr, v[0], v[1], v[2], v[3] * alpha);
+	double o[3] = { v[0], v[1], v[2] };
+	if (INK_PART[c] >= 0) {
+		desk_theme_shift((enum desk_theme_part)INK_PART[c], v, o);
+	}
+	cairo_set_source_rgba(cr, o[0], o[1], o[2], v[3] * alpha);
 }
 
 /* ================================================================
@@ -4554,4 +4570,22 @@ void desk_lessons_show_certificate(struct desk_server *server)
 	reserve_update(server);
 	desk_take_keys(server);
 	anim_begin(server, AN_CERT_IN, 0.62);
+}
+
+/* rr/themes: the desk in another theme -- every picture kept is in the old one's inks
+ * (lessons_ink), so all of them are let go and the scroll drawn again */
+void desk_lessons_theme_changed(struct desk_server *server)
+{
+	pics_drop();
+	struct { cairo_surface_t **s; } kept[] = { { &g_washi[0].surf }, { &g_washi[1].surf },
+		{ &g_base.surf }, { &g_slip.surf }, { &g_brush.surf }, { &g_cert_pic.surf } };
+	for (size_t i = 0; i < sizeof kept / sizeof kept[0]; i++) {
+		if (*kept[i].s) {
+			cairo_surface_destroy(*kept[i].s);
+			*kept[i].s = NULL;
+		}
+	}
+	if (L.phase != PH_OFF) {
+		paint(server);
+	}
 }

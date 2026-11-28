@@ -869,3 +869,35 @@ bool desk_theme_write_files(const struct desk_theme *t, const char *base_fuzzel)
 	ok = n > 0 && (size_t)n < sizeof text && write_atomic(path, text) && ok;
 	return ok;
 }
+
+/* ---- the parts with palettes of their own (rr/integrate) ---- */
+static const struct desk_rgb *theme_part(const struct desk_theme *t, enum desk_theme_part p)
+{
+	switch (p) {
+	case DESK_THEME_PAPER: return &t->paper;
+	case DESK_THEME_INK: return &t->ink;
+	case DESK_THEME_SUMI: return &t->sumi;
+	case DESK_THEME_ACCENT: return &t->accent;
+	case DESK_THEME_LACQUER: return &t->lacquer;
+	case DESK_THEME_BRASS: return &t->brass;
+	}
+	return &t->paper;
+}
+
+static struct desk_theme shift_rn;   /* Ronin Night as the code has it */
+static pthread_once_t shift_once = PTHREAD_ONCE_INIT;
+static void shift_rn_init(void)
+{
+	desk_theme_defaults(&shift_rn);
+}
+
+void desk_theme_shift(enum desk_theme_part part, const double in[3], double out[3])
+{
+	pthread_once(&shift_once, shift_rn_init);   /* (drawing threads ask too) */
+	const struct desk_rgb *now = theme_part(desk_theme_now(), part), *was = theme_part(&shift_rn, part);
+	double d[3] = { now->r - was->r, now->g - was->g, now->b - was->b };
+	for (int i = 0; i < 3; i++) {
+		double v = in[i] + d[i];
+		out[i] = d[i] == 0.0 ? in[i] : v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v;
+	}
+}

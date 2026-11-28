@@ -29,6 +29,8 @@
 #include "desk.h"
 #include "tanzaku.h"
 #include "tanzaku-paint.h"
+#include "lessons.h"
+#include "theme.h"   /* the dyes as the theme has them (desk_tanzaku_theme_changed) */   /* a strip taken out is the lessons' "take a note" */
 
 #include <linux/input-event-codes.h>
 #include <math.h>
@@ -1037,24 +1039,9 @@ static bool tz_key(struct desk_server *server, uint32_t keycode, xkb_keysym_t sy
 		/* and on to the binds, the strips' own first */
 	}
 	if (!T.edit) {
-		/* Super+Shift+N, a new strip; Super+Shift+Z, the last one thrown away back. (The
-		 * desk's own binds, until shell.conf can name them: docs/TANZAKU.md.) */
-		if (released || (mods & (WLR_MODIFIER_LOGO | WLR_MODIFIER_SHIFT | WLR_MODIFIER_CTRL
-				| WLR_MODIFIER_ALT)) != (WLR_MODIFIER_LOGO | WLR_MODIFIER_SHIFT)) {
-			return false;
-		}
-		xkb_keysym_t low = xkb_keysym_to_lower(sym);
-		if (low != XKB_KEY_n && low != XKB_KEY_z) {
-			return false;
-		}
-		if (!ready(server) || desk_busy(server) || desk_keys_asked(server)) {
-			return false;   /* (a window that asked for every key has these too) */
-		}
-		if (low == XKB_KEY_n) {
-			/* (windows over the desk: the key is the window's, as if it were not ours) */
-			return strip_take_new(T.last_colour, TZ_AUTO) != TOOK_NONE_COVERED;
-		}
-		return bring_back();
+		/* (a new strip and the last one back are binds now, the "note" action: tile.c's
+		 * Super+Shift+N and Super+Alt+N, or shell.conf's own -- desk_tanzaku_note) */
+		return false;
 	}
 	if (released) {
 		if (sym == T.rep_sym || keycode == T.rep_keycode) {
@@ -1206,6 +1193,7 @@ static enum took strip_take_new(int colour, int writing)
 		return TOOK_NONE;
 	}
 	T.last_colour = m.colour;
+	desk_lessons_saw(T.server, LESSON_SAW_NOTE);   /* (by the box, a bind or desk-ctl) */
 	double sx, sy, hx, hy;
 	tz_holder_top_strip(kpt(), &sx, &sy);
 	holder_place(&hx, &hy);
@@ -2050,6 +2038,69 @@ static void say_text(FILE *out, const char *t)
 
 /* note [new] [DYE] [down|across] | type TEXT | key NAME | done | edit [N] | delete [N] | undo |
  * turn [N] | dye NAME [N] | move N X Y | hold N | drop | click | holder | list | draft on|off|auto */
+bool desk_tanzaku_note(struct desk_server *server, const char *args)
+{
+	if (!ready(server) || desk_busy(server)) {
+		return false;
+	}
+	while (args && *args == ' ') {
+		args++;
+	}
+	if (args && !strcmp(args, "undo")) {
+		return bring_back();
+	}
+	int dye = -1;
+	if (args && !strncmp(args, "new", 3)) {
+		const char *d = args + 3;
+		while (*d == ' ') {
+			d++;
+		}
+		dye = *d ? tz_colour_parse(d) : -1;
+	}
+	return strip_take_new(dye >= 0 ? dye : T.last_colour, TZ_AUTO) == TOOK;
+}
+
+/* rr/themes: the dyes in the theme the desk is in. Ronin Night's are the dyes as made; a
+ * theme with greyer sticky-note pads (its notes, Sumi's 0.12) has the papers as grey, each
+ * kept at its own lightness so its ink still reads on it; the ink moves with the theme's. */
+static void dye_grey(const double in[3], double k, double out[3])
+{
+	double l = 0.2126 * in[0] + 0.7152 * in[1] + 0.0722 * in[2];
+	for (int i = 0; i < 3; i++) {
+		out[i] = l + (in[i] - l) * k;
+	}
+}
+
+void desk_tanzaku_theme_changed(struct desk_server *server)
+{
+	const struct desk_theme *th = desk_theme_now();
+	tz_palette_set(NULL);
+	struct tz_dye d[TZ_COLOURS];
+	bool same = th->notes >= 1.0;
+	for (int i = 0; i < TZ_COLOURS; i++) {
+		d[i] = *tz_palette(i);
+		double k = fmin(fmax(th->notes, 0.0), 1.0);
+		dye_grey(d[i].paper, k, d[i].paper);
+		dye_grey(d[i].fibre, k, d[i].fibre);
+		dye_grey(d[i].edge, k, d[i].edge);
+		double ink[3];
+		desk_theme_shift(DESK_THEME_INK, d[i].ink, ink);
+		same = same && !memcmp(ink, d[i].ink, sizeof ink);
+		memcpy(d[i].ink, ink, sizeof ink);
+		d[i].fleck *= k;
+	}
+	tz_palette_set(same ? NULL : d);   /* (Ronin Night's own, to the bit) */
+	if (!ready(server)) {
+		return;
+	}
+	T.prepared = 0;   /* (the next strip made ahead was in the old dyes) */
+	for (int i = 0; i < T.n; i++) {
+		face_stale(T.s[i]);
+		strip_show(T.s[i], true);
+	}
+	holder_show();
+}
+
 static bool tz_ctl(struct desk_server *server, const char *args, FILE *out)
 {
 	if (!ready(server)) {

@@ -241,6 +241,7 @@ bool vpn_known_update(const struct vpn_known_up *up, int nup, const char *const 
 	}
 	struct vpn_known_rec r[VPN_KNOWN_CAP];
 	int n = 0;
+	bool ok = false;   /* (set before every way to give: the goto below skips its setting) */
 	if (!dir_ok(dir)) {
 		n = vpn_known_load(r, VPN_KNOWN_CAP);   /* (not kept: the list as it is read) */
 		goto give;
@@ -369,7 +370,7 @@ bool vpn_known_update(const struct vpn_known_up *up, int nup, const char *const 
 			}
 		}
 	}
-	bool ok = true;
+	ok = true;
 	(void)changed;
 	if (!same_list(before, nbefore, r, n)) {
 		ok = save(path, dir, r, n);

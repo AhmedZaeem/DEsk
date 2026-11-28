@@ -1,26 +1,46 @@
 """The Control Panel at the back left of the desk (map_console, draw.c),
-stowed, made in Blender: the room's tracer leaves it out of the desk's
+stowed, made in Blender -- and since rr/console (Red Ronin, 2026-11-26) a
+lacquered tansu, the instrument cabinet of a ronin's night study: the panel
+and the carcass in roiro (black urushi, rubbed and polished), the cheeks and
+the lid in negoro (vermilion over black, rubbed through where hands take
+hold of it), forged iron kanagu wrapped round the cheeks' front corners,
+and in the plinth two shallow drawers, Wi-Fi's and Bluetooth's, each with a
+small brass pull (draw.c draws their names and the drawers pulled out).
+The tracer's materials and kanagu are the same (draw.c cc_kanagu,
+MID_CC_IRON; room.glsl).
+
+Blender is not on the machine the desk is built on; it is run in Docker:
+
+    docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $PWD:/work -w /work \
+        IMAGE blender -b --factory-startup -P art/console/console.py -- art/console \
+        [--samples N] [--keep DIR]
+
+where IMAGE is archlinux with `pacman -Syu blender` (made with Blender 5.3).
+
+What follows is the set as it was before, as a radio console, which is the
+shape it keeps: the room's tracer leaves it out of the desk's
 sheet, and this picture of it, rendered once, is what is on the desk
 instead. It slides out only in its own view, which is still traced.
 
 Stowed, it has gone back into the desk's far edge as far as leaves the
 front of it in view (cc_stow_at) -- the nameplate's ledge on the plinth,
-the walnut cheeks either end, the row of pilot lenses along the panel's
-lip, LOCK and SLEEP at the front of its left half, and at the right the
-front of the walnut lid over the guarded set, with the two at the front of
-it (NIGHT and DISPLAY) -- and nothing of it past the far edge exists. All of it is the tracer's to the hundredth: the
-case in crinkle-black steel, the fittings in brass, glass lenses in brass
-bezels. It stands in the room the pictures of the desk's things share
+the cheeks either end, and along the panel's lip the open tray of five
+brass seals over their pads of vermilion (LOCK, SLEEP, AIRPLANE, POWER
+SAVE, DISPLAY), the seal box's lid behind them -- and nothing of it past
+the far edge exists. (2026-11-27, the redesign: the radio set's pilot
+lenses, its glass-capped buttons and the walnut lid with four more on it
+are gone; nothing on the cabinet is lit.) All of it is the tracer's to the
+hundredth: the case and the panel in roiro, the cheeks, the tray and the
+lid black over vermilion, worn red at the arrises, the kanagu in iron.
+It stands in the room the pictures of the desk's things share
 (art/case.py).
 
-What the tracer cannot afford and Blender can: the crinkle of the paint,
-the walnut's grain, the brass gone over where nobody touches it, the glass
-of the lenses and the caps, and the light the desk and the machine throw
-into each other.
+What the tracer cannot afford and Blender can: the lacquer's slow waves,
+the wear, the brass gone over where nobody touches it, and the light the
+desk and the machine throw into each other.
 
-What is printed on it -- the nameplate and its legend, the lamps lit
-behind the lenses -- is drawn over it by draw.c (console_idle), as it was
-over the traced set.
+What is printed on it -- the nameplate and its legend -- is drawn over it
+by draw.c (console_idle), as it was over the traced set.
 
 How much of it shows, and how the lamp falls on it, follow the shape of the
 screen and the width of the desk, so it is rendered for the twelve shapes
@@ -32,7 +52,8 @@ and the left one's inside), its panel, its plinth and the desk at its foot
         [--quick] [--samples N] [--only A[,A...]] [--hx H[,H...]] [--ppu N]
         [--dump DIR]
 
-gives console-case.bin and console-case.h. Made with Blender 4.5.
+gives console-case.bin and console-case.h. Made with Blender 4.5, and
+again (the tansu) with 5.3.
 """
 
 import math
@@ -59,20 +80,19 @@ CC_ZB = -10.60
 CC_BODY_Z0 = -8.95        # the carcass's front, behind the tower's back
 CC_SKIN = 0.17
 CC_PLINTH_Z0 = CC_PZ0 - 0.05
-CC_PW_R = 0.285
-CC_PW_RING = 0.395
-CC_PW_DOME = 0.50
-CC_BTN_S = -1.00          # CC[CC_LOCK].s and CC[CC_SLEEP].s: the row at the lip
-CC_LOCK_U = -3.05         # CC[CC_LOCK].u
-CC_SLEEP_U = -1.15        # CC[CC_SLEEP].u
-# the lid over the guarded set (CC_LID_*), and the four on it (CC_LB_*, CC[CC_AIR..])
-CC_LID_U0, CC_LID_U1 = 0.42, 3.36
-CC_LID_S0, CC_LID_S1 = -1.30, 1.57
+# rr/console (2026-11-27, the redesign): the radio set's face is gone. What
+# shows of it from the desk is the lip of the panel: the open tray of brass
+# seals along it (draw.c CC_TRAY_*, CC[CC_LOCK..]: LOCK, SLEEP, AIRPLANE,
+# POWER SAVE, DISPLAY, each standing over its pad of vermilion), and the
+# front of the seal box's lid (CC_LID_*) behind them.
+CC_SEAL_R = 0.19
+CC_SEAL_S = -1.22
+CC_SEALS = (-3.75, -2.95, -2.15, -1.35, -0.55)
+CC_TRAY_U0, CC_TRAY_U1, CC_TRAY_HS = -4.20, -0.20, 0.34
+CC_LID_U0, CC_LID_U1 = -4.05, -1.35
+CC_LID_S0, CC_LID_S1 = -0.55, 1.50
 CC_LID_N0, CC_LID_N1 = 0.40, 0.54
-CC_LID_HINGE_S = 1.64
-CC_LB_R, CC_LB_RING, CC_LB_DOME = 0.325, 0.45, 0.637
-CC_ON_LID = ((1.155, 1.07, 'amber'), (2.625, 1.07, 'green'), (1.155, -0.80, 'blue'),
-             (2.625, -0.80, 'white'))
+CC_LID_HINGE_S = 1.58
 # how far round it the desk is rendered for its shadow -- to the left, away
 # from the lamp (what its cheeks throw goes on back past the far edge), to
 # the right, and in front of its ledge
@@ -229,15 +249,76 @@ def lens(name, tint):
     return m
 
 
+def urushi(name, coat_rough):
+    """rr/console, MID_CC_STEEL and MID_CC_PANEL: roiro, black urushi rubbed
+    down and polished between coats -- a warm black with brown in it, the
+    long slow waves of a levelled brush, a polish not a mirror."""
+    m = case.principled(name, (0.017, 0.011, 0.009), rough=0.36, coat=0.58,
+                        coat_rough=coat_rough)
+    g = case.Graph(m.node_tree)
+    b = m.node_tree.nodes['Principled BSDF']
+    geo = g.geometry()
+    p = coords(g)
+    t = g.smooth(g.noise(p, 6.0, detail=2.0), 0.30, 0.70, interp='LINEAR')
+    base = g.mix(t, (0.030, 0.021, 0.017), (0.050, 0.034, 0.026))   # (lit enough to read)
+    n = g.bump(g.noise(p, 22.0, detail=1.0), 0.04, 0.002)
+    g.link(n, b.inputs['Normal'])
+    finish(g, b, base, 0.36, geo, 0.55, 0.6)
+    return m
+
+
+def negoro(name):
+    """rr/console, MID_CC_CHEEK: negoro -- vermilion urushi over a black
+    ground, the black coming up in soft islands where it has been rubbed
+    through, and along every arris where hands take hold of a cabinet."""
+    m = case.principled(name, (0.27, 0.042, 0.022), rough=0.42, coat=0.46, coat_rough=0.17)
+    g = case.Graph(m.node_tree)
+    b = m.node_tree.nodes['Principled BSDF']
+    geo = g.geometry()
+    p = coords(g)
+    t = g.smooth(g.noise(p, 5.0, detail=2.0), 0.30, 0.70, interp='LINEAR')
+    rub = g.smooth(g.noise(p, 2.4, detail=4.0, rough=0.6), 0.66, 0.74)
+    edge = g.math('MULTIPLY', g.arris(geo, 0.08), 0.9)
+    thru = edge   # (red only at the arrises: islands on the posts read as stains)
+    del rub
+    shu = g.mix(t, (0.236, 0.034, 0.018), (0.318, 0.052, 0.027))
+    # (2026-11-27, the redesign: roiro black over the vermilion, the red
+    # coming through where it has worn -- draw.c MID_CC_CHEEK)
+    roiro = g.mix(t, (0.034, 0.024, 0.019), (0.052, 0.036, 0.028))
+    base = g.mix(thru, roiro, shu)
+    rough = g.math('ADD', 0.40, g.math('MULTIPLY', thru, 0.14))
+    settle = g.settle(geo, 0.7)
+    base = g.mix(g.math('MULTIPLY', settle, 0.14), base, case.DUST)
+    g.link(base, b.inputs['Base Color'])
+    g.link(rough, b.inputs['Roughness'])
+    return m
+
+
+def iron():
+    """rr/console, MID_CC_IRON: kurogane, the kanagu forged and blackened
+    over a fire, a bloom of rust where the blackening wore off."""
+    m = case.principled('iron', (0.15, 0.14, 0.13), metal=0.85)
+    g = case.Graph(m.node_tree)
+    b = m.node_tree.nodes['Principled BSDF']
+    geo = g.geometry()
+    p = coords(g)
+    t = g.smooth(g.noise(p, 18.0, detail=2.0), 0.30, 0.70, interp='LINEAR')
+    rust = g.smooth(g.noise(p, 3.1, detail=3.0), 0.55, 0.75)
+    base = g.mix(t, (0.120, 0.114, 0.106), (0.205, 0.196, 0.182))
+    base = g.mix(g.math('MULTIPLY', rust, 0.45), base, (0.160, 0.072, 0.034))
+    rough = g.math('ADD', g.math('ADD', 0.30, g.math('MULTIPLY', t, 0.12)),
+                   g.math('MULTIPLY', rust, 0.30))
+    finish(g, b, base, rough, geo, 0.8, 1.0, metal=True)
+    return m
+
+
 MAT = {
-    'steel': crinkle('steel', 0.68),
-    'panel': crinkle('panel', 0.78),
+    'steel': urushi('steel', 0.10),
+    'panel': urushi('panel', 0.085),
     'brass': brass(),
-    'walnut': walnut(),
-    'amber': lens('amber', (0.620, 0.310, 0.060)),
-    'green': lens('green', (0.110, 0.420, 0.160)),
-    'blue': lens('blue', (0.110, 0.230, 0.560)),
-    'white': lens('white', (0.720, 0.700, 0.640)),
+    'walnut': negoro('negoro'),
+    'iron': iron(),
+    'shu': case.principled('shu', (0.50, 0.075, 0.045), rough=0.75),
 }
 
 
@@ -249,20 +330,6 @@ def on_face(name, f, u, n, s, dz, half, r, mat, seg=6):
 def cyl_on(name, f, u, n, s, dz, radius, half, mat, r=0.0):
     """sd_cyl_y in a face's frame: about the face's normal."""
     return case.cylinder(name, f.at(u, n, s, dz), f.n, radius, half, mat, r=r)
-
-
-def button(f, u, s, dz, mat, parts, base=CC_SKIN, ring=CC_PW_RING, cap_r=CC_PW_R,
-           dome=CC_PW_DOME):
-    """A button (cc_button): the wide ring that carries its word, the skirt,
-    and the cap -- a shallow dome, a big sphere with all but its crown cut
-    away, the crown 0.20 off its base whatever its width."""
-    parts.append(cyl_on('ring', f, u, base + 0.045, s, dz, ring, 0.045, MAT['brass'], r=0.012))
-    parts.append(cyl_on('skirt', f, u, base + 0.075, s, dz, cap_r + 0.045, 0.075, MAT['brass'],
-                        r=0.012))
-    cap = case.sphere('cap', f.at(u, base + 0.20 - dome, s, dz), dome, mat)
-    keep = cyl_on('crown', f, u, base + 0.05, s, dz, cap_r, 0.16, mat)
-    case.cut(cap, keep, 'INTERSECT')
-    parts.append(cap)
 
 
 def build(room):
@@ -307,16 +374,53 @@ def build(room):
                           (CC_CHEEK * 0.5, (CC_PY1 - CC_PLINTH) * 0.5, (CC_PZ0 - CC_PZ1) * 0.5),
                           0.10, MAT['walnut'], seg=6)
         parts += [prof, front]
+        # rr/console: the iron corner wraps (draw.c cc_kanagu)
+        hw, leg, t, r = CC_CHEEK * 0.5 + 0.015, 0.30, 0.022, 0.012
+        for (y, z, hy, hz) in ((CC_PY1 - leg, CC_PZ0 + 0.012, leg, t),
+                               (CC_PY1 + 0.012, CC_PZ0 - leg, t, leg),
+                               (CC_PLINTH + leg, CC_PZ0 + 0.012, leg, t),
+                               (CC_TY1 - leg, CC_PZ1 + 0.012, leg, t),
+                               (CC_TY1 + 0.012, CC_PZ1 - leg, t, leg)):
+            parts.append(case.rbox('kanagu', (sx, y, z + dz), (hw, hy, hz), r, MAT['iron'],
+                                   seg=2))
 
-    # LOCK and SLEEP at the lip, under the two switches: what else is on the
-    # left of the panel -- the switches, the brass that parts it -- is past the
-    # far edge
-    button(panel, CC_LOCK_U, CC_BTN_S, dz, MAT['blue'], parts)
-    button(panel, CC_SLEEP_U, CC_BTN_S, dz, MAT['white'], parts)
+    # rr/console: the two drawers in the plinth (draw.c cab_front_pts), each
+    # front in roiro with the vermilion worn through at its arrises, and an
+    # iron kan -- a ring hanging from a round plate
+    fx0, fx1 = CC_LEDGE_X1 - room.grow + 0.30, x1 - 0.34
+    fmid, gap = (fx0 + fx1) * 0.5, 0.14
+    fy0, fy1 = 0.05, 0.72
+    fz = CC_PLINTH_Z0 + 0.012 + dz
+    for (a, b) in ((fx0, fmid - gap * 0.5), (fmid + gap * 0.5, fx1)):
+        parts.append(case.rbox('drawer', ((a + b) * 0.5, (fy0 + fy1) * 0.5, fz),
+                               ((b - a) * 0.5, (fy1 - fy0) * 0.5, 0.012), 0.008,
+                               MAT['walnut'], seg=2))
+        py = fy0 + (fy1 - fy0) * 0.70
+        parts.append(case.cylinder('kan-plate', ((a + b) * 0.5, py, fz + 0.02), (0, 0, 1),
+                                   0.075, 0.010, MAT['iron'], r=0.004))
+        parts.append(case.rbox('kan-ring', ((a + b) * 0.5, py - 0.11, fz + 0.035),
+                               (0.07, 0.012, 0.012), 0.010, MAT['iron'], seg=3))
 
-    # and at the right the guarded set's walnut lid, shut, on its sub-plate, with
-    # the brass lip along its free edge and the four on it: from the desk, its
-    # front and the two at the front of it show
+    # the open tray along the lip, and its five brass seals standing up in it,
+    # each over its pad of vermilion (draw.c cc_seal, lift 1)
+    tu, thu = (CC_TRAY_U0 + CC_TRAY_U1) * 0.5, (CC_TRAY_U1 - CC_TRAY_U0) * 0.5
+    rim = on_face('tray', panel, tu, CC_SKIN + 0.05, CC_SEAL_S, dz, (thu, 0.05, CC_TRAY_HS),
+                  0.03, MAT['walnut'])
+    well = on_face('tray-well', panel, tu, CC_SKIN + 0.10, CC_SEAL_S, dz,
+                   (thu - 0.06, 0.06, CC_TRAY_HS - 0.06), 0.0, MAT['walnut'])
+    case.cut(rim, well, 'DIFFERENCE')
+    parts.append(rim)
+    for u in CC_SEALS:
+        parts.append(cyl_on('pad', panel, u, CC_SKIN + 0.006, CC_SEAL_S, dz, CC_SEAL_R + 0.05,
+                            0.006, MAT['panel'], r=0.003))
+        parts.append(cyl_on('ink', panel, u, CC_SKIN + 0.013, CC_SEAL_S, dz, CC_SEAL_R + 0.025,
+                            0.002, MAT['shu']))
+        n0 = CC_SKIN + 0.012 + 0.15
+        parts.append(cyl_on('seal', panel, u, n0 + 0.15, CC_SEAL_S, dz, CC_SEAL_R, 0.15,
+                            MAT['brass'], r=0.012))
+
+    # and behind them the seal box's lid, shut, on its floor: from the desk,
+    # at most its front edge shows
     lu, ls = (CC_LID_U0 + CC_LID_U1) * 0.5, (CC_LID_S0 + CC_LID_S1) * 0.5
     hn = (CC_LID_N0 + CC_LID_N1) * 0.5
     parts.append(on_face('subplate', panel, lu, CC_SKIN + 0.035,
@@ -326,20 +430,6 @@ def build(room):
     parts.append(on_face('lid', panel, lu, hn, ls, dz,
                          ((CC_LID_U1 - CC_LID_U0) * 0.5, (CC_LID_N1 - CC_LID_N0) * 0.5,
                           (CC_LID_S1 - CC_LID_S0) * 0.5), 0.035, MAT['walnut']))
-    parts.append(on_face('lip', panel, lu, CC_LID_N1 - 0.015, CC_LID_S0 + 0.07, dz,
-                         (0.25, 0.03, 0.045), 0.02, MAT['brass']))
-    for u, s, mat in CC_ON_LID:
-        button(panel, u, s, dz, MAT[mat], parts, base=CC_LID_N1, ring=CC_LB_RING,
-               cap_r=CC_LB_R, dome=CC_LB_DOME)
-
-    # the row of pilot lenses along the lip
-    for i in range(6):
-        u = -inner + 0.70 + i * (2.0 * (inner - 0.70) / 5.0)
-        s = -panel.half + 0.136
-        parts.append(cyl_on('bezel', panel, u, CC_SKIN + 0.035, s, dz, 0.13, 0.035,
-                            MAT['brass'], r=0.01))
-        parts.append(case.sphere('lens', panel.at(u, CC_SKIN + 0.095, s, dz), 0.095,
-                                 MAT['green' if i & 1 else 'amber']))
 
     # and nothing of it past the desk's far edge
     case.behind_desk(room, parts)

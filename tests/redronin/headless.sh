@@ -25,7 +25,7 @@ bind = SUPER+Y exec true
 bind = SUPER+nosuchkey close
 EOF
 
-desk --headless --size 1600x1000 > /out/desk.log 2>&1 &
+DESK_TEST_NO_POWER=1 desk --headless --size 1600x1000 > /out/desk.log 2>&1 &
 desk_pid=$!
 i=0
 while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 600 ]; do
@@ -192,5 +192,284 @@ else
 	fail "sound: no dbus-run-session or busctl to try the post box with"
 fi
 # ---- (end Red Ronin sound) ----
+# ---- rr/console: the Control Panel's Wi-Fi and Bluetooth drawers ------------------------------
+# A desk of its own at 1920x1080, with a stand-in NetworkManager and BlueZ (desk-mock-netbt, built
+# beside the desk and not installed) on a private bus that DESK_SYSTEM_BUS_ADDRESS points it at.
+# What the drawers list is read from desk-ctl query; what they asked for, from the mock's log.
+mock=${DESK_MOCK_NETBT:-/work/build-docker/desk-mock-netbt}
+mlog=/out/mock-netbt.log
+if [ ! -x "$mock" ]; then
+	fail "rr/console: no $mock to stand in for NetworkManager and BlueZ"
+else
+	rm -f /tmp/rr-mockbus "$mlog"
+	dbus-daemon --config-file=/work/tests/redronin/mock-bus.conf --address=unix:path=/tmp/rr-mockbus \
+		--fork --print-pid > /tmp/rr-mockbus.pid
+	export DESK_SYSTEM_BUS_ADDRESS=unix:path=/tmp/rr-mockbus
+	"$mock" "$mlog" > /out/mock-netbt.out 2>&1 &
+	mock_pid=$!
+	i=0; while ! grep -q 'MOCK ready' "$mlog" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+	grep -q 'MOCK ready' "$mlog" && pass "rr/console: stand-in NM and BlueZ on a private bus" \
+		|| fail "rr/console: the mock did not start: $(cat /out/mock-netbt.out)"
+	DESK_TEST_NO_POWER=1 DESK_PROFILE=1 desk --headless --size 1920x1080 > /out/desk-console.log 2>&1 &
+	desk_pid=$!
+	i=0
+	while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 600 ]; do
+		sleep 0.5; i=$((i + 1))
+	done
+	ctl=$(ls "$XDG_RUNTIME_DIR"/desk-*.ctl 2>/dev/null | head -n 1)
+	d=${ctl##*/desk-}; export WAYLAND_DISPLAY=${d%.ctl}
+	sleep 8
+	saw() { grep -q "$1" "$mlog"; }
+	cab() { q | sed 's/.*"cabinet"://'; }
+	row() { cab | grep -o "{\"name\":\"$1\"[^}]*}"; }
+	rowv() { row "$1" | sed -n "s/.*\"$2\":\([-0-9a-z]*\).*/\1/p"; }
+	click() { desk-ctl do "cabinet click $1 $2${3:+ $3}" >/dev/null; }
+	! saw 'BZ RegisterAgent' && pass "rr/console: no pairing agent held while the drawer is shut" \
+		|| fail "rr/console: an agent registered with the drawer shut"
+	shot 20-console-closed-1080
+	# (on llvmpipe the console's view takes a while to trace: it comes up when it is ready)
+	# (asked again until it comes: turning to it is refused until its view has been traced, and
+	# a drawer's fronts are there as soon as the room is, before that)
+	i=0; while ! q | grep -q '"console":{"up":true' && [ $i -lt 240 ]; do
+		[ $((i % 10)) -eq 0 ] && q | grep -q '"console":{"up":false' && desk-ctl do console >/dev/null
+		sleep 0.5; i=$((i + 1))
+	done
+	cab | grep -q '"fronts":\[{' && pass "rr/console: the Control Panel comes up, with its two drawer fronts" \
+		|| fail "rr/console: the console did not come up"
+	settle 3
+	shot 21-console-open-1080
+	desk-ctl do cabinet wifi >/dev/null && pass "rr/console: the Wi-Fi drawer pulls out" \
+		|| fail "rr/console: cabinet wifi refused"
+	settle 2
+	[ "$(cab | grep -o '"name":"[^"]*"' | wc -l)" -eq 4 ] && row Hanami | grep -q '"saved":true' \
+		&& row 'Edo Teahouse' | grep -q '"secured":false' && [ "$(rowv Kurosawa-5G bars)" -eq 4 ] \
+		&& pass "rr/console: the Wi-Fi drawer lists the 4 networks, Hanami saved, Edo open" \
+		|| fail "rr/console: wifi rows: $(cab | head -c 600)"
+	saw 'NM RequestScan' && pass "rr/console: pulling it out asks for a scan" || fail "rr/console: no RequestScan"
+	shot 22-wifi-drawer-1080
+	click "$(rowv Kurosawa-5G x)" "$(rowv Kurosawa-5G y)"; settle 1
+	cab | grep -q '"slip":true' && pass "rr/console: a secured network brings out the key slip" \
+		|| fail "rr/console: no slip for a secured network"
+	desk-ctl do "cabinet type kagerou-77" >/dev/null; settle 1
+	cab | grep -q '"dots":10' && pass "rr/console: the slip shows 10 dots for 10 keys" \
+		|| fail "rr/console: slip dots $(cab | grep -o '"dots":[0-9]*')"
+	shot 23-wifi-slip-1080
+	desk-ctl do cabinet enter >/dev/null; settle 2
+	saw 'NM AddAndActivateConnection ssid=Kurosawa-5G key-mgmt=wpa-psk psk_len=10' \
+		&& pass "rr/console: the key goes to AddAndActivateConnection" || fail "rr/console: no AddAndActivate: $(cat "$mlog")"
+	! grep -q 'kagerou-77' /out/desk-console.log "$mlog" && pass "rr/console: the key itself is in no log" \
+		|| fail "rr/console: the key was logged"
+	row Kurosawa-5G | grep -q '"on":true' && pass "rr/console: the joined network is marked" \
+		|| fail "rr/console: joined row: $(row Kurosawa-5G)"
+	shot 24-wifi-joined-1080
+	click "$(rowv Hanami x)" "$(rowv Hanami y)"; settle 2
+	saw 'NM ActivateConnection ssid=Hanami' && pass "rr/console: a saved network joins with ActivateConnection" \
+		|| fail "rr/console: no ActivateConnection"
+	tx=$(rowv Hanami tab_x)
+	[ "${tx:--1}" -gt 0 ] && click "$tx" "$(rowv Hanami y)"; settle 2
+	saw 'NM Delete ssid=Hanami' && pass "rr/console: 忘 forgets a saved network" || fail "rr/console: no Delete"
+	desk-ctl do cabinet bt >/dev/null; settle 2
+	[ "$(cab | grep -o '"name":"[^"]*"' | wc -l)" -eq 3 ] && [ "$(rowv 'Kiseru Earbuds' battery)" = 74 ] \
+		&& row 'Kiseru Earbuds' | grep -q '"on":true' \
+		&& pass "rr/console: the Bluetooth drawer lists 3 devices, the earbuds on at 74%" \
+		|| fail "rr/console: bt rows: $(cab | head -c 600)"
+	saw 'BZ StartDiscovery' && pass "rr/console: the Bluetooth drawer looks round while it is out" \
+		|| fail "rr/console: no StartDiscovery"
+	saw 'BZ RegisterAgent capability=DisplayYesNo' && saw 'BZ RequestDefaultAgent' \
+		&& pass "rr/console: the drawer out registers its pairing agent, as the default" \
+		|| fail "rr/console: no agent registered with the drawer out"
+	shot 25-bt-drawer-1080
+	# numeric comparison: the pairing waits for the hand; 違 refuses it, 合 lets it go on
+	click "$(rowv 'Shamisen Speaker' x)" "$(rowv 'Shamisen Speaker' y)"; settle 2
+	cab | grep -q '"slip_kind":"same","code":"482 913"' && ! saw 'BZ Pair name=Shamisen Speaker agent-' \
+		&& pass "rr/console: a pairing's number waits on the slip, not answered unasked" \
+		|| fail "rr/console: compare slip: $(cab | head -c 300) / $(grep 'BZ Pair' "$mlog")"
+	shot 27-bt-compare-1080
+	desk-ctl do cabinet escape >/dev/null; settle 2
+	saw 'BZ Pair name=Shamisen Speaker agent-refused' && ! saw 'BZ Connect name=Shamisen Speaker' \
+		&& pass "rr/console: 違 refuses a pairing whose numbers differ" \
+		|| fail "rr/console: refuse: $(grep 'BZ Pair' "$mlog")"
+	click "$(rowv 'Shamisen Speaker' x)" "$(rowv 'Shamisen Speaker' y)"; settle 2
+	desk-ctl do cabinet enter >/dev/null; settle 3
+	saw 'BZ Pair name=Shamisen Speaker agent-confirmed' && saw 'BZ Connect name=Shamisen Speaker' \
+		&& pass "rr/console: 合 pairs a new device through the agent, and connects it" \
+		|| fail "rr/console: pair: $(cat "$mlog")"
+	click "$(rowv 'Kiseru Earbuds' x)" "$(rowv 'Kiseru Earbuds' y)"; settle 2
+	saw 'BZ Disconnect name=Kiseru Earbuds' && pass "rr/console: a connected device is let go" \
+		|| fail "rr/console: no Disconnect"
+	tx=$(rowv 'Tanto Keyboard' tab_x)
+	[ "${tx:--1}" -gt 0 ] && click "$tx" "$(rowv 'Tanto Keyboard' y)"; settle 2
+	saw 'BZ RemoveDevice name=Tanto Keyboard' && pass "rr/console: 除 removes a device" \
+		|| fail "rr/console: no RemoveDevice"
+	shot 26-bt-after-1080
+	desk-ctl do cabinet shut >/dev/null; settle 2
+	saw 'BZ StopDiscovery' && pass "rr/console: putting the drawer back stops looking" || fail "rr/console: no StopDiscovery"
+	saw 'BZ UnregisterAgent' && pass "rr/console: putting it back hands the default agent back" \
+		|| fail "rr/console: the agent was kept with the drawer shut"
+	# BlueZ restarted under the desk, so it has a new unique name: the agent must answer the
+	# new one (not the name it first looked up), and the drawer must look round again
+	kill "$mock_pid" 2>/dev/null; wait "$mock_pid" 2>/dev/null; settle 1
+	mlog2=/out/mock-netbt-2.log
+	"$mock" "$mlog2" > /out/mock-netbt-2.out 2>&1 &
+	mock_pid=$!
+	i=0; while ! grep -q 'MOCK ready' "$mlog2" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+	settle 2
+	desk-ctl do cabinet bt >/dev/null; settle 4
+	click "$(rowv 'Shamisen Speaker' x)" "$(rowv 'Shamisen Speaker' y)"; settle 2
+	desk-ctl do cabinet enter >/dev/null; settle 3
+	grep -q 'BZ StartDiscovery' "$mlog2" && grep -q 'BZ Pair name=Shamisen Speaker agent-confirmed' "$mlog2" \
+		&& pass "rr/console: after BlueZ restarts, the drawer looks round and its agent answers the new BlueZ" \
+		|| fail "rr/console: after a BlueZ restart: $(cat "$mlog2")"
+	desk-ctl do cabinet shut >/dev/null; settle 2
+
+	# ---- the tansu's face (2026-11-27): every control, pressed where the hit map puts it ----
+	# desk-ctl query's "console" has each control's point and state; a press is the cabinet's
+	# click there, as a hand would. Nothing here may touch a real machine: no logind in here.
+	cq() { q | sed 's/.*"console":{/{/; s/,"cabinet".*//'; }
+	cv() { cq | grep -o "\"$1\":[^,}]*" | head -n 1 | sed 's/^[^:]*://'; }
+	pt() { cq | grep -o "\"$1\":\[[0-9]*,[0-9]*\]" | head -n 1 | sed 's/.*\[\(.*\),\(.*\)\]/\1 \2/'; }
+	press() { set -- $(pt "$1"); [ $# -eq 2 ] && desk-ctl do "cabinet click $1 $2" >/dev/null; }
+	at() { cq | grep -o "\"$1\":\[[-0-9.]*,[-0-9.]*,[-0-9.]*,[-0-9.]*\]" | head -n 1 \
+		| sed 's/.*\[\(.*\)\]/\1/' | awk -F, -v v="$2" '{ printf "%d %d", $1 + ($3 - $1) * v, $2 + ($4 - $2) * v }'; }
+	near() { awk -v a="$1" -v b="$2" 'BEGIN { d = a - b; exit !(d < 0.06 && d > -0.06) }'; }
+	saw_log() { grep -q "$1" /out/desk-console.log; }
+	missing=""
+	for c in wifi bt vol bright soroban net key screen lock sleep air save night display mute lid; do
+		pt "$c" | grep -q '^[0-9]* [0-9]*$' || missing="$missing $c"
+	done
+	[ -z "$missing" ] && pass "rr/console: every control on the tansu's face is on the hit map" \
+		|| fail "rr/console: not on the hit map:$missing ($(cq | grep -o '"controls":{[^}]*}'))"
+	# the radio tags turn over, and back
+	press wifi; settle 1
+	[ "$(cv wifi)" = false ] && cq | grep -q '"tags":\[0.00,' \
+		&& pass "rr/console: the 無線 tag turns to its bare wood: Wi-Fi off" || fail "rr/console: wifi tag: $(cv wifi) $(cv tags)"
+	press wifi; settle 1
+	press bt; settle 1
+	b1=$(cv bt); press bt; settle 1
+	[ "$(cv wifi)" = true ] && [ "$b1" != "$(cv bt)" ] \
+		&& pass "rr/console: the tags turn back (Wi-Fi on) and 青歯 turns Bluetooth over" || fail "rr/console: tags: $(cv wifi) $b1 $(cv bt)"
+	# the bridge along the string
+	set -- $(at vol 0.25); desk-ctl do "cabinet click $1 $2" >/dev/null; settle 1
+	v1=$(cv vol)
+	set -- $(at vol 0.85); desk-ctl do "cabinet click $1 $2" >/dev/null; settle 1
+	near "$v1" 0.25 && near "$(cv vol)" 0.85 \
+		&& pass "rr/console: the koto bridge put at a quarter and at 0.85 sets the volume there" \
+		|| fail "rr/console: volume $v1 / $(cv vol)"
+	# (what the mixer says, not what was wished: with no mixer the block stays off the string)
+	m0=$(cv muted); press mute; settle 1
+	m1=$(cv muted); press mute; settle 1
+	if [ "$(cv mixer)" = true ]; then
+		[ "$m1" != "$m0" ] && [ "$(cv muted)" = "$m0" ] \
+			&& pass "rr/console: the block laid on the string mutes the mixer, taken off unmutes it" \
+			|| fail "rr/console: mute $m0 $m1 $(cv muted)"
+	else
+		[ "$m0" = false ] && [ "$m1" = false ] && cq | grep -q '"mute":0.00' \
+			&& saw_log 'console: the block: no mixer here to mute' \
+			&& pass "rr/console: no mixer here: the block stays off the string and says so" \
+			|| fail "rr/console: mute with no mixer: $m0 $m1 $(cq | grep -o '"mute":[0-9.]*')"
+	fi
+	# the andon's screen and the blind
+	set -- $(at bright 0.30); desk-ctl do "cabinet click $1 $2" >/dev/null; settle 1
+	near "$(cv bright)" 0.30 && pass "rr/console: the andon's screen drawn down to 0.30 dims the lamp" \
+		|| fail "rr/console: lamp $(cv bright)"
+	set -- $(at bright 1.0); desk-ctl do "cabinet click $1 $2" >/dev/null; settle 1
+	s0=$(cv screen)
+	set -- $(at screen 0.40); desk-ctl do "cabinet click $1 $2" >/dev/null; settle 1
+	if [ "$(cv screen_ok)" = true ]; then
+		near "$(cv screen)" 0.40 && pass "rr/console: the blind let down to 0.40 sets the screen's light" \
+			|| fail "rr/console: screen $(cv screen)"
+	else
+		[ "$(cv screen)" = "$s0" ] && pass "rr/console: no backlight here: the blind stays rolled up" \
+			|| fail "rr/console: screen moved with no backlight: $s0 -> $(cv screen)"
+	fi
+	# the shoji (NIGHT)
+	n0=$(cv night); press night; settle 1
+	if [ "$(cv night_ok)" = true ]; then
+		[ "$(cv night)" != "$n0" ] && pass "rr/console: the shoji drawn across puts the night's warm screen on" \
+			|| fail "rr/console: night $n0 -> $(cv night)"
+		press night; settle 1
+	else
+		saw_log 'no screen here has colours to warm' && [ "$(cv night)" = "$n0" ] \
+			&& pass "rr/console: the shoji answers, and says no screen here can be warmed" \
+			|| fail "rr/console: night with no gamma: $(cv night)"
+	fi
+	# the seals in the open tray
+	press air; settle 1
+	[ "$(cv air)" = true ] && [ "$(cv wifi)" = false ] && [ "$(cv bt)" = false ] \
+		&& cq | grep -q '"air":1.00' \
+		&& pass "rr/console: 空 seated in its pad: airplane mode, both tags turned to the wood" \
+		|| fail "rr/console: airplane: $(cv air) $(cv wifi) $(cv bt)"
+	press air; settle 1
+	[ "$(cv air)" = false ] && [ "$(cv wifi)" = true ] \
+		&& pass "rr/console: 空 lifted again: the radios back" || fail "rr/console: airplane off: $(cv air) $(cv wifi)"
+	press save; settle 1
+	if [ "$(cv save_ok)" = true ]; then
+		[ "$(cv save)" = true ] && pass "rr/console: 省 seated: power saving" || fail "rr/console: save $(cv save)"
+		press save; settle 1
+	else
+		saw_log 'no power-profiles daemon' && pass "rr/console: 省 answers, and says there is no power-profiles daemon" \
+			|| fail "rr/console: save with no daemon"
+	fi
+	press display; settle 1
+	saw_log 'screens: ' && pass "rr/console: 映 stamps the next way of using the screens ($(cv mode))" \
+		|| fail "rr/console: display"
+	# the cord: the wired line, and the Wi-Fi drawer behind it
+	press net; settle 2
+	cab | grep -q '"drawer":"wifi"' && pass "rr/console: the cord's knot pulls out the Wi-Fi drawer" \
+		|| fail "rr/console: knot: $(cab | head -c 80)"
+	desk-ctl do cabinet shut >/dev/null; settle 2
+	cq | grep -q '"beads":\[[0-9]*,[0-9]*,[0-9]*\]' && cq | grep -q '"knot":[01].00' \
+		&& pass "rr/console: the soroban sets battery, CPU and memory on its rods ($(cq | grep -o '"beads":\[[0-9,]*\]'))" \
+		|| fail "rr/console: soroban/knot: $(cq | head -c 300)"
+	# the seal box: the key, the lid, and one of the four under it
+	press lid; settle 1
+	saw_log 'the lid is locked' && [ "$(cv lid)" = 0.00 ] \
+		&& pass "rr/console: the lid stays shut with the key out" || fail "rr/console: lid unlocked: $(cv lid)"
+	press key; settle 2
+	i=0; while [ "$(cv lid)" != 1.00 ] && [ $i -lt 30 ]; do press lid; settle 2; i=$((i + 1)); done
+	[ "$(cv key)" = 1.00 ] && [ "$(cv lid)" = 1.00 ] \
+		&& pass "rr/console: the key turned, the lid lifts off the four seals" \
+		|| fail "rr/console: key $(cv key) lid $(cv lid)"
+	missing=""
+	for c in off boot out suspend; do pt "$c" | grep -q '^[0-9]* [0-9]*$' || missing="$missing $c"; done
+	[ -z "$missing" ] && pass "rr/console: 終 再 退 眠 are on the hit map under the lid" \
+		|| fail "rr/console: not reachable under the lid:$missing"
+	press suspend; settle 2
+	grep -q 'LOGIN1 Suspend' "$mlog2" && saw_log 'SUSPEND: asked logind' \
+		&& pass "rr/console: 眠 stamps and asks logind -- the stand-in on the test bus -- to suspend" \
+		|| fail "rr/console: suspend: $(grep LOGIN1 "$mlog2")"
+	grep -q 'LOGIN1 PowerOff\|LOGIN1 Reboot' "$mlog2" && fail "rr/console: a power-off or reboot was asked for" \
+		|| pass "rr/console: nothing asked to power off or reboot"
+	settle 3
+	[ "$(cv key)" = 0.00 ] && [ "$(cv lid)" = 0.00 ] \
+		&& pass "rr/console: after the suspend the box is put back: key out, lid shut" \
+		|| fail "rr/console: key out: $(cv key) $(cv lid)"
+	# nothing ticks per frame while it stands still: three 2 s windows after it has settled.
+	# Measured: 4 a window (the desk's own once-a-second round, two frames a time); the console
+	# adds none standing still. A soroban slide (a reading held 2 s, then at most 13 frames)
+	# can land in one window and push it well over 6 -- taking the median of the three is what
+	# tolerates that one slide; 6 is the limit for the two quiet windows
+	settle 8
+	fr=$(grep 'profile 2' /out/desk-console.log | tail -n 3 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' \
+		| sort -n | sed -n 2p)
+	[ -n "$fr" ] && [ "$fr" -le 6 ] && pass "rr/console: standing still, $fr frames in 2 s (median of 3)" \
+		|| fail "rr/console: idle frames: $(grep 'profile 2' /out/desk-console.log | tail -n 3 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' | tr '\n' ' ')"
+	shot 28-console-after-1080
+	# and last, SLEEP and LOCK, one straight after the other: each locks the desk (SLEEP locks
+	# the door before the screens go dark), and SLEEP's darkness comes a moment after its stamp
+	press sleep; press lock; settle 2
+	[ "$(cv sleeps)" = 1 ] && saw_log 'SLEEP: the screens to sleep' \
+		&& pass "rr/console: 画 stamps the screens dark" || fail "rr/console: sleep $(cv sleeps)"
+	[ "$(cv locks)" = 1 ] && saw_log 'LOCK: the seal stamped' \
+		&& pass "rr/console: 錠 stamps and locks the screen" || fail "rr/console: lock $(cv locks)"
+
+	kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+	kill "$mock_pid" "$(cat /tmp/rr-mockbus.pid)" 2>/dev/null
+	grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-console.log | grep -q '^0$' \
+		&& pass "rr/console: no crash in the log" || fail "rr/console: crash in log"
+fi
+unset DESK_SYSTEM_BUS_ADDRESS   # (integration: the next blocks start desks of their own)
+# ---- end rr/console ----
+
 echo "== $fails failed"
 exit "$fails"

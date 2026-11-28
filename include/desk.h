@@ -139,6 +139,8 @@ enum {
 	DESK_CC_SAVE,
 	DESK_CC_NIGHT,
 	DESK_CC_DISPLAY,
+	/* rr/console (the tansu): the wooden block laid on the koto string, to mute it */
+	DESK_CC_MUTE,
 	DESK_CC_LID,
 	DESK_CC_COUNT,
 };
@@ -189,6 +191,22 @@ struct desk_console_state {
 	bool screens_ok;
 	int screens_said;
 	double screens_word;
+	/* rr/console: the two fuda tags in their flip, 0 the bare wood (off) .. 1 the red side */
+	double lever[2];
+	/* rr/console (the tansu): where each thing that shows a state by where it is has got to,
+	 * 0 .. 1, by DESK_CC_*: the shoji over the window (NIGHT), the block on the string (MUTE),
+	 * the cord tied (NET), a seal seated in its pad (AIR, SAVE). wm.c moves them, one motion
+	 * each; nothing else in here moves. */
+	double mv[DESK_CC_COUNT];
+	bool muted;
+	bool mixer;         /* there is a mixer to mute and turn (wpctl) */
+	/* the soroban's three rows, the battery, CPU and memory: each a percentage in fives, set on
+	 * its rods as a soroban has it (a heaven bead for five, earth beads for ones), and while the
+	 * beads slide from one to the next, how far they have got (0 .. 1); and whether there is a
+	 * battery at all -- none is not the same as empty */
+	int bead_from[3], bead_to[3];
+	double bead_u[3];
+	bool battery;
 };
 void desk_draw_console(cairo_t *cr, int w, int h,
 	const struct desk_console_state *st, int hover);
@@ -219,6 +237,8 @@ bool desk_console_shelf_hit(int w, int h, double px, double py);
 /* Where a hand on the knob or the fader has put it, 0..1. False for
  * anything you throw rather than aim. */
 bool desk_console_value_at(int w, int h, int idx, double px, double py, double *out);
+/* rr/console: and back, for desk-ctl: where on the screen the hand puts it at v (0..1). */
+bool desk_console_value_point(int w, int h, int idx, double v, double *x, double *y);
 /* The live half again, a piece at a time, for a compositor that keeps each
  * as a sprite: the controls, numbered as DESK_CC_*, then the nameplate,
  * the row of lenses and the lid as it swings (with what is under it). advance moves the tube's trace on and
@@ -242,6 +262,79 @@ void desk_draw_console_piece(cairo_t *cr, int w, int h, int piece,
 	const struct desk_console_state *st, int hover, const struct desk_meters *m);
 /* The set with nobody at it: its pilot lamps, over the desk view. */
 void desk_draw_console_idle(cairo_t *cr, int w, int h, double drawer_open);
+
+/* ---- rr/console: the cabinet's two drawers ----------------------------------------------
+ *
+ * Two shallow drawers in the plinth of the Control Panel, Wi-Fi's (無線) and Bluetooth's
+ * (青歯), negoro fronts with a brass pull each. One pulled comes out to you with its list
+ * lying on the washi that lines it; what is in it is the compositor's to fill (wm.c, from
+ * netman.c and bluez.c). Nothing on the cabinet lights up under the pointer: a row, a tab or
+ * a front answers to being pressed, and only then. */
+enum { DESK_CAB_NONE = 0, DESK_CAB_WIFI, DESK_CAB_BT };
+#define DESK_CAB_ROWS 40
+struct desk_cab_row {
+	char name[64];
+	char note[48];      /* what is said at its end when there is no seal: "saved", a passkey */
+	int bars;           /* Wi-Fi: 0..4 strokes of signal; -1 for none */
+	int icon;           /* Bluetooth: what kind of thing (bluez.h BZ_ICON_*) */
+	int battery;        /* 0..100, or -1 */
+	bool secured;       /* a lock: it asks for a key */
+	bool on;            /* the one in use: stamped with the seal */
+	bool saved;         /* known: it can be forgotten (Wi-Fi) or removed (Bluetooth) */
+	bool busy;          /* on its way */
+	bool passkey;       /* note is a number both ends show, to agree on */
+};
+struct desk_cab_state {
+	int which;          /* the drawer out or on its way: DESK_CAB_* */
+	double out;         /* 0 in the plinth .. 1 pulled out to you */
+	int n;
+	struct desk_cab_row row[DESK_CAB_ROWS];
+	int top;            /* the first row shown */
+	int pressed;        /* DESK_CAB_HIT_* being pressed just now, or 0 */
+	int pressed_row;    /* and its row */
+	int focus;          /* the row the keys are on, or -1 */
+	bool present;       /* the service answered */
+	bool radio;         /* its radio is on */
+	bool scanning;
+	char foot[96];      /* what it last said, worth saying */
+	/* the lacquer slip a network's key is typed on (DESK_CAB_SLIP_KEY), or the one a
+	 * Bluetooth pairing's number is put on, to compare with the device's (_SAME) */
+	bool slip;
+	int slip_kind;
+	char slip_for[64];
+	char slip_code[16];  /* _SAME: the number, "482 913" */
+	int slip_dots;
+};
+enum { DESK_CAB_SLIP_KEY = 0, DESK_CAB_SLIP_SAME };
+enum {
+	DESK_CAB_HIT_NONE = 0,
+	DESK_CAB_HIT_ROW,        /* join, pair, connect, let go */
+	DESK_CAB_HIT_FORGET,     /* the 忘 / 除 tab at a row's end */
+	DESK_CAB_HIT_RESCAN,     /* 探 at the head */
+	DESK_CAB_HIT_FRONT,      /* the drawer's own front: pushes it back in */
+	DESK_CAB_HIT_SLIP,       /* the slip, anywhere but its two tabs */
+	DESK_CAB_HIT_SLIP_OK,
+	DESK_CAB_HIT_SLIP_CANCEL,
+	DESK_CAB_HIT_BODY,       /* the drawer, nowhere that does anything */
+};
+/* Which front in the plinth a point is on (DESK_CAB_WIFI / _BT), or DESK_CAB_NONE. */
+int desk_cab_front_hit(int w, int h, double px, double py);
+/* What a point is on in the drawer pulled all the way out (DESK_CAB_HIT_*), and the row. */
+int desk_cab_hit(int w, int h, const struct desk_cab_state *st, double px, double py,
+	int *row);
+/* How many rows are in sight at once. */
+int desk_cab_rows_shown(int w, int h);
+/* Where the drawer is pulled out to on the screen, and where its front is in the plinth
+ * (the box it comes out of): x, y, width, height. False before the set has been traced. */
+bool desk_cab_box(int w, int h, int which, double box[4], double slot[4]);
+/* The drawer, as it lies pulled out, drawn into its box (desk_cab_box) at 0,0. */
+void desk_draw_cab(cairo_t *cr, int w, int h, const struct desk_cab_state *st);
+/* The two fronts in the plinth, over the console's view (the one out: an empty slot). */
+void desk_draw_cab_fronts(cairo_t *cr, int w, int h, int out_which, double out,
+	int pressed);
+/* Changes exactly when drawing the drawer again would come out different. */
+uint64_t desk_cab_key(const struct desk_cab_state *st);
+/* ---- end rr/console ---- */
 /* The post box, opened: the letters standing in it, newest at the front.
  * hover is a letter index or -1; warm runs 0..1 as the camera lands. */
 struct desk_note;

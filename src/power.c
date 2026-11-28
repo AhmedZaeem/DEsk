@@ -10,6 +10,7 @@
  * through systemctl, which does the same thing the long way round. */
 
 #include "power.h"
+#include "sysbus.h"
 #include "panel.h"
 
 #include <math.h>
@@ -25,6 +26,8 @@
 #endif
 
 static const char *const POWER_VERB[] = { "PowerOff", "Reboot", "Suspend" };
+
+
 
 /* a desk being tried: what it would ask for, said */
 static bool power_dry(enum desk_power what)
@@ -44,7 +47,7 @@ bool desk_power_request(enum desk_power what)
 		return true;
 	}
 	sd_bus *bus = NULL;
-	if (sd_bus_open_system(&bus) < 0) {
+	if (desk_sysbus_connect(&bus, true) < 0) {
 		return false;
 	}
 	sd_bus_error err = SD_BUS_ERROR_NULL;
@@ -71,7 +74,7 @@ static sd_bus *ppd_bus(void)
 	static bool tried;
 	if (!bus && !tried) {
 		tried = true;
-		if (sd_bus_open_system(&bus) < 0) {
+		if (desk_sysbus_connect(&bus, true) < 0) {
 			bus = NULL;
 		}
 	}
@@ -143,6 +146,11 @@ bool desk_power_request(enum desk_power what)
 	if (power_dry(what)) {
 		return true;
 	}
+	if (desk_sysbus_test_address() || desk_sysbus_no_power()) {
+		/* a desk under test: never the machine's own systemctl */
+		fprintf(stderr, "power: not asking systemctl to %s on a test bus\n", POWER_VERB[what]);
+		return false;
+	}
 	pid_t pid = fork();
 	if (pid < 0) {
 		return false;
@@ -168,7 +176,7 @@ static bool backlight_logind(const char *name, uint32_t raw)
 	static bool tried;
 	if (!bus && !tried) {
 		tried = true;
-		if (sd_bus_open_system(&bus) < 0) {
+		if (desk_sysbus_connect(&bus, true) < 0) {
 			bus = NULL;
 		}
 	}

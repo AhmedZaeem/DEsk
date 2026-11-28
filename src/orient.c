@@ -4,6 +4,7 @@
  * on the system bus, to whoever has claimed it. Said here as the output transform that turns the
  * picture back upright, the one GNOME uses for each (left-up: a quarter turn anticlockwise). */
 
+#include "sysbus.h"
 #include "orient.h"
 
 #include <stdio.h>
@@ -94,7 +95,7 @@ void desk_orient_hold(bool hold)
 bool desk_orient_watch(struct wl_event_loop *loop, void (*said)(void *data, int transform),
 	void *data)
 {
-	if (sd_bus_open_system(&g_bus) < 0) {
+	if (desk_sysbus_connect(&g_bus, false) < 0) {
 		g_bus = NULL;
 		return false;
 	}

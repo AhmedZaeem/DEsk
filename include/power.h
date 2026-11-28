@@ -33,4 +33,5 @@ bool desk_power_saver_set(bool on);
  * would have it. */
 bool desk_backlight_set(double v);
 
+
 #endif

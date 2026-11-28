@@ -320,6 +320,19 @@ if sdbus.found()
   wm_deps += sdbus
 endif
 
+# ---- Red Ronin rr/console: the Control Panel's Wi-Fi and Bluetooth drawers ----
+# NetworkManager and BlueZ on the system bus (each a thread of its own); without libsystemd
+# the drawers say there is nothing to ask. desk-mock-netbt stands in for both on a private
+# bus in tests/redronin/headless.sh, and is not installed.
+wm_sources += ['src/netman.c', 'src/bluez.c', 'src/sysbus.c']
+if sdbus.found()
+  executable('desk-mock-netbt', 'tests/redronin/mock-netbt.c',
+    dependencies: sdbus,
+    install: false,
+  )
+endif
+# ---- end rr/console ----
+
 executable('desk',
   wm_sources,
   c_args: wm_args,
@@ -569,6 +582,12 @@ test('sounds', executable('sfx-render', ['tests/sfx-render.c', 'src/sfx.c'],
   dependencies: math,
   install: false,
 ), timeout: 120)
+# and a desktop session never takes a test's bus (tests/sysbus-test.c, rr/console)
+test('sysbus', executable('sysbus-test', ['tests/sysbus-test.c', 'src/sysbus.c'],
+  include_directories: include_directories('include'),
+  dependencies: sdbus.found() ? [sdbus] : [],
+  install: false,
+))
 # and the calculator works out what it should (tests/calc-test.c)
 test('calc', executable('calc-test', ['tests/calc-test.c', 'src/calc.c'],
   include_directories: include_directories('include'),

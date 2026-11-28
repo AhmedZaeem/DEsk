@@ -14,6 +14,7 @@
 #define _GNU_SOURCE
 #include "lock.h"
 #include "session.h"
+#include "sysbus.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -206,7 +207,8 @@ static int bus_ready(int fd, uint32_t mask, void *data)
 bool desk_lock_watch(struct wl_event_loop *loop, void (*lock)(void *data),
 	void (*unlock)(void *data), void *data)
 {
-	if (!desk_session_is_desktop() || sd_bus_open_system(&g_sys) < 0) {
+	if (!desk_session_is_desktop() || desk_sysbus_open_real(&g_sys) < 0) {
+		/* (the machine's own bus at its own socket: never wherever the environment says) */
 		return false;
 	}
 	sd_bus_error err = SD_BUS_ERROR_NULL;

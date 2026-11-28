@@ -304,6 +304,7 @@ static const char *const ACT_NAMES[TILE_ACT_COUNT] = {
 	[TILE_ACT_TO_SCREEN] = "movetoscreen",
 	[TILE_ACT_POINTER] = "pointer",
 	[TILE_ACT_SOUND] = "sound",
+	[TILE_ACT_CABINET] = "cabinet",   /* rr/console */
 };
 
 const char *tile_act_name(enum tile_act a)
@@ -438,6 +439,13 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 	}
 	out->act = (enum tile_act)act;
 	switch (out->act) {
+	case TILE_ACT_CABINET:   /* rr/console: what to do with the drawers, as words */
+		if (!arg[0] || strlen(arg) >= sizeof out->cmd) {
+			say(err, errn, "%s", "cabinet needs what to do: click X Y, wifi, bt, shut, type ...");
+			return false;
+		}
+		snprintf(out->cmd, sizeof out->cmd, "%s", arg);
+		return true;
 	case TILE_ACT_EXEC:
 		if (strlen(rest) >= sizeof out->cmd) {
 			say(err, errn, "the command is longer than %zu characters", sizeof out->cmd - 1);

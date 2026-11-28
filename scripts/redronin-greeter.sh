@@ -10,20 +10,46 @@
 # fractions of the picture.
 #
 #   scripts/redronin-greeter.sh [THEME_DIR] [WxH] [DESK_THEME]
+#   scripts/redronin-greeter.sh --generic [THEME_DIR] [WxH] [DESK_THEME]
 #
-# THEME_DIR defaults to packaging/redronin/sddm/red-ronin-dojo (a folder with
-# no theme.conf is made from that one); WxH to 2560x1440. DESK_THEME is the
-# desk's theme to make it in (docs/THEMES.md): the door at its hour and in
-# its weather, and the slot's colours from its [Lock] greeter_* -- by default
-# the theme the desk is in ($DESK_THEME, as the desk sets it), else Ronin
-# Night. /usr/share/sddm/themes is root's, so make it in a folder of your
-# own and copy that in:
-#   scripts/redronin-greeter.sh ~/.cache/desk/greeter 2560x1440 sakura
+# Run it as the user whose name and picture the door's board should show:
+# the pictures are of them (their name, their ~/.face, the shelf of their
+# applications in the room), so they are made in THEME_DIR, by default
+# ${XDG_CACHE_HOME:-~/.cache}/desk/greeter, and never in a git work tree --
+# it refuses one (a folder with no theme.conf is made from the shipped
+# theme). /usr/share/sddm/themes is root's, so copy that in:
+#   scripts/redronin-greeter.sh "" 2560x1440 sakura
 #   sudo cp -r ~/.cache/desk/greeter/. /usr/share/sddm/themes/red-ronin-dojo/
-# Run it as the user whose name and picture the door's board should show.
+# --generic makes the pictures shipped with the release instead, nobody's:
+# the board says 浪人 with no picture, the room's shelf has no applications
+# on it, and the render reads nothing of this user's (its own empty home,
+# configuration, data and cache); THEME_DIR then defaults to
+# packaging/redronin/sddm/red-ronin-dojo.
+# WxH defaults to 2560x1440 (the screen's own size is best). DESK_THEME is
+# the desk's theme to make it in (docs/THEMES.md): the door at its hour and
+# in its weather, and the slot's colours from its [Lock] greeter_* -- by
+# default the theme the desk is in ($DESK_THEME, as the desk sets it), else
+# Ronin Night.
 set -eu
 here="$(cd "$(dirname "$0")/.." && pwd)"
-dir="${1:-$here/packaging/redronin/sddm/red-ronin-dojo}"
+generic=0
+if [ "${1:-}" = "--generic" ]; then
+	generic=1
+	shift
+fi
+if [ $generic = 1 ]; then
+	dir="${1:-$here/packaging/redronin/sddm/red-ronin-dojo}"
+else
+	dir="${1:-${XDG_CACHE_HOME:-$HOME/.cache}/desk/greeter}"
+	# somebody's own pictures are not to be committed by mistake
+	up="$dir"
+	while [ ! -d "$up" ]; do up="$(dirname "$up")"; done
+	if git -C "$up" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+		echo "redronin-greeter: $dir is in a git work tree; your name and picture go somewhere" \
+			"of your own (by default ~/.cache/desk/greeter), or --generic for the shipped ones" >&2
+		exit 1
+	fi
+fi
 size="${2:-2560x1440}"
 theme="${3:-${DESK_THEME:-}}"
 if [ ! -e "$dir/theme.conf" ]; then
@@ -64,7 +90,17 @@ mkdir -p "$dir/assets"
 # (desk-preview looks for it where it was found)
 tdir=""
 [ -n "$ini" ] && tdir="$(dirname "$(dirname "$ini")")"
-out=$(DESK_THEME="${ini:+$id}" DESK_THEME_PATH="$tdir${DESK_THEME_PATH:+:$DESK_THEME_PATH}" DESK_LOCK_MOODS=1 DESK_LOCK_FRAME=9 \
+nobody=()
+if [ $generic = 1 ]; then
+	# nobody's: an empty home, no applications, a cache of its own (the
+	# room traced again, with an empty shelf)
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	mkdir -p "$tmp/config" "$tmp/data" "$tmp/cache"
+	nobody=(HOME="$tmp" XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data"
+		XDG_DATA_DIRS="$tmp/data" XDG_CACHE_HOME="$tmp/cache" DESK_LOCK_NAME="浪人")
+fi
+out=$(env "${nobody[@]}" DESK_THEME="${ini:+$id}" DESK_THEME_PATH="$tdir${DESK_THEME_PATH:+:$DESK_THEME_PATH}" DESK_LOCK_MOODS=1 DESK_LOCK_FRAME=9 \
 	DESK_LOCK_LAYERS="$dir/assets" "$preview" --lock -s "$size" -o "$dir/assets/door.png")
 slot=$(printf '%s\n' "$out" | awk '/^slot /{print $2, $3, $4, $5}')
 if [ -z "$slot" ]; then

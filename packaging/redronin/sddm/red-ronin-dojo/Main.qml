@@ -42,6 +42,7 @@ Rectangle {
     //   testSay=ok|no  what the "daemon" answers, 400 ms after Return
     //   testSlow=K     every move K times slower (for filming it)
     //   testGrow=MS    one more letter every MS ms, as if typed
+    //   testCaps=1     Caps Lock as if it were on
     readonly property bool testMode: Qt.application.arguments.indexOf("--test-mode") >= 0
     function testArg(name, fallback) {
         if (!testMode) return fallback
@@ -146,7 +147,6 @@ Rectangle {
                 anchors.fill: parent
                 source: "assets/door.png"
                 smooth: true
-                cache: false
             }
 
             // the opening: the room, the leaf going into the wall, the noren
@@ -304,7 +304,6 @@ Rectangle {
     // on the door; lit here), the caret, and the word when it is wrong ──
     component Slot: Item {
         id: sl
-        clip: true
         // the plate's slot is 0.423 m of the door: its lamps from 9.5 mm in,
         // fourteen at 28.86 mm, 5.2 mm across (desk_draw_lock's own sums)
         readonly property int lamps: 14
@@ -354,6 +353,7 @@ Rectangle {
         Item {
             id: glass
             width: sl.width; height: sl.height
+            clip: true   // (the glass only: what is printed under the plate is outside it)
             x: sl.shakeX
 
             // the lamps
@@ -417,6 +417,16 @@ Rectangle {
                     orientation: Gradient.Horizontal
                     GradientStop { position: 0.0; color: Qt.rgba(0.04, 0.025, 0.015, 0.92) }
                     GradientStop { position: 1.0; color: Qt.rgba(0.04, 0.025, 0.015, 0.0) }
+                }
+                // and the light of the ones gone under it, warm at its edge
+                Rectangle {
+                    width: sl.pitch * 0.32; height: parent.height * 0.56
+                    anchors.verticalCenter: parent.verticalCenter
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: Qt.rgba(root.amber.r, root.amber.g, root.amber.b, 0.42) }
+                        GradientStop { position: 1.0; color: Qt.rgba(root.amber.r, root.amber.g, root.amber.b, 0.0) }
+                    }
                 }
             }
 
@@ -489,11 +499,13 @@ Rectangle {
         }
         function told() { failFade.restart(); shake.restart() }
 
-        // under the plate, in the board's print: Caps Lock
+        // under the plate, in the board's print: Caps Lock, or that the
+        // key is still being tried when the answer is long in coming
         Text {
             anchors { top: parent.bottom; topMargin: parent.height * 0.42; horizontalCenter: parent.horizontalCenter }
-            visible: keyboard.capsLock && root.primary && !root.busy
-            text: "Caps Lock"
+            visible: root.primary && (root.stillChecking
+                || (!root.busy && (keyboard.capsLock || root.testArg("caps", "") === "1")))
+            text: root.stillChecking ? "確かめています · Still checking…" : "Caps Lock"
             color: root.paper; opacity: 0.85
             style: Text.Raised; styleColor: "#1A0E06"
             font.family: root.serif; font.pixelSize: parent.height * 0.34
@@ -609,7 +621,7 @@ Rectangle {
         state_ = "checking"
         toldNo.stop()
         leanIn.restart()
-        checkTimeout.restart()
+        stillTimer.restart()
         var say = testArg("say", "")
         if (testMode) {
             if (say !== "") testAnswer.restart()
@@ -636,7 +648,7 @@ Rectangle {
     function openDoor() {
         if (state_ === "opening") return
         state_ = "opening"
-        checkTimeout.stop()
+        stillTimer.stop()
         leanIn.stop()
         letIn.restart()
         letGo.restart()
@@ -649,7 +661,7 @@ Rectangle {
         function onLoginSucceeded() { root.openDoor() }
         function onLoginFailed() {
             if (root.state_ === "opening") return
-            checkTimeout.stop()
+            stillTimer.stop()
             leanIn.stop()
             toldNo.restart()
             pw.text = ""
@@ -659,10 +671,15 @@ Rectangle {
         }
     }
     function slotFor() { return scene.layered ? slot : fallbackSlot.item }
-    // a daemon that never answers does not leave the slot locked
+    // the slot stays locked until the daemon answers (one login at a time:
+    // Return again does nothing while one is out); when the answer is long
+    // in coming, it says so under the plate
+    readonly property bool stillChecking: state_ === "checking" && stillTimer.long
     Timer {
-        id: checkTimeout; interval: 25000
-        onTriggered: if (root.state_ === "checking") { leanIn.stop(); toldNo.restart(); root.state_ = "" }
+        id: stillTimer; interval: root.ms(1.6)
+        property bool long: false
+        onRunningChanged: if (running) long = false
+        onTriggered: long = true
     }
 
     // test mode's daemon, and its keys

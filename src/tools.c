@@ -661,6 +661,11 @@ static int describe(const char *act, char *out, size_t n)
 		{ "bringactivetotop", "Over the others", TOOLS_G_WINDOWS },
 		{ "focuscurrentorlast", "The window before", TOOLS_G_WINDOWS },
 		{ "togglespecial", "The scratchpad, down or up", TOOLS_G_WORKSPACES },
+		/* (rr/integrate: the rest of the tiling's keys, in words, not their names) */
+		{ "addmaster", "One master more", TOOLS_G_TILING },
+		{ "removemaster", "One master fewer", TOOLS_G_TILING },
+		{ "balance", "Even the tiles out", TOOLS_G_TILING },
+		{ "focusurgentorlast", "The window asking, or the one before", TOOLS_G_WINDOWS },
 		{ "terminal", "Terminal", TOOLS_G_PROGRAMS },
 		{ "browser", "Browser", TOOLS_G_PROGRAMS },
 		{ "files", "Files", TOOLS_G_PROGRAMS },
@@ -690,6 +695,20 @@ static int describe(const char *act, char *out, size_t n)
 			snprintf(out, n, "%s", SIMPLE[i].words);
 			return SIMPLE[i].g;
 		}
+	}
+	if (!strcmp(verb, "orientation")) {
+		snprintf(out, n, "%s", !strcmp(a1, "prev") ? "The master to the side before"
+			: !strcmp(a1, "next") ? "The master to the next side" : "The master's side");
+		return TOOLS_G_TILING;
+	}
+	if (!strcmp(verb, "rotate")) {
+		snprintf(out, n, "%s", !strcmp(a1, "prev") ? "Every tile a place back"
+			: "Every tile a place on");
+		return TOOLS_G_TILING;
+	}
+	if (!strcmp(verb, "bringworkspace")) {
+		snprintf(out, n, "Bring workspace %s to this screen", a1[0] ? a1 : "N");
+		return TOOLS_G_WORKSPACES;
 	}
 	if (!strcmp(verb, "focus")) {
 		snprintf(out, n, "Focus %s", dir_word(a1));

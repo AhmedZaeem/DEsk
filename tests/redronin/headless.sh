@@ -323,6 +323,50 @@ worst=$(grep -o 'by up to [0-9]*' /out/desk.log | awk '{ if ($4 > m) m = $4 } EN
 # opened at once and after a rest above: the same pixels, checked there
 # ---- end rr/shelf-perf (3) ----
 
+# ---- rr/glitch: a window comes up at its tile's size; the thumb index stays up as leaves turn ----
+# A new window while the sheets are tiled is offered its tile in its first
+# configure (tile_size_coming), so its first frame is the size of its sheet:
+# the size it came up at is the size it is once the tiling has laid it.
+desk-ctl do workspace 9 >/dev/null; settle 2
+for t in glitch-a glitch-b glitch-c; do
+	foot -T "$t" >/dev/null 2>&1 &
+	i=0; while ! q | grep -q "\"title\":\"$t\"" && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+	settle 2
+	came=$(grep -o "a window comes onto the desk: $t ([^)]*) at [0-9-]*,[0-9-]*, [0-9]*x[0-9]*" /out/desk.log \
+		| tail -1 | grep -o '[0-9]*x[0-9]*$')
+	laid=$(q | grep -o "\"title\":\"$t\"[^}]*" | grep -o '"w":[0-9]*,"h":[0-9]*' | tr -d '"wh:' | tr ',' 'x')
+	[ -n "$came" ] && [ "$came" = "$laid" ] && pass "$t came up at its tile's size ($came)" \
+		|| fail "$t came up at ${came:-?}, its tile is ${laid:-?}"
+done
+for t in glitch-a glitch-b glitch-c; do desk-ctl do close >/dev/null; settle 1; done
+desk-ctl do workspace 1 >/dev/null; settle 2
+# The leaf going over was laid on the thumb index, and the index went out
+# under paper as each turn set off. Frames taken as the leaves turn: the
+# strip of tabs (navy) is never paper (its mean red over 150).
+desk-ctl do shelf >/dev/null; settle 3
+desk-ctl do pointer 1335 300 >/dev/null; sleep 0.05
+desk-ctl do click >/dev/null; settle 4
+rm -rf /tmp/gl-frames; mkdir -p /tmp/gl-frames
+( n=0; while [ ! -e /tmp/gl-frames/stop ] && [ $n -lt 400 ]; do
+	grim -t ppm "/tmp/gl-frames/$(printf %04d $n).ppm" 2>/dev/null; n=$((n + 1)); done ) &
+gl_cap=$!
+for i in 1 2 3 4 5 6 7 8; do desk-ctl do scroll 15 >/dev/null; sleep 0.35; done
+for i in 1 2 3 4 5 6 7 8; do desk-ctl do scroll -15 >/dev/null; sleep 0.35; done
+settle 2; touch /tmp/gl-frames/stop; wait "$gl_cap" 2>/dev/null
+gl_n=0; gl_bad=0; gl_worst=0
+for f in /tmp/gl-frames/*.ppm; do
+	r=$(ffmpeg -v error -i "$f" -vf crop=28:360:1372:240,scale=1:1:flags=area -f rawvideo -pix_fmt rgb24 - 2>/dev/null \
+		| od -An -tu1 | awk '{print $1 + 0}')
+	[ -n "$r" ] || continue
+	gl_n=$((gl_n + 1)); [ "$r" -gt "$gl_worst" ] && gl_worst=$r
+	[ "$r" -gt 150 ] && { gl_bad=$((gl_bad + 1)); cp "$f" /out/glitch-tabs-covered.ppm; }
+done
+[ "$gl_n" -ge 10 ] && [ "$gl_bad" -eq 0 ] && pass "the thumb index stays up through $gl_n frames of turning (red up to $gl_worst)" \
+	|| fail "the thumb index went under paper in $gl_bad of $gl_n frames (red up to $gl_worst; glitch-tabs-covered.ppm)"
+desk-ctl do shelf >/dev/null; settle 2
+rm -rf /tmp/gl-frames
+# ---- end rr/glitch ----
+
 # ---- themes (rr/themes; docs/THEMES.md) -----------------------------------
 # each of DEsk's own through desk-ctl, written into shell.conf and read back;
 # a name in another spelling; shell.conf edited by hand; a name nobody has;

@@ -18,8 +18,12 @@ tag=${WLR_RENDERER:-gles2}
 
 tmp=$(mktemp -d)
 export DESK_TEST_NO_POWER=1 DESK_ALLOW_MULTIPLE=1
+# never the speakers: with no Pulse or PipeWire to find, the desk would try ALSA
+export DESK_SOUND=file:/dev/null
 export XDG_RUNTIME_DIR="$tmp/xdg" XDG_CONFIG_HOME="$tmp/cfg" XDG_CACHE_HOME="$tmp/cache"
 export XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state" HOME="$tmp/home"
+# (a desk whose dojo lessons are done: their scroll is not what is tried here)
+mkdir -p "$XDG_STATE_HOME/desk" && printf 'state = done\n' > "$XDG_STATE_HOME/desk/lessons"
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland
 export LANG=${LANG:-C.UTF-8}
 unset WAYLAND_DISPLAY DISPLAY

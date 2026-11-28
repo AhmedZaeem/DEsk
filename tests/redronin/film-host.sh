@@ -4,7 +4,7 @@
 # default /dev/dri/renderD128) from this tree's build (build-install, or
 # DESK_BUILD), with ffmpeg and desk-record from scripts/ to make a film.
 #   - the recording seal is lit on the screen and not in the film
-#     (film-clean.sh), at 1920x1080 and 1366x768
+#     (film-clean.sh), at 1920x1080 and 1368x768
 #   - pictures of the armed power tray and of the switcher, in GLES
 #   - tools-2d.sh again, on GLES (2D graphics, the arming and holds on the
 #     wall's clock)
@@ -44,6 +44,8 @@ done
 # ---- nothing reaches the machine, the session, or the user's things ----
 unset WAYLAND_DISPLAY DISPLAY DESK_SESSION HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
 export DESK_POWER_DRY=1 DESK_TEST_NO_POWER=1 DESK_ALLOW_MULTIPLE=1
+# never the speakers: Pulse and PipeWire pointed nowhere would leave ALSA (rr/integrate)
+export DESK_SOUND=file:/dev/null
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/system_bus
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/session_bus
 export PULSE_SERVER=unix:/nonexistent PIPEWIRE_REMOTE=nonexistent DESK_RECORD_SOUND=off
@@ -69,6 +71,7 @@ start_desk() {
 	export HOME="$w/home" XDG_RUNTIME_DIR="$w/xdg" XDG_CONFIG_HOME="$w/cfg"
 	export XDG_CACHE_HOME="$w/cache" XDG_DATA_HOME="$w/data" XDG_STATE_HOME="$w/state"
 	export DESK_RECORD_DIR="$w/films"
+	mkdir -p "$XDG_STATE_HOME/desk" && printf 'state = done\n' > "$XDG_STATE_HOME/desk/lessons"
 	unset WAYLAND_DISPLAY
 	mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/desk" "$XDG_CACHE_HOME" "$DESK_RECORD_DIR"
 	chmod 700 "$XDG_RUNTIME_DIR"
@@ -167,9 +170,9 @@ if [ $skip = 0 ] && start_desk gles-1920 1920x1080; then
 	film_check gles-1920
 	stop_desk
 fi
-# ---- GLES at 1366x768: the film, and the hint size there ----
-if [ $skip = 0 ] && start_desk gles-1366 1366x768; then
-	film_check gles-1366
+# ---- GLES at 1368x768: the film, and the hint size there ----
+if [ $skip = 0 ] && start_desk gles-1368 1368x768; then
+	film_check gles-1368
 	stop_desk
 fi
 

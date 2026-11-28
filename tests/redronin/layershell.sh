@@ -13,6 +13,7 @@ apt-get install -y -qq --no-install-recommends waybar fuzzel dbus dbus-bin >/dev
 [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || exec dbus-run-session -- sh "$0" "$@"
 export XDG_RUNTIME_DIR=/tmp/xdg XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/desk-cache
 export WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 LANG=C.UTF-8
+export DESK_SOUND=file:/dev/null DESK_TEST_NO_POWER=1   # never the speakers, never the power
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/desk" "$XDG_CONFIG_HOME/waybar" "$XDG_CONFIG_HOME/fuzzel"
 chmod 700 "$XDG_RUNTIME_DIR"
 { cat /work/packaging/redronin/shell.conf; printf 'lights_at_login = no\nweather = no\ngraphics = low\n'; } \

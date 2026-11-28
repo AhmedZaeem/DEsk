@@ -13,6 +13,8 @@ export XDG_RUNTIME_DIR=/tmp/xdg XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/des
 export XDG_STATE_HOME=/tmp/state
 mkdir -p "$XDG_STATE_HOME/desk" && printf 'state = done\n' > "$XDG_STATE_HOME/desk/lessons"
 export WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland LANG=C.UTF-8
+# never the speakers (a block that wants to hear something says DESK_SOUND=file:... itself)
+export DESK_SOUND=file:/dev/null
 # never the machine's power: every request only a line in the log (src/power.c)
 export DESK_TEST_NO_POWER=1
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/desk" "$XDG_CACHE_HOME" /out

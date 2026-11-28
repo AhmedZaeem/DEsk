@@ -96,9 +96,9 @@ if [ -r "$desk_env" ]; then
 fi
 # (tests only, never a session: a line in that file must not move the desk's logind, its
 # locking or its power off the machine's own bus -- sysbus.c ignores them here as well)
-for v in DESK_SYSTEM_BUS_ADDRESS DESK_TEST_NO_POWER; do
+for v in DESK_SYSTEM_BUS_ADDRESS DESK_TEST_NO_POWER DBUS_SYSTEM_BUS_ADDRESS; do
 	if [ -n "$(printenv "$v" 2>/dev/null)" ]; then
-		echo "desk-session: $v is for tests only; unset" >&2
+		echo "desk-session: $v is not for a session (the system bus is the machine's own); unset" >&2
 		unset "$v"
 	fi
 done

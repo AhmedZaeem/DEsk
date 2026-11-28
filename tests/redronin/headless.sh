@@ -415,10 +415,11 @@ else
 	[ "$(cv key)" = 0.00 ] && [ "$(cv lid)" = 0.00 ] \
 		&& pass "rr/console: after the suspend the box is put back: key out, lid shut" \
 		|| fail "rr/console: key out: $(cv key) $(cv lid)"
-	# nothing ticks per frame while it stands still: the middle of three 2 s windows, after it
-	# has settled. Measured: 4 (the desk's own once-a-second round, two frames a time); the
-	# console adds none -- the soroban moves only on a reading held for 2 s, a slide of 13
-	# frames at most -- so 6 leaves room for one slide, and no more
+	# nothing ticks per frame while it stands still: three 2 s windows after it has settled.
+	# Measured: 4 a window (the desk's own once-a-second round, two frames a time); the console
+	# adds none standing still. A soroban slide (a reading held 2 s, then at most 13 frames)
+	# can land in one window and push it well over 6 -- taking the median of the three is what
+	# tolerates that one slide; 6 is the limit for the two quiet windows
 	settle 8
 	fr=$(grep 'profile 2' /out/desk-console.log | tail -n 3 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' \
 		| sort -n | sed -n 2p)

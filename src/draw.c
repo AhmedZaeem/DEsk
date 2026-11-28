@@ -26232,7 +26232,7 @@ static void cc_rgb(cairo_t *cr, const double c[3], double k, double a)
 static double cc_flat_lit(const struct cc_view *v, double u, double n, double s)
 {
 	double shine;
-	return 0.58 + 0.80 * cc_view_lit(v, cc_view_at(v, u, n, s), v->panel.an, &shine);
+	return 0.66 + 0.80 * cc_view_lit(v, cc_view_at(v, u, n, s), v->panel.an, &shine);
 }
 
 /* A plane parallel to the face, n off it, for cairo to draw on in the room's units: x across the
@@ -26878,10 +26878,12 @@ static void cc_koto(cairo_t *cr, const struct cc_view *v, double vol, double blo
 		cairo_restore(cr);
 		cairo_save(cr);
 		if (bt < 0.5 && cc_plane(cr, v, bu, RM_CC_SKIN + 0.002, 0.50)) {
-			cc_gold(cr, mixer ? TR("mute") : TR("no mixer"), 0, 0.26, 0.12, 0, DESK_FONT_ENGRAVE,
-				lit);
+			/* (above it, under the string's end: below it is the andon's handle, to its left
+			 * the soroban) */
+			cc_gold(cr, mixer ? TR("mute") : TR("no mixer"), 0, -0.13, 0.12, 0,
+				DESK_FONT_ENGRAVE, lit);
 			if (!mixer) {
-				cc_none_slip(cr, 0.32, 0.0, lit);
+				cc_none_slip(cr, 0.0, 0.0, lit);
 			}
 		}
 		cairo_restore(cr);
@@ -27223,7 +27225,7 @@ static void cc_soroban(cairo_t *cr, const struct cc_view *v, const struct desk_c
 	cc_rgb(cr, P->frame, lit * 1.5, 1.0);
 	cairo_fill(cr);
 	double band = (y1 - y0) / 3.0;
-	const double RODS[3] = { -2.80, -2.12, -1.44 };
+	const double RODS[3] = { -2.92, -2.32, -1.72 };
 	const double bw = 0.40, bh = 0.105;
 	for (int r = 0; r < 3; r++) {
 		double top = y0 + band * r + 0.05, foot = y0 + band * (r + 1) - 0.05;
@@ -27247,6 +27249,13 @@ static void cc_soroban(cairo_t *cr, const struct cc_view *v, const struct desk_c
 		cc_rgb(cr, P->sumi, 1.0, 0.9);
 		cairo_fill(cr);
 		bool none = r == 0 && st && !st->battery;
+		/* and the reading in plain figures at the band's end, for whoever does not read a
+		 * soroban (small, in the serif; no pointer needed) */
+		{
+			char num[16];
+			snprintf(num, sizeof num, none ? "\xE2\x80\x94" : "%d%%", st ? st->bead_to[r] : 0);
+			cc_gold(cr, num, x1 - 0.05, beam + 0.20, 0.13, 1, DESK_FONT_PRINT, lit);
+		}
 		if (none) {
 			/* no battery: the rods bare -- not a battery at nothing */
 			cc_none_slip(cr, RODS[1], (beam + foot) * 0.5, lit);
@@ -27374,11 +27383,7 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 			st && !st->save_ok);
 		break;
 	case CC_DISPLAY: {
-		static const char *const MARK[DESK_SCREENS_MODES] = { "\xE5\xBB\xB6" /* 延 */,
-			"\xE5\x90\x8C" /* 同 */, "\xE6\xAD\xA4" /* 此 */, "\xE5\xBD\xBC" /* 彼 */ };
 		int mode = st ? st->screens_mode : 0;
-		const char *mark = st && !st->screens_ok ? "\xE4\xB8\x80" /* 一 */
-			: MARK[mode >= 0 && mode < DESK_SCREENS_MODES ? mode : 0];
 		static const char *const WAY[DESK_SCREENS_MODES] = { "extend", "mirror", "this only",
 			"other only" };
 		const char *word = st && !st->screens_ok ? TR("one screen")
@@ -27389,12 +27394,7 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 		cairo_save(cr);
 		if (cc_plane(cr, &v, CC[i].u, RM_CC_SKIN + 0.003, CC[i].s)) {
 			double my = -(CC_SEAL_R + 0.44), lit = cc_flat_lit(&v, CC[i].u, RM_CC_SKIN, CC[i].s);
-			desk_rounded_path(cr, -0.36, my - 0.12, 0.15, 0.15, 0.02);
-			cc_rgb(cr, cc_pal()->shu, 1.0, 0.95);
-			cairo_fill(cr);
-			show_text_as(cr, DESK_FONT_PRINT, mark, -0.285, my - 0.005, 0.12, true, 0.95, 0.92,
-				0.84, 0.95, 0);
-			cc_gold(cr, word, -0.18, my, 0.12, -1, DESK_FONT_ENGRAVE, lit);
+			cc_gold(cr, word, 0.0, my, 0.12, 0, DESK_FONT_ENGRAVE, lit);
 		}
 		cairo_restore(cr);
 		break;

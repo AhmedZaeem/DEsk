@@ -30,6 +30,7 @@
 #include "session.h"
 #include "lock.h"
 #include "orient.h"
+#include "sysbus.h"
 #include "netman.h"   /* rr/console */
 #include "bluez.h"    /* rr/console */
 #include "camera.h"
@@ -39536,6 +39537,8 @@ static bool cards_pick(void)
 
 int main(int argc, char **argv)
 {
+	/* rr/console: a desktop session's system bus is the machine's own (sysbus.h) */
+	desk_sysbus_harden();
 	/* desk-ctl's end of the control socket: no compositor at all */
 	if (argc >= 2 && !strcmp(argv[1], "--ctl")) {
 		return ctl_client(argc - 2, argv + 2);

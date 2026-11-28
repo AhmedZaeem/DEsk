@@ -32,6 +32,20 @@ int main(void)
 	check(desk_sysbus_connect(&bus, true) < 0 && !bus,
 		"and asks the test bus (here, not there) rather than the system bus");
 
+	/* the standard variable, which sd_bus_open_system would follow */
+	setenv("DESK_SESSION", "1", 1);
+	setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/run/user/1000/fake", 1);
+	const char *d = desk_sysbus_address();
+	check(d && !strcmp(d, DESK_SYSBUS_REAL),
+		"a desktop session talks to the machine's own socket, whatever DBUS_SYSTEM_BUS_ADDRESS says");
+	desk_sysbus_harden();
+	check(getenv("DBUS_SYSTEM_BUS_ADDRESS") == NULL,
+		"and clears DBUS_SYSTEM_BUS_ADDRESS before any bus is opened");
+	unsetenv("DESK_SESSION");
+	setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/run/user/1000/fake", 1);
+	desk_sysbus_harden();
+	check(getenv("DBUS_SYSTEM_BUS_ADDRESS") != NULL, "outside a desktop session it is left alone");
+
 	setenv("DESK_SESSION", "0", 1);
 	check(desk_sysbus_test_address() != NULL, "DESK_SESSION other than 1 is not a desktop");
 	return fails ? 1 : 0;

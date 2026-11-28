@@ -36,6 +36,24 @@ const char *desk_sysbus_test_address(void)
 	return addr;
 }
 
+void desk_sysbus_harden(void)
+{
+	if (in_desktop() && getenv("DBUS_SYSTEM_BUS_ADDRESS")) {
+		fprintf(stderr, "desk: WARNING: DBUS_SYSTEM_BUS_ADDRESS is set in a desktop session; "
+			"IGNORED -- the system bus is " DESK_SYSBUS_REAL "\n");
+		unsetenv("DBUS_SYSTEM_BUS_ADDRESS");
+	}
+}
+
+const char *desk_sysbus_address(void)
+{
+	const char *test = desk_sysbus_test_address();
+	if (test) {
+		return test;
+	}
+	return in_desktop() ? DESK_SYSBUS_REAL : NULL;
+}
+
 bool desk_sysbus_no_power(void)
 {
 	const char *v = getenv("DESK_TEST_NO_POWER");
@@ -43,17 +61,8 @@ bool desk_sysbus_no_power(void)
 }
 
 #ifdef DESK_HAVE_POST
-int desk_sysbus_connect(struct sd_bus **out, bool power)
+static int open_at(struct sd_bus **out, const char *addr)
 {
-	const char *addr = desk_sysbus_test_address();
-	if (!addr) {
-		if (power && desk_sysbus_no_power()) {
-			fprintf(stderr, "desk: DESK_TEST_NO_POWER and no test bus: not asking the "
-				"machine's own bus for power\n");
-			return -EPERM;
-		}
-		return sd_bus_open_system(out);
-	}
 	sd_bus *bus = NULL;
 	int r = sd_bus_new(&bus);
 	if (r < 0) {
@@ -73,7 +82,32 @@ int desk_sysbus_connect(struct sd_bus **out, bool power)
 	*out = bus;
 	return 0;
 }
+
+int desk_sysbus_open_real(struct sd_bus **out)
+{
+	return open_at(out, DESK_SYSBUS_REAL);
+}
+
+int desk_sysbus_connect(struct sd_bus **out, bool power)
+{
+	const char *addr = desk_sysbus_address();
+	if (!addr) {
+		if (power && desk_sysbus_no_power()) {
+			fprintf(stderr, "desk: DESK_TEST_NO_POWER and no test bus: not asking the "
+				"machine's own bus for power\n");
+			return -EPERM;
+		}
+		return sd_bus_open_system(out);
+	}
+	return open_at(out, addr);
+}
 #else
+int desk_sysbus_open_real(struct sd_bus **out)
+{
+	(void)out;
+	return -ENOTSUP;
+}
+
 int desk_sysbus_connect(struct sd_bus **out, bool power)
 {
 	(void)out;

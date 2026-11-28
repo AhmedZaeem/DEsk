@@ -3,7 +3,7 @@
  * hung from an iron nail, written on in ink. A thing with no window.
  *
  * A kiri box of blank strips lies on the desk, its lid half drawn. Taking
- * one out (a click on the dye wanted, Super+Shift+N, or desk-ctl do note)
+ * one out (a click on the dye wanted, the note action -- Super+Shift+N -- or desk-ctl do note)
  * brings it out of the box to the desk, pinned, and what is typed then is
  * written on it. Escape, or a click anywhere else, and it is left as it
  * is. A click on one is writing on it again, where the click was.
@@ -13,7 +13,7 @@
  * behind it, as paper does; let go of, it settles and is nailed down
  * there. Flung off an edge of the desk with no screen past it (or pushed on
  * past one), or Super+Q while writing on it, it is screwed up and thrown
- * away, as a sheet of paper is, and quietly; Super+Shift+Z brings the last
+ * away, as a sheet of paper is, and quietly; Super+Alt+N (note undo) brings the last
  * one back. Let go of over the box, it is put down beside it.
  *
  * With the shoji open behind the desk (the storm's window), the free ends
@@ -124,7 +124,7 @@ static struct {
 	struct wl_event_source *lifted_timer;
 	unsigned lifts;
 	double last_tick;
-	/* the last one thrown away, for Super+Shift+Z */
+	/* the last one thrown away, for note undo (Super+Alt+N) */
 	struct tz_strip gone;
 	bool have_gone;
 	struct crumple throws[4];

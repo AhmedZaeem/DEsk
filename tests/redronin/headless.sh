@@ -362,6 +362,135 @@ rm -rf "$bad"
 shot 12-theme-ronin-night
 # ---- end of themes ----------------------------------------------------------
 
+# ---- rr/tanzaku: strips of washi pinned to the desk (docs/TANZAKU.md) -----------------
+# On an empty stack, so that the desk itself is under the hand. At 2D (pixman) nothing
+# moves: a strip is where it goes at once, and there is no draft.
+tz_file="${XDG_DATA_HOME:-$HOME/.local/share}/desk/tanzaku"
+note() { desk-ctl do note "$@"; }
+desk-ctl do workspace 6 >/dev/null; settle 2
+note list | grep -q '^ok 0' && pass "tanzaku: none at first" || fail "tanzaku at first: $(note list | tail -1)"
+note new indigo | grep -q '^ok 0' && pass "tanzaku: one out of the box (desk-ctl do note)" || fail "tanzaku: new"
+note type '雨の夜は筆を洗い、墨を磨る。' >/dev/null
+note done >/dev/null
+note list | grep -q '^0 indigo down .*"雨の夜は筆を洗い、墨を磨る。"' && pass "tanzaku: Japanese is written down the strip" \
+	|| fail "tanzaku: indigo $(note list | head -1)"
+note new persimmon >/dev/null; note type 'Thursday:\ncall the framer' >/dev/null
+note key BackSpace >/dev/null; note type 'r' >/dev/null; note done >/dev/null
+note list | grep -q '^1 persimmon across .*"Thursday:\\ncall the framer"' && pass "tanzaku: Latin across, two lines, a key taken back" \
+	|| fail "tanzaku: persimmon $(note list | sed -n 2p)"
+note new green down >/dev/null; note type '灯を細く\nrain, from the window' >/dev/null; note done >/dev/null
+note list | grep -q '^2 green down ' && pass "tanzaku: down when asked" || fail "tanzaku: green $(note list | sed -n 3p)"
+# a click on the box takes a strip out; typing goes onto it; a click elsewhere leaves it
+set -- $(note holder)   # ok X Y W H, and where the top strip in it is: TX TY
+desk-ctl do pointer "$6" "$7" >/dev/null; note click >/dev/null
+note list | grep -q 'editing' && pass "tanzaku: a click on the box, and it is written on" || fail "tanzaku: click on box: $(note list | tail -2)"
+note type 'from the box' >/dev/null
+desk-ctl do pointer 300 300 >/dev/null; note click >/dev/null
+note list | grep -q 'editing' && fail "tanzaku: still being written on after a click away" || pass "tanzaku: a click away leaves it"
+n=$(note list | tail -1 | awk '{print $2}')
+[ "$n" = 4 ] && pass "tanzaku: four on the desk" || fail "tanzaku: $n on the desk"
+desk-ctl do pointer 900 500 >/dev/null; settle 1; shot 20-tanzaku
+sleep 2   # (written to its file a moment after the last change)
+[ "$(grep -c '^\[strip\]' "$tz_file" 2>/dev/null)" = 4 ] && pass "tanzaku: kept in $tz_file" || fail "tanzaku: file: $(cat "$tz_file" 2>&1 | head -3)"
+note delete 0 >/dev/null; settle 2
+[ "$(note list | tail -1 | awk '{print $2}')" = 3 ] && [ "$(grep -c '^\[strip\]' "$tz_file")" = 3 ] \
+	&& pass "tanzaku: thrown away, and gone from the file" || fail "tanzaku: delete: $(note list | tail -1)"
+note undo >/dev/null
+note list | grep -q 'indigo down .*雨の夜' && pass "tanzaku: the last one thrown away brought back" || fail "tanzaku: undo"
+note undo >/dev/null 2>&1 && fail "tanzaku: undo twice" || pass "tanzaku: nothing more to bring back"
+note bogus >/dev/null 2>&1 && fail "tanzaku: a word it does not know accepted" || pass "tanzaku: a word it does not know refused"
+# a blank strip in the hand when its writing ends (Escape) is let go of with it: pressed, Escape,
+# then pulled and let go -- nothing left pointing at it (it was a use after free)
+note new cream >/dev/null
+set -- $(note list | grep ' editing')
+desk-ctl do pointer $(($5 + 10)) $(($6 + 60)) >/dev/null
+note press >/dev/null; note key Escape >/dev/null
+desk-ctl do pointer $(($5 + 40)) $(($6 + 120)) >/dev/null; note release >/dev/null
+note new cream >/dev/null
+set -- $(note list | grep ' editing')
+desk-ctl do pointer $(($5 + 10)) $(($6 + 60)) >/dev/null
+note press >/dev/null; note key Escape >/dev/null; note release >/dev/null
+note list | tail -1 | grep -q '^ok 4$' && ! note list | grep -q editing \
+	&& pass "tanzaku: a blank strip let go of while held, its writing ended" || fail "tanzaku: held blank: $(note list | tail -2)"
+# windows over the desk: no strip comes out under them, and the window keeps the keys
+desk-ctl do workspace 1 >/dev/null; settle 2
+r=$(note new rose 2>&1)
+printf '%s\n' "$r" | grep -q 'windows are over the desk' && [ "$(count '"focused":true')" -ge 1 ] \
+	&& pass "tanzaku: none taken out under the windows; the window keeps the keys" \
+	|| fail "tanzaku: covered desk: $r, focused $(count '"focused":true')"
+note list | grep -q editing && fail "tanzaku: written on under the windows" || true
+# a click on the box with the windows over every place for a strip: none comes out, and the dye's end
+# lifts in the box and drops back (if the box itself is in sight)
+set -- $(note holder)
+lifts=$9
+desk-ctl do pointer "$6" "$7" >/dev/null
+if note click | grep -q '^ok$'; then
+	set -- $(note holder)
+	[ "$9" -gt "$lifts" ] && ! note list | grep -q editing && pass "tanzaku: the box clicked with nowhere for a strip: its end lifts, none out" \
+		|| fail "tanzaku: covered box click: lifts $lifts -> $9, $(note list | tail -1)"
+else
+	pass "tanzaku: (the box is under a window on this workspace)"
+fi
+desk-ctl do workspace 6 >/dev/null; settle 2
+# thrown off an edge however it is held: by its middle (112x320; the hand cannot leave the screen, so
+# never three fifths of it past), flung off the left, the right and the front; brought to the edge
+# unhurried and let go of there, it is pinned there; pushed on past the edge, thrown
+tz_top() { note list | sed -n '$!p' | tail -1; }
+tz_hold_mid() {   # a new strip, written on, held by its middle (once it is out of the box)
+	note new cream >/dev/null; note type "$1" >/dev/null; note done >/dev/null; sleep 0.5
+	set -- $(tz_top)
+	desk-ctl do pointer $(($5 + ${7%x*} / 2)) $(($6 + ${7#*x} / 2)) >/dev/null
+	note hold "$1" >/dev/null
+}
+tz_n() { note list | tail -1 | awk '{print $2}'; }
+for edge in "left 400 500 0 500" "right 1200 500 1599 500" "front 800 700 800 999"; do
+	set -- $edge
+	n0=$(tz_n)
+	tz_hold_mid "flung $1"
+	n1=$(tz_n)
+	desk-ctl do pointer "$2" "$3" >/dev/null; desk-ctl do pointer "$4" "$5" >/dev/null
+	note drop >/dev/null; sleep 0.5
+	[ "$(tz_n)" = "$n0" ] && [ "$n1" = $((n0 + 1)) ] && pass "tanzaku: held by its middle, flung off the $1 edge: thrown" \
+		|| fail "tanzaku: fling $1: $n0 -> $n1 -> $(tz_n); $(tz_top)"
+done
+n0=$(tz_n)
+tz_hold_mid "placed"
+desk-ctl do pointer 300 500 >/dev/null; sleep 0.4
+desk-ctl do pointer 0 500 >/dev/null; sleep 0.4
+note drop >/dev/null; sleep 0.5
+set -- $(tz_top)
+[ "$(tz_n)" = $((n0 + 1)) ] && [ "$5" = 0 ] && pass "tanzaku: brought to the left edge unhurried and let go of: pinned there ($5,$6)" \
+	|| fail "tanzaku: slow placement at the edge: $(tz_top), $(tz_n) strips"
+tz_hold_mid "placed low"
+desk-ctl do pointer 700 800 >/dev/null; sleep 0.4
+desk-ctl do pointer 700 999 >/dev/null; sleep 0.4
+note drop >/dev/null; sleep 0.5
+set -- $(tz_top)
+[ "$(tz_n)" = $((n0 + 2)) ] && [ "$(($6 + ${7#*x}))" = 1000 ] \
+	&& pass "tanzaku: brought to the front edge unhurried: pinned there ($5,$6)" || fail "tanzaku: slow placement at the front: $(tz_top)"
+n0=$(tz_n)
+tz_hold_mid "pushed"
+desk-ctl do pointer 300 500 >/dev/null; sleep 0.4
+desk-ctl do pointer 0 500 >/dev/null; sleep 0.4
+a=$(note push -4 0); b=$(note push -30 0)
+note drop >/dev/null
+[ "$a" = "ok 0" ] && [ "$b" = "ok -1" ] && [ "$(tz_n)" = "$n0" ] \
+	&& pass "tanzaku: pushed on past the edge where the hand stops: thrown" || fail "tanzaku: push: '$a' '$b', $(tz_n) (was $n0)"
+# let go of over the box, put down beside it: the box is not hidden
+set -- $(note holder); bx=$2 by=$3 bw=$4 bh=$5
+tz_hold_mid "over the box"
+desk-ctl do pointer $((bx + bw / 2)) $((by + bh / 2)) >/dev/null; sleep 0.4
+note drop >/dev/null; sleep 0.5
+set -- $(tz_top)
+w=${7%x*} h=${7#*x}
+{ [ $(($5 + w)) -le $((bx + 2)) ] || [ "$5" -ge $((bx + bw - 2)) ] || [ $(($6 + h)) -le $((by + 2)) ] || [ "$6" -ge $((by + bh - 2)) ]; } \
+	&& pass "tanzaku: let go of over the box, put down clear of it ($5,$6; the box $bx,$by ${bw}x$bh)" \
+	|| fail "tanzaku: over the box: $(tz_top); the box $bx,$by ${bw}x$bh"
+note delete >/dev/null; note delete >/dev/null; note delete >/dev/null
+settle 2
+note list > /out/tanzaku-before.txt
+# ---- (rr/tanzaku: more after the desk is started again, below) ----
+
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"
@@ -678,5 +807,39 @@ unset DESK_SYSTEM_BUS_ADDRESS   # (integration: the next blocks start desks of t
 # the arming and the slips' holds are reading time (tools-2d.sh)
 sh /work/tests/redronin/tools-2d.sh /out
 fails=$((fails + $?))
+
+# ---- rr/tanzaku: across a restart, and from a damaged file ---------------------------
+tz_start() {
+	desk --headless --size 1600x1000 > "/out/$1" 2>&1 &
+	desk_pid=$!
+	i=0
+	while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
+	ctl=$(ls "$XDG_RUNTIME_DIR"/desk-*.ctl 2>/dev/null | head -n 1)
+	d=${ctl##*/desk-}; export WAYLAND_DISPLAY=${d%.ctl}
+	i=0
+	while ! note list >/dev/null 2>&1 && [ $i -lt 40 ]; do sleep 0.5; i=$((i + 1)); done
+	sleep 2
+}
+tz_stop() { kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null; }
+tz_start desk-tanzaku.log
+note list > /out/tanzaku-after.txt
+cmp -s /out/tanzaku-before.txt /out/tanzaku-after.txt && pass "tanzaku: the same strips, places and writing after a restart" \
+	|| { fail "tanzaku: restart"; diff /out/tanzaku-before.txt /out/tanzaku-after.txt; }
+shot 21-tanzaku-restart
+tz_stop
+printf '%s\n' '[strip' 'text = ' '[strip]' 'colour = plaid' 'x = banana' 'y = 1e999' 'screen = GONE-9' \
+	'writing = sideways' 'text = 壊れた札 \' '[strip]' 'x = 3' '' '[strip]' '\001\002' > "$tz_file"
+head -c 3000 /dev/urandom >> "$tz_file"
+tz_start desk-tanzaku-damaged.log
+line=$(note list | head -1)
+note list | tail -1 | grep -q '^ok 1' && printf '%s\n' "$line" | grep -q '^0 cream down .*"壊れた札 \\\\"' \
+	&& pass "tanzaku: a damaged file read as far as it makes sense ($line)" || fail "tanzaku: damaged file: $(note list)"
+x=$(printf '%s\n' "$line" | awk '{print $5}'); y=$(printf '%s\n' "$line" | awk '{print $6}')
+[ "$x" -ge 0 ] && [ "$x" -le 1488 ] && [ "$y" -ge 0 ] && [ "$y" -le 680 ] \
+	&& pass "tanzaku: a strip from a screen not here lies on the desk's ($x,$y)" || fail "tanzaku: placed at $x,$y"
+tz_stop
+grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-tanzaku.log /out/desk-tanzaku-damaged.log | grep -q ':[1-9]' \
+	&& fail "tanzaku: crash in a log" || pass "tanzaku: no crash across the restarts"
+# ---- (end rr/tanzaku) ----
 echo "== $fails failed"
 exit "$fails"

@@ -245,6 +245,9 @@ wm_sources = proto_headers + ['src/wm.c', 'src/touch.c', 'src/things.c', 'src/th
   'src/tools.c',
   'src/prof-sample.c']  # rr/shelf-perf: DESK_PROFILE_SAMPLE
 wm_deps = [wlroots, wayland_server, xkbcommon, cairo, fontconfig, freetype, pixman, libdrm, math, threads]
+# rr/tanzaku: strips of washi pinned to the desk (src/thing-tanzaku.c), their writing set with pango
+wm_sources += ['src/thing-tanzaku.c', 'src/tanzaku.c', 'src/tanzaku-paint.c']
+wm_deps += [pangocairo]
 if have_gpu
   # the release fence for explicit sync (wm.c syncobj_release_fence), and
   # the stacks changing in three dimensions (wstrans.c, its shader as a string)
@@ -619,6 +622,12 @@ test('theme', executable('theme-test', ['tests/theme-test.c'],
   dependencies: draw_deps,
   install: false,
 ), env: ['DESK_THEMES_SRC=' + meson.project_source_root() / 'themes' / 'desk'])
+# and the tanzaku's file is read and written, and a strip and its box drawn (tests/tanzaku-test.c)
+test('tanzaku', executable('tanzaku-test', ['tests/tanzaku-test.c', 'src/tanzaku.c', 'src/tanzaku-paint.c'],
+  include_directories: include_directories('include'),
+  dependencies: [pangocairo, cairo, math, threads],
+  install: false,
+))
 # and the calculator works out what it should (tests/calc-test.c)
 test('calc', executable('calc-test', ['tests/calc-test.c', 'src/calc.c'],
   include_directories: include_directories('include'),

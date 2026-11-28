@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/types.h>
 #include <wayland-server-core.h>
 #include <wlr/types/wlr_buffer.h>
@@ -171,10 +172,20 @@ struct desk_thing {
 	/* Is what is typed for this? Then Super+Q puts it away, not a window. */
 	bool (*has_keys)(const struct desk_server *server);
 	void (*put_away)(struct desk_server *server);
+
+	/* ---- asked through the control socket: desk-ctl do WORD ... ---- */
+
+	/* The word desk-ctl's "do" names it by ("note": the tanzaku) ... */
+	const char *ctl_word;
+	/* ... and what it does with what follows the word (perhaps ""): what it has to say
+	 * written to out, ending "ok" or with a line "error: why". */
+	bool (*ctl)(struct desk_server *server, const char *args, FILE *out);
 };
 
 /* Every thing there is (src/things.c), to the NULL. */
 extern const struct desk_thing *const desk_things[];
+/* desk-ctl's "do" words that are a thing's (ctl_word): true if one took cmd, and has answered. */
+bool desk_things_ctl(struct desk_server *server, const char *cmd, FILE *out);
 
 /* ---- what a thing can ask of the desk ---------------------------- */
 
@@ -284,6 +295,16 @@ void desk_hand_shape(struct desk_server *server, const char *name);
 /* What lies over the desk (draw.c's overlays, the mat among them) has changed: drawn again now,
  * where it has. */
 void desk_overlays_changed(struct desk_server *server);
+/* Is the window behind the desk open (the storm's shoji: storm.c), a draft across the desk? */
+bool desk_draft(const struct desk_server *server);
+/* Is a window over the desk at x, y (layout coordinates)? */
+bool desk_window_at(struct desk_server *server, double x, double y);
+/* Has the window with the keys asked for every one of them (a keyboard-shortcuts inhibitor in
+ * force)? The desk's own binds are then its. */
+bool desk_keys_asked(struct desk_server *server);
+/* All the movement of the hand (a mouse's, in layout pixels) that the edge of the screens has
+ * stopped so far: what is lost of a push past it is the change in this. */
+void desk_hand_lost(double *x, double *y);
 
 /* The windows, top first: from NULL, to NULL. */
 struct desk_toplevel *view_next(struct desk_server *server, struct desk_toplevel *view);

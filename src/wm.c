@@ -28610,6 +28610,8 @@ static int ctl_readable(int fd, uint32_t mask, void *data)
 	} else if (!strncmp(cmd, "do theme", 8) && (!cmd[8] || cmd[8] == ' ')) {
 		/* (themes: not a key bind's action, so not tile.c's) */
 		ctl_theme(c->server, cmd + 8, f);
+	} else if (!strncmp(cmd, "do ", 3) && desk_things_ctl(c->server, cmd + 3, f)) {
+		/* a thing's own word (thing.h ctl_word: "do note ..."): it has answered */
 	} else if (!strncmp(cmd, "do ", 3)) {
 		struct tile_action a;
 		char why[200];
@@ -36379,6 +36381,9 @@ static void pointer_over_paper(struct desk_server *server, uint32_t time)
 	}
 }
 
+/* rr/tanzaku: all the movement the edge of the screens has stopped, so far (desk_hand_lost) */
+static double rr_hand_lost_x, rr_hand_lost_y;
+
 /* The pointer moved by (dx, dy): a mouse's own movement, or worked out from
  * where a tablet's or a virtual machine's pointer now is. A game is told
  * the movement as it is; a game that holds the pointer still keeps it
@@ -36415,7 +36420,12 @@ static void pointer_moved(struct desk_server *server, struct wlr_input_device *d
 		dx = cx - sx;
 		dy = cy - sy;
 	}
+	/* rr/tanzaku: what of the movement the screens' edge stopped (desk_hand_lost; thing.h) */
+	double want_x = server->cursor->x + dx, want_y = server->cursor->y + dy;
 	wlr_cursor_move(server->cursor, dev, dx, dy);
+	rr_hand_lost_x += want_x - server->cursor->x;
+	rr_hand_lost_y += want_y - server->cursor->y;
+	/* (end rr/tanzaku) */
 	process_cursor_motion(server, time_msec);
 }
 
@@ -39695,6 +39705,46 @@ bool desk_window_under(struct desk_server *server)
 struct wlr_scene_tree *desk_on_desk(const struct desk_server *server)
 {
 	return server->layer_mat;
+}
+
+/* rr/tanzaku: a window (or a fullscreen one, or an X window over all) over the desk at x, y
+ * (thing.h) */
+bool desk_window_at(struct desk_server *server, double x, double y)
+{
+	double sx, sy;
+	struct wlr_scene_node *node = wlr_scene_node_at(&server->scene->tree.node, x, y, &sx, &sy);
+	for (; node; node = node->parent ? &node->parent->node : NULL) {
+		if ((server->layer_win && node == &server->layer_win->node)
+				|| (server->layer_full && node == &server->layer_full->node)
+				|| (server->layer_xover && node == &server->layer_xover->node)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* rr/tanzaku: the window with the keys has asked for all of them (keys_asked; thing.h) */
+bool desk_keys_asked(struct desk_server *server)
+{
+	return !server->sw_on && !server->snip_on && keys_asked(server);
+}
+
+/* rr/tanzaku: the movement stopped by the edge of the screens, all of it so far (thing.h) */
+void desk_hand_lost(double *x, double *y)
+{
+	*x = rr_hand_lost_x;
+	*y = rr_hand_lost_y;
+}
+
+/* rr/tanzaku: the storm's window open, a draft across the desk (thing.h) */
+bool desk_draft(const struct desk_server *server)
+{
+#ifdef DESK_HAVE_GPU
+	return server->storm && desk_storm_window_open(server->storm);
+#else
+	(void)server;
+	return false;
+#endif
 }
 
 void desk_hand_shape(struct desk_server *server, const char *name)

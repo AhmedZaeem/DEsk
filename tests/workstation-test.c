@@ -115,10 +115,14 @@ int main(void)
 	snprintf(p, sizeof p, "%s/AndroidStudioProjects/Ledger", home);
 	CHECK(!ws_git_root(p, home, root, sizeof root), "not ~'s repository: %s", root);
 	snprintf(p, sizeof p, "%s/Projects/inkstone", home);
-	CHECK(ws_git_trusted(p, home, NULL), "a plain repository in home is asked");
+	/* (asked only where there is a git to ask: the Docker build image has none, and then
+	 * nothing is asked, which is the answer) */
+	bool have_git0 = system("git --version >/dev/null 2>&1") == 0;
+	CHECK(ws_git_trusted(p, home, NULL) == have_git0, "a plain repository in home is asked (git: %d)",
+		have_git0);
 	CHECK(!ws_git_trusted(p, "/nonexistent-home", NULL), "outside home and the project folders: not");
 	snprintf(extra, sizeof extra, "%s/Projects", home);
-	CHECK(ws_git_trusted(p, "/nonexistent-home", extra), "in workstation_projects: asked");
+	CHECK(ws_git_trusted(p, "/nonexistent-home", extra) == have_git0, "in workstation_projects: asked");
 	snprintf(p, sizeof p, "%s/Projects/inkstone/.git/config", home);
 	put(p, "[core]\n\tfsmonitor = ./run-me.sh\n");
 	snprintf(p, sizeof p, "%s/Projects/inkstone", home);

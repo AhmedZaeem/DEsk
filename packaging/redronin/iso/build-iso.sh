@@ -92,6 +92,10 @@ fuzzel
 mate-polkit
 gnome-keyring
 noto-fonts-cjk
+# a firewall that lets nothing in it was not asked for (/etc/nftables.conf),
+# memory squeezed into zram before the disk (/etc/systemd/zram-generator.conf)
+nftables
+zram-generator
 # the dojo's gate (SDDM's greeter runs on X)
 sddm
 qt6-declarative

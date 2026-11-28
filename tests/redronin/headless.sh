@@ -1378,6 +1378,27 @@ grep -q 'userdel -r ronin' "$after" && grep -q 'rm -rf /etc/calamares' "$after" 
 	&& grep -q "sed -i .*redronin.* /etc/pacman.conf" "$after" && grep -q 'pacman-key --init' "$after" \
 	&& pass "the installer removes the live user, Calamares' settings, the local repo; makes the keyring" \
 	|| fail "shellprocess_after misses a live-only piece"
+u=$isod/calamares/modules/users.conf
+grep -q '^doReusePassword: false' "$u" && grep -q '^  minLength: 8' "$u" \
+	&& grep -q '^allowWeakPasswordsDefault: false' "$u" \
+	&& pass "the installer: root's password not the user's, 8 characters at least, weak ones not by default" \
+	|| fail "users.conf: $(grep -E 'doReuse|minLength|allowWeak' "$u" | tr '\n' ' ')"
+! grep -q '^  - "-.*\(userdel -r ronin\|10-redronin-live\|20-redronin-live\)' "$after" \
+	&& grep -q "! id ronin" "$after" && grep -q 'NOPASSWD' "$after" && grep -q 'Autologin' "$after" \
+	&& pass "the live user, its sudo and its autologin go fatally, and are checked gone" \
+	|| fail "shellprocess_after: the live user's removal is not fatal and checked"
+grep -q 'policy drop' "$isod/airootfs/etc/nftables.conf" && echo "$pk" | grep -qx nftables \
+	&& echo "$pk" | grep -qx zram-generator && [ -f "$isod/airootfs/etc/systemd/zram-generator.conf" ] \
+	&& grep -q 'name: nftables' "$isod/calamares/modules/services-systemd.conf" \
+	&& grep -q 'name: fstrim.timer' "$isod/calamares/modules/services-systemd.conf" \
+	&& grep -q 'Storage=persistent' "$after" && grep -q 'SystemMaxUse=' "$after" \
+	&& pass "firewall (default deny in), zram, fstrim and a kept, capped journal" \
+	|| fail "ISO hardening: nftables / zram / fstrim / journal missing"
+sk=$isod/airootfs/etc/skel/.config/desk
+cmp -s "$sk/fuzzel.ini" "$isod/../fuzzel.ini" && ! grep -qE 'dolphin|chromium|btop|android-studio' "$sk/shell.conf" \
+	&& [ "$(grep -v '^#' "$sk/shell.conf" | grep -c .)" -eq "$(grep -v '^#' "$isod/../shell.conf" | grep -vcE 'dolphin|chromium|btop|android-studio|^$')" ] \
+	&& pass "the ISO's shell.conf is the workstation's, less the programs it does not ship" \
+	|| fail "ISO skel shell.conf or fuzzel.ini drifted from packaging/redronin"
 # --- end ISO ---
 # ---- Red Ronin sound: the chimes and the rain's options, on a desk of their
 # own with a session bus for the post box (sound-post.sh) ----

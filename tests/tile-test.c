@@ -527,6 +527,68 @@ static void test_rr_tiling2(void)
 }
 /* ---- end rr/tiling ---- */
 
+/* ---- rr/workstation ---- */
+static void test_workstation(void)
+{
+	struct tile_box out[4];
+	struct tile_station st;
+	enum tile_layout l;
+	tile_station_tray_want(300);
+	tile_station_arrange((struct tile_box){ 0, 0, 1920, 1080 }, 2, TILE_STATION_RATIO, 8, 8, out, &st);
+	CHECK(st.tray.h == 300, "the tray sized to what it holds %d", st.tray.h);
+	tile_station_tray_want(5000);
+	tile_station_arrange((struct tile_box){ 0, 0, 1920, 1080 }, 2, TILE_STATION_RATIO, 8, 8, out, &st);
+	CHECK(st.tray.h <= st.side.h * 45 / 100, "but never most of the cabinet %d", st.tray.h);
+	tile_station_tray_want(0);
+	CHECK(tile_layout_parse("workstation", &l) && l == TILE_LAYOUT_WORKSTATION, "parse workstation");
+	CHECK(!strcmp(tile_layout_name(TILE_LAYOUT_WORKSTATION), "workstation"), "its name");
+	/* 1920x1080 less a bar: the editor 70%, the cabinet the rest, a terminal in its bay */
+	struct tile_box a = { 0, 32, 1920, 1048 };
+	tile_station_arrange(a, 2, TILE_STATION_RATIO, 8, 8, out, &st);
+	CHECK(!st.portrait, "landscape");
+	CHECK(st.carcass.x == 8 && st.carcass.y == 40 && st.carcass.h == 1032 - 14, "the carcass to the gap %d",
+		st.carcass.h);
+	CHECK(out[0].x == 8 + 7 && out[0].y == 40 + st.cornice && out[0].h == st.carcass.h - st.cornice - st.plinth
+		&& st.cornice >= 30 && st.plinth >= 14, "editor in the carcass %d,%d %d", out[0].x, out[0].y, out[0].h);
+	CHECK(out[0].w >= 1300 && out[0].w <= 1340, "editor wide %d", out[0].w);
+	CHECK(st.side.x == out[0].x + out[0].w + 12 && st.side.x + st.side.w == 1912 - 7, "cabinet beside it");
+	CHECK(out[1].x >= st.side.x && out[1].x + out[1].w <= st.side.x + st.side.w
+		&& out[1].y + out[1].h <= st.tray.y, "terminal in the bay, over the tray");
+	CHECK(st.tray.h >= 220 && st.tray.h <= 420 && st.tray.y + st.tray.h == st.side.y + st.side.h,
+		"tray at the foot %d", st.tray.h);
+	CHECK(out[1].w >= 480, "terminal wide enough %d", out[1].w);
+	/* one sheet: the editor keeps its share, the bay waits */
+	tile_station_arrange(a, 1, TILE_STATION_RATIO, 8, 8, out, &st);
+	CHECK(out[0].w < 1400, "editor alone keeps its share %d", out[0].w);
+	/* three: two in the bay, one over the other */
+	tile_station_arrange(a, 3, TILE_STATION_RATIO, 8, 8, out, &st);
+	CHECK(out[1].x == out[2].x && out[2].y > out[1].y && out[1].h > 200, "two in the bay");
+	/* 2560x1440 */
+	struct tile_box q = { 0, 0, 2560, 1440 };
+	tile_station_arrange(q, 2, TILE_STATION_RATIO, 10, 10, out, &st);
+	CHECK(out[0].w >= 1750 && st.tray.h <= 420, "1440p editor %d tray %d", out[0].w, st.tray.h);
+	/* a rotated screen: all of it downward */
+	struct tile_box pr = { 1920, 0, 1080, 1920 };
+	tile_station_arrange(pr, 2, TILE_STATION_RATIO, 8, 8, out, &st);
+	CHECK(st.portrait && out[0].w == 1052 && out[0].x == 1934, "portrait editor across %d %d", out[0].w, out[0].x);
+	CHECK(st.side.y > out[0].y + out[0].h && out[1].y >= st.side.y && out[1].y + out[1].h <= st.tray.y
+		&& out[1].w > 1000, "portrait terminal under it");
+	CHECK(out[0].h > 1000, "portrait editor tall %d", out[0].h);
+	/* through tile_arrange_shape, the same */
+	struct tile_box o2[2];
+	tile_arrange_shape(TILE_LAYOUT_WORKSTATION, a, 2, TILE_STATION_RATIO, 8, 8, NULL, o2);
+	tile_station_arrange(a, 2, TILE_STATION_RATIO, 8, 8, out, NULL);
+	CHECK(!memcmp(o2, out, sizeof o2), "tile_arrange_shape is tile_station_arrange");
+	/* a bind */
+	struct tile_action act;
+	char err[200];
+	CHECK(tile_action_parse("workstation", &act, err, sizeof err) && act.act == TILE_ACT_WORKSTATION,
+		"workstation action: %s", err);
+	CHECK(tile_action_parse("workstation leave", &act, err, sizeof err) && !strcmp(act.cmd, "leave"), "leave");
+	CHECK(!tile_action_parse("workstation dance", &act, err, sizeof err), "a bad word");
+}
+/* ---- end rr/workstation ---- */
+
 int main(void)
 {
 	layouts();
@@ -537,6 +599,7 @@ int main(void)
 	test_turned();
 	test_rr_tiling();   /* rr/tiling */
 	test_rr_tiling2();
+	test_workstation();   /* rr/workstation */
 	if (g_failed) {
 		fprintf(stderr, "tile-test: %d failed\n", g_failed);
 		return 1;

@@ -167,6 +167,8 @@ Programs
   settings [LEAF]           Settings (Super+I), at a leaf: network, bluetooth, sound,
                             displays, appearance, keyboard, windows, power,
                             notifications, users, language, lessons, programs, about
+  workstation [enter|leave] the editor's workstation, in or out (rr/workstation); also
+                            incense [on|off], refresh, status
 
 System
   power                     the power tray: lock, log out, suspend, restart, power off

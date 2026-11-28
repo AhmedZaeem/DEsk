@@ -641,6 +641,8 @@ static void idle_soon(void)
 	}
 }
 
+static bool g_put_by;   /* rr/workstation: put by while the workstation is up */
+
 /* Is it there, and are there pictures to show? (Red Ronin's look only.) */
 static bool ready(struct desk_server *server)
 {
@@ -660,9 +662,27 @@ static bool ready(struct desk_server *server)
 	}
 	if (on != T.on) {
 		T.on = on;
-		wlr_scene_node_set_enabled(&T.tree->node, on);
+		wlr_scene_node_set_enabled(&T.tree->node, on && !g_put_by);
 	}
 	return on;
+}
+
+static void edit_end(void);
+
+/* rr/workstation: put by while the workstation's tray shows them (thing.h); one being
+ * written on is finished first */
+void desk_tanzaku_put_by(bool by)
+{
+	if (by == g_put_by) {
+		return;
+	}
+	if (by && T.edit) {
+		edit_end();
+	}
+	g_put_by = by;
+	if (T.tree) {
+		wlr_scene_node_set_enabled(&T.tree->node, T.on && !by);
+	}
 }
 
 /* ---- writing on one -------------------------------------------------- */
@@ -1655,7 +1675,7 @@ static void carry_end(void)
 
 static bool tz_hand_down(struct desk_server *server, uint32_t button)
 {
-	if (!ready(server)) {
+	if (!ready(server) || g_put_by) {   /* (rr/workstation: put by, not to be found) */
 		if (T.edit) {
 			edit_end();
 		}
@@ -1740,7 +1760,7 @@ static enum desk_thing_hold tz_drag(struct desk_server *server)
 
 static bool tz_hand_here(struct desk_server *server)
 {
-	if (!T.tree || !T.on || desk_busy(server) || desk_window_under(server)) {
+	if (!T.tree || !T.on || g_put_by || desk_busy(server) || desk_window_under(server)) {
 		return false;
 	}
 	struct wlr_cursor *c = desk_cursor(server);
@@ -2042,7 +2062,9 @@ static void say_text(FILE *out, const char *t)
  * turn [N] | dye NAME [N] | move N X Y | hold N | drop | click | holder | list | draft on|off|auto */
 bool desk_tanzaku_note(struct desk_server *server, const char *args)
 {
-	if (!ready(server) || desk_busy(server)) {
+	/* (rr/workstation: put by while its tray shows them: no strip is written or brought back
+	 * where it cannot be seen) */
+	if (!ready(server) || desk_busy(server) || g_put_by) {
 		return false;
 	}
 	while (args && *args == ' ') {
@@ -2107,6 +2129,10 @@ static bool tz_ctl(struct desk_server *server, const char *args, FILE *out)
 {
 	if (!ready(server)) {
 		fprintf(out, "error: the tanzaku are only on Red Ronin's desk (ui_style = redronin), once it is drawn\n");
+		return true;
+	}
+	if (g_put_by && strncmp(args, "list", 4)) {
+		fprintf(out, "error: the tanzaku are put by while the workstation's tray has them\n");
 		return true;
 	}
 	char verb[16] = "", rest[TZ_TEXT + 64] = "";

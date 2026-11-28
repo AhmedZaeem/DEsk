@@ -266,6 +266,8 @@ wm_sources = proto_headers + ['src/wm.c', 'src/touch.c', 'src/things.c', 'src/th
 wm_deps = [wlroots, wayland_server, xkbcommon, cairo, fontconfig, freetype, pixman, libdrm, math, threads]
 # rr/tanzaku: strips of washi pinned to the desk (src/thing-tanzaku.c), their writing set with pango
 wm_sources += ['src/thing-tanzaku.c', 'src/tanzaku.c', 'src/tanzaku-paint.c']
+# rr/workstation: the editor's workstation, its case and its cabinet (docs/redronin/WORKSTATION.md)
+wm_sources += ['src/thing-workstation.c', 'src/workstation.c']
 wm_deps += [pangocairo]
 # Red Ronin: the dojo's lessons, the first-run guide (src/lessons.c); set with pango
 wm_sources += 'src/lessons.c'   # (pangocairo: added for the tanzaku above)
@@ -676,6 +678,12 @@ test('term', executable('term-test', ['tests/term-test.c'],
 test('tanzaku', executable('tanzaku-test', ['tests/tanzaku-test.c', 'src/tanzaku.c', 'src/tanzaku-paint.c'],
   include_directories: include_directories('include'),
   dependencies: [pangocairo, cairo, math, threads],
+  install: false,
+))
+# rr/workstation: shell.conf's keys, the editor's windows, a project from a title, git's
+# branch read, the strips that are work (tests/workstation-test.c)
+test('workstation', executable('workstation-test', ['tests/workstation-test.c', 'src/workstation.c'],
+  include_directories: include_directories('include'),
   install: false,
 ))
 # and the calculator works out what it should (tests/calc-test.c)

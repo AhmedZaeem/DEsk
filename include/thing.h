@@ -30,6 +30,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "sound.h"
+#include "tile.h"
 
 struct desk_server;
 struct desk_toplevel;
@@ -356,5 +357,46 @@ void view_begin_move(struct desk_toplevel *view);
 void view_begin_resize(struct desk_toplevel *view, unsigned edges);
 /* A hand on the window: it is the program's, as it would be on paper. */
 void view_pass_press(struct desk_toplevel *view, struct wlr_pointer_button_event *event);
+
+/* ---- rr/workstation: the editor's workstation (src/thing-workstation.c) ---- */
+
+extern const struct desk_thing desk_thing_workstation;
+/* The bind's action: "" or "toggle", "enter", "leave". */
+bool desk_station_act(struct desk_server *server, const char *args);
+/* Where a sheet comes in the workstation's layout: 0 the editor, 1 the terminal it
+ * started, 2 another terminal, 3 the rest. */
+int desk_station_rank(const struct desk_toplevel *view);
+/* Is the focus incense burning (a letter is not to be heard), and one was not. */
+bool desk_station_hushed(void);
+void desk_station_letter_held(void);
+/* shell.conf: back to what it is with nothing said, and one key of it (true if it is
+ * the workstation's; why, if not "", what is wrong with its value). */
+void desk_station_conf_reset(void);
+bool desk_station_conf_key(const char *key, const char *val, char *why, size_t whyn);
+
+/* What it asks of the desk (wm.c). A stack's own layout and ratio, as kept (layout + 1, 0 the
+ * desk's; ratio 0 the desk's), and set so; the stack with the keys; tiling; going to a stack. */
+int view_stack(const struct desk_toplevel *view);
+int desk_stack_here(struct desk_server *server);
+void desk_stack_raw(struct desk_server *server, int ws, int *layout, double *ratio);
+void desk_stack_raw_set(struct desk_server *server, int ws, int layout, double ratio);
+bool desk_tiling_on(const struct desk_server *server);
+void desk_tiling_set(struct desk_server *server, bool on);
+void desk_stack_go(struct desk_server *server, int ws);
+/* The screen stack ws is shown on, laid out as a workstation, and where its parts are: false if
+ * it is not shown, not laid out so, or the tiling is off. */
+bool desk_station_area(struct desk_server *server, int ws, struct wlr_output **out,
+	struct tile_station *st);
+/* A dialog, a transient, or a window that is only the one size (rr/dialogs' and the tiling's). */
+bool view_dialog_like(const struct desk_toplevel *view);
+/* The things asked again whether it is one of them (as when its title changes). */
+void view_reconsider(struct desk_toplevel *view);
+/* On the whole screen, or opened out. */
+bool view_maps_whole(const struct desk_toplevel *view);
+/* The tiling laid out again (a layout's own measure has changed). */
+void desk_tiling_again(struct desk_server *server);
+/* rr/workstation: the tanzaku on the desk put away while the workstation's tray has the work
+ * ones (thing-tanzaku.c), and out again. */
+void desk_tanzaku_put_by(bool by);
 
 #endif

@@ -2,7 +2,7 @@
  *
  *   rr-tile-client TITLE [ssd] [app=APP_ID] ...
  *
- * Puts up one xdg toplevel (app_id rr-tile-client) filled with plain paper.
+ * Puts up one xdg toplevel (app_id rr-tile-client, or $RR_APP_ID: rr/workstation) filled with plain paper.
  * SIGUSR1 opens a second toplevel, titled TITLE + "dlg", with the first as
  * its parent -- as a file chooser or a Save As dialog comes up; it is its
  * own size (420x180) unless told one, and the next SIGUSR1, or the desk's
@@ -402,6 +402,9 @@ int main(int argc, char **argv)
 	const char *title = argc > 1 ? argv[1] : "tileclient";
 	want_ssd = argc > 2 && !strcmp(argv[2], "ssd");
 	dark = argc > 3 && !strcmp(argv[3], "dark");
+	if (getenv("RR_APP_ID") && *getenv("RR_APP_ID")) {
+		app_id = getenv("RR_APP_ID");   /* (rr/workstation's; app=NAME after it wins) */
+	}
 	for (int i = 2; i < argc; i++) {
 		echo_states = echo_states || !strcmp(argv[i], "echo");
 		if (!strncmp(argv[i], "app=", 4)) {

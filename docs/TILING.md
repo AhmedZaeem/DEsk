@@ -50,6 +50,7 @@ each screen in the order they arrived, and glide into place. Five layouts:
 | `dwindle` | each sheet takes half of what is left, the split turning as it goes (as Hyprland's dwindle) |
 | `columns` | side by side, all the same width |
 | `monocle` | every sheet over the whole area, the front one seen |
+| `workstation` | the editor in its case and the side cabinet ([redronin/WORKSTATION.md](redronin/WORKSTATION.md)); set by the workstation, not one `layout next` goes to |
 | `centered` | the master in the middle (the ratio is its width), the rest in a column either side of it: the next to the right, the one after to the left (Hyprland's master with `orientation center`). With two sheets it is `master`. |
 
 Each stack keeps its own layout and ratio: `layout` and `ratio` (and the
@@ -376,6 +377,7 @@ yours always win. The set matches `~/.config/hypr/ronin-binds.lua`:
 | Super+backslash, Super+Shift+backslash | the sheet before; one that asked first |
 | Super+Shift+T | over the others |
 | Super+Z, Super+Shift+Z | minimize into the scratchpad; bring the last back |
+| Super+Shift+E | the editor's workstation, in or out (rr/workstation: [redronin/WORKSTATION.md](redronin/WORKSTATION.md)) |
 
 Super+Ctrl+Left and Right were the stack before and after; they snap now,
 and Super+Ctrl+H and L still go between stacks.

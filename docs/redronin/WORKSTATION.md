@@ -123,7 +123,7 @@ The look is calm and cheap to draw:
 | `workstation` | `on`, `off` | `on` | the whole feature (inert while `editor = none`) |
 | `workstation_auto` | `yes`, `no` | `yes` | go in as the editor's window comes up |
 | `workstation_terminal_slot` | `yes`, `no` | `yes` | start a terminal in the bay when there is none |
-| `workstation_terminal` | a command, or `auto` | `auto` (the desk's terminal, `app.terminal`) | what the bay's terminal is, started in the project folder |
+| `workstation_terminal` | a command, or `auto` | `auto`: `desk-terminal` (rr/term's themed kitty) when installed, else the desk's terminal (`app.terminal`) | what the bay's terminal is, started in the project folder |
 | `workstation_editor_command` | a command | the editor's desktop file | how Super+Shift+E starts the editor |
 | `workstation_projects` | folders, `:` between | | more places to look for the project the title names |
 | `workstation_strips` | `yes`, `no` | `yes` | the task strips |
@@ -177,3 +177,5 @@ title, git and the strips again right away.
   be soft (the editor is not affected).
 - The Settings app has no rows for these keys yet. They are listed above for
   it.
+- With rr/term merged, `desk_station_rank` should ask `desk_term_is_terminal()`
+  (include/term.h) instead of its own list of terminal ids.

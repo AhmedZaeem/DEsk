@@ -229,12 +229,32 @@ static pid_t launch_cmd(const char *cmd, const char *dir)
 	return desk_exec_launch(argv, dir);
 }
 
+static bool on_path(const char *name)
+{
+	const char *path = getenv("PATH");
+	char buf[1024];
+	for (const char *p = path && *path ? path : "/usr/local/bin:/usr/bin:/bin"; *p;) {
+		const char *e = strchr(p, ':');
+		size_t n = e ? (size_t)(e - p) : strlen(p);
+		if (n > 0 && snprintf(buf, sizeof buf, "%.*s/%s", (int)n, p, name) < (int)sizeof buf
+				&& access(buf, X_OK) == 0) {
+			return true;
+		}
+		p += n + (e ? 1 : 0);
+	}
+	return false;
+}
+
 static void terminal_spawn(void)
 {
 	const char *dir = S.project[0] ? S.project : home_dir();
 	pid_t sid = -1;
 	if (S.conf.terminal[0]) {
 		sid = launch_cmd(S.conf.terminal, dir);
+	} else if (on_path("desk-terminal")) {
+		/* rr/term's themed terminal, when it is installed */
+		char *argv[] = { (char *)"desk-terminal", NULL };
+		sid = desk_exec_launch(argv, dir);
 	} else {
 		const struct desk_app_list *l = desk_apps_acquire();
 		const struct desk_app *app = l ? desk_apps_for_std(l, DESK_STD_TERMINAL) : NULL;

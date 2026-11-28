@@ -27,6 +27,22 @@ struct nm_ap {
 	bool saved;           /* NetworkManager has a connection for it */
 };
 
+/* rr/console2: a VPN or WireGuard profile, as far as the cabinet's VPN tag knows it -- its
+ * name, its uuid, its kind and whether it is up. Nothing else of a VPN profile is ever asked
+ * for: never its settings (GetSettings), never its secrets. NetworkManager says what a profile
+ * is only through GetSettings, so a VPN profile is known once it has been seen up (an active
+ * connection says its own Id, Uuid and Type) and remembered by uuid in
+ * $XDG_STATE_HOME/desk/vpn-profiles; one remembered is offered while NetworkManager still has
+ * a profile with that uuid (GetConnectionByUuid). */
+#define NM_VPNS_MAX 12
+struct nm_vpn {
+	char id[64];
+	char uuid[40];
+	bool wireguard;       /* type "wireguard"; else "vpn" */
+	bool active;          /* up */
+	bool busy;            /* coming up or going down */
+};
+
 struct nm_state {
 	bool present;         /* NetworkManager answered */
 	bool have_wifi;       /* it has a wireless device */
@@ -37,6 +53,9 @@ struct nm_state {
 	struct nm_ap ap[NM_APS_MAX];   /* strongest first, the active one at the top */
 	char said[96];        /* the last thing it said back that is worth showing, or "" */
 	char joining[64];     /* the network a connection is being made to, or "" */
+	int nvpn;             /* rr/console2: the VPN profiles there are, by name */
+	struct nm_vpn vpn[NM_VPNS_MAX];
+	char vpn_said[96];    /* the last thing a VPN's coming up or down said back, or "" */
 	unsigned serial;      /* goes up with every new picture */
 };
 
@@ -54,6 +73,9 @@ enum { NETMAN_QUEUED = 0, NETMAN_NEEDS_KEY, NETMAN_UNKNOWN, NETMAN_NO_ENTERPRISE
 int netman_connect(const char *ssid, const char *psk);
 void netman_forget(const char *ssid);
 void netman_disconnect(void);
+/* rr/console2: bring the VPN profile with that uuid up (ActivateConnection) or down
+ * (DeactivateConnection). Only a profile in the last picture. */
+void netman_vpn_set(const char *uuid, bool up);
 
 /* The system bus, or DESK_SYSTEM_BUS_ADDRESS's. Shared with bluez.c; NULL without one. */
 struct sd_bus;

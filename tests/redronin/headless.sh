@@ -162,5 +162,26 @@ q | grep -q "\"title\":\"$t\"[^}]*\"focused\":true" && pass "the keys follow the
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"
+
+# --- ISO: it ships only the system (packaging/redronin/iso) ---
+isod=$(dirname "$0")/../../packaging/redronin/iso
+b=$isod/build-iso.sh
+after=$isod/calamares/modules/shellprocess_after.conf
+grep -q 'configs/baseline "' "$b" && ! grep -q 'cp -r .*configs/releng ' "$b" \
+	&& pass "ISO profile is archiso's baseline, not releng" || fail "ISO profile is not baseline"
+pk=$(sed -n "/> \"\$p\/packages.x86_64\" <<'EOF'/,/^EOF$/p" "$b" | grep -v -e '^#' -e EOF)
+bad=$(echo "$pk" | grep -x -E 'firefox|thunar|mousepad|blueman|network-manager-applet|mesa-utils|os-prober|nmap|testdisk|irssi|lynx|mc|clonezilla|open-vm-tools|reflector|zsh|grml-zsh-config')
+[ -n "$pk" ] && [ -z "$bad" ] && pass "ISO package list ($(echo "$pk" | wc -l) names) has no apps or rescue tools" \
+	|| fail "ISO package list: '${bad:-empty}'"
+live=$(sed -n "/^# --- the live medium only/,/^EOF$/p" "$b" | grep -v -e '^#' -e EOF)
+miss=""
+for x in $live; do grep -q "pacman -Rns --noconfirm.* $x\\b" "$after" || miss="$miss $x"; done
+[ -n "$live" ] && [ -z "$miss" ] && pass "the installer removes every live-only package ($(echo $live))" \
+	|| fail "live-only packages left on the installed system:${miss:- (none listed)}"
+grep -q 'userdel -r ronin' "$after" && grep -q 'rm -rf /etc/calamares' "$after" \
+	&& grep -q "sed -i .*redronin.* /etc/pacman.conf" "$after" && grep -q 'pacman-key --init' "$after" \
+	&& pass "the installer removes the live user, Calamares' settings, the local repo; makes the keyring" \
+	|| fail "shellprocess_after misses a live-only piece"
+# --- end ISO ---
 echo "== $fails failed"
 exit "$fails"

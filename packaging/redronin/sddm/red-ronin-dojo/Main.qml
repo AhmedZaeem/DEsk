@@ -1,11 +1,26 @@
 // RED RONIN · the dojo's gate, as the login (SDDM)
 //
-// The picture is DEsk's own lock screen at rest on a rainy night
-// (assets/door.png, made by scripts/redronin-greeter.sh with desk-preview),
-// so the login and the lock are the same place. The password goes into the
-// slot of the lacquer board on the door: a real field laid exactly over it
-// (theme.conf slotX/Y/W/H, as fractions of the picture), its letters shown
-// as the lock shows them, amber lights in the dark glass.
+// The picture is DEsk's own lock screen at rest on a rainy night, so the
+// login and the lock are the same place, made by scripts/redronin-greeter.sh
+// with desk-preview in parts at one size, one hour and one weather:
+// assets/door.png the door at rest; room.png the room through the opening
+// with the door slid into the wall; leaf.png the door's leaf with the board
+// and its slot on it; front.png the noren hanging in front of the leaf;
+// key.png the key going round; weather.png the rain over all of it. Where
+// each lands is in theme.conf, as fractions of the picture.
+//
+// The password goes into the slot of the brass plate: its fourteen lamps
+// are the ones drawn on the door, lit one a letter as the lock lights them;
+// past thirteen the row moves along under the plate's lip. Return leans in
+// to the key and tries it while a light runs along the slot; let in, the
+// key goes round and the leaf slides into the wall, the room's light behind
+// it; told no, the key comes back, the slot goes red and shakes.
+//
+// SDDM closes the greeter's window the moment the login is good (its
+// loginSucceeded is wired to the view's close before this file is loaded),
+// so the window keeps itself open the little while the door takes (well
+// under a second, then it closes itself; SDDM stops the greeter only five
+// seconds after the session has started).
 import QtQuick
 
 Rectangle {
@@ -19,9 +34,41 @@ Rectangle {
     readonly property color paper: config.paper ? config.paper : "#EFE6D2"
     readonly property string serif: "Noto Serif CJK JP"
 
+    // ── test mode only (sddm-greeter --test-mode, which has no daemon; its
+    // options are its own, so these are theme.conf keys, read in test mode
+    // and nowhere else) ──
+    //   testType=N     N letters in the slot at the start
+    //   testEnter=MS   press Return MS ms after the start
+    //   testSay=ok|no  what the "daemon" answers, 400 ms after Return
+    //   testSlow=K     every move K times slower (for filming it)
+    //   testGrow=MS    one more letter every MS ms, as if typed
+    //   testCaps=1     Caps Lock as if it were on
+    //   (testSay unset: the "daemon" never answers, as SDDM may not)
+    //   testGiveUp=MS  how long an unanswered login waits (30 s otherwise)
+    //   testEscape=MS  press Escape MS ms after the start
+    //   testNoSession=1  as if there were no session to start
+    //   testLateNo=MS  the "daemon" says no MS ms after the start, whatever
+    //                  is going on (a late answer, after giving up)
+    readonly property bool testMode: Qt.application.arguments.indexOf("--test-mode") >= 0
+    function testArg(name, fallback) {
+        if (!testMode) return fallback
+        var v = config["test" + name.charAt(0).toUpperCase() + name.substring(1)]
+        return v === undefined || v === "" ? fallback : v
+    }
+    readonly property real slow: Math.max(1, Number(testArg("slow", 1)))
+    function ms(t) { return Math.round(t * 1000 * slow) }
+
+    // this view's screen: SDDM makes one view a screen, and the field is
+    // on the primary one (the others show the door, quieter)
+    readonly property bool primary: typeof primaryScreen === "undefined" ? true : primaryScreen
+
     property int sessionIndex: sessionModel.lastIndex
     property bool picked: false
-    property bool failed: false
+
+    // what the door is doing: "" waiting, "checking" leant in to the key,
+    // "opening" let in, "failed" told no (the slot red a moment)
+    property string state_: ""
+    readonly property bool busy: state_ === "checking" || state_ === "opening"
 
     // the sessions' names, through the model's "name" role (it has no DisplayRole)
     property var sessionNames: []
@@ -56,102 +103,419 @@ Rectangle {
         if (i >= 0) { sessionIndex = i; picked = true }
     }
 
-    // ── the door, filling the screen as the lock does ──
-    Image {
-        id: door
+    // a click anywhere that is not a tag gives the slot the keys back
+    MouseArea {
         anchors.fill: parent
-        source: "assets/door.png"
-        fillMode: Image.PreserveAspectCrop
-        smooth: true
-        // where the picture's pixels land, for the slot
-        readonly property real k: Math.max(root.width / sourceSize.width, root.height / sourceSize.height)
-        readonly property real ox: (root.width - sourceSize.width * k) / 2
-        readonly property real oy: (root.height - sourceSize.height * k) / 2
+        acceptedButtons: Qt.AllButtons
+        onPressed: function(mouse) { pw.forceActiveFocus(); mouse.accepted = false }
     }
 
-    // ── the slot ──
+    // ── the picture: its pixels are the scene's, laid so that the door
+    // fills the screen as the lock does; on a screen far wider (or taller)
+    // than the picture it is fitted so as to keep the door and its slot ──
+    readonly property real picW: back.sourceSize.width > 0 ? back.sourceSize.width : 2560
+    readonly property real picH: back.sourceSize.height > 0 ? back.sourceSize.height : 1440
+    readonly property real kCrop: Math.max(width / picW, height / picH)
+    // no more than a quarter of the height cropped away, nor two fifths of
+    // the width; beyond that the picture is fitted, its edges feathered
+    readonly property real k: Math.min(kCrop, height / (0.75 * picH), width / (0.60 * picW))
+    readonly property bool fitted: k < kCrop - 1e-6
+
     Item {
-        id: slot
-        x: door.ox + Number(config.slotX) * door.sourceSize.width * door.k
-        y: door.oy + Number(config.slotY) * door.sourceSize.height * door.k
-        width: Number(config.slotW) * door.sourceSize.width * door.k
-        height: Number(config.slotH) * door.sourceSize.height * door.k
+        id: scene
+        width: root.picW; height: root.picH
+        x: (root.width - width * root.k) / 2
+        y: (root.height - height * root.k) / 2
+        transformOrigin: Item.TopLeft
+        scale: root.k
+        opacity: root.primary ? 1.0 : 0.38
 
-        SequentialAnimation {
-            id: shake
-            NumberAnimation { target: slotFace; property: "x"; to: 10; duration: 50 }
-            NumberAnimation { target: slotFace; property: "x"; to: -8; duration: 50 }
-            NumberAnimation { target: slotFace; property: "x"; to: 5; duration: 50 }
-            NumberAnimation { target: slotFace; property: "x"; to: 0; duration: 50 }
-        }
+        // fractions of the picture, in its pixels
+        function px(f) { return Number(f) * width }
+        function py(f) { return Number(f) * height }
+        readonly property bool layered: config.leafW !== undefined && Number(config.leafW) > 0
 
-        Rectangle {
-            id: slotFace
-            width: parent.width; height: parent.height
-            radius: 2
-            color: root.failed ? root.lacquerRed : "#0B0807"
-            Behavior on color { ColorAnimation { duration: 160 } }
-            border.width: 1
-            border.color: "#3A2A14"
+        // the eye: leaning in to the key, and back out (the scale about the
+        // lock; one move, its own curve)
+        Item {
+            id: eye
+            anchors.fill: parent
+            property real lean: 0.0
+            transform: Scale {
+                origin.x: scene.px(Number(config.slotX) + Number(config.slotW) * 0.80)
+                origin.y: scene.py(Number(config.slotY) + Number(config.slotH) * 0.50)
+                xScale: 1.0 + 0.07 * eye.lean
+                yScale: 1.0 + 0.07 * eye.lean
+            }
 
-            // the letters: a light each, as on the door
-            Row {
-                anchors.verticalCenter: parent.verticalCenter
-                x: parent.height * 0.35
-                spacing: parent.height * 0.18
-                visible: !root.failed
-                Repeater {
-                    model: Math.min(pw.text.length, 16)
-                    Rectangle {
-                        width: slotFace.height * 0.30; height: width; radius: width / 2
-                        color: root.amber
-                        opacity: 0.95
-                        Rectangle {   // the glow round it
-                            anchors.centerIn: parent
-                            width: parent.width * 2.2; height: width; radius: width / 2
-                            color: Qt.rgba(1.0, 0.62, 0.22, 0.16)
+            Image {
+                id: back
+                anchors.fill: parent
+                source: "assets/door.png"
+                smooth: true
+            }
+
+            // the opening: the room, the leaf going into the wall, the noren
+            Item {
+                id: opening
+                visible: scene.layered
+                x: scene.px(config.leafX); y: scene.py(config.leafY)
+                width: scene.px(config.leafW); height: scene.py(config.leafH)
+                property real open: 0.0     // 0 shut, 1 in the wall
+
+                Image {
+                    id: room
+                    anchors.fill: parent
+                    source: scene.layered ? "assets/room.png" : ""
+                    smooth: true
+                    visible: opening.open > 0.0
+                }
+                // the room's light is lit for whoever comes in: dark behind
+                // the door, warm by the time it is open
+                Rectangle {
+                    anchors.fill: parent
+                    color: "#0A0604"
+                    visible: room.visible
+                    opacity: 0.62 * (1.0 - roomLight.v)
+                    QtObject { id: roomLight; property real v: 0.0 }
+                }
+                // the leaf, clipped where the wall begins
+                Item {
+                    id: leafClip
+                    x: scene.px(config.wallX) - opening.x
+                    width: opening.width - x
+                    height: opening.height
+                    clip: opening.open > 0.0
+                    Item {
+                        id: leaf
+                        x: -leafClip.x - opening.open * scene.px(config.slide)
+                        width: opening.width; height: opening.height
+                        Image {
+                            anchors.fill: parent
+                            source: scene.layered ? "assets/leaf.png" : ""
+                            smooth: true
+                        }
+                        // the key, in the lock over the knob
+                        Item {
+                            id: keyHole
+                            visible: scene.layered && Number(config.keyN) > 1
+                            readonly property real s: scene.py(config.keyS)
+                            readonly property int n: Math.max(1, Number(config.keyN))
+                            property real turn: 0.0
+                            x: scene.px(config.keyX) - opening.x
+                            y: scene.py(config.keyY) - opening.y
+                            width: s; height: s
+                            clip: true
+                            Image {
+                                source: keyHole.visible ? "assets/key.png" : ""
+                                smooth: false
+                                x: -Math.round(Math.max(0, Math.min(1, keyHole.turn)) * (keyHole.n - 1)) * keyHole.s
+                                width: keyHole.s * keyHole.n; height: keyHole.s
+                            }
+                        }
+                        Slot {
+                            id: slot
+                            x: scene.px(config.slotX) - opening.x
+                            y: scene.py(config.slotY) - opening.y
+                            width: scene.px(config.slotW); height: scene.py(config.slotH)
                         }
                     }
                 }
-                // the caret, where the next goes
-                Rectangle {
-                    width: Math.max(2, slotFace.height * 0.05); height: slotFace.height * 0.5
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: root.amber
-                    SequentialAnimation on opacity {
-                        loops: Animation.Infinite; running: true
-                        NumberAnimation { to: 0.1; duration: 520 }
-                        NumberAnimation { to: 1.0; duration: 520 }
+                Image {
+                    anchors.fill: parent
+                    source: scene.layered ? "assets/front.png" : ""
+                    smooth: true
+                }
+            }
+
+            // without the parts (a door.png from before the door slid), the
+            // slot on the picture as it is
+            Loader {
+                id: fallbackSlot
+                active: !scene.layered
+                x: scene.px(config.slotX); y: scene.py(config.slotY)
+                width: scene.px(config.slotW); height: scene.py(config.slotH)
+                sourceComponent: Slot { anchors.fill: parent }
+            }
+
+            // the weather over all of it, where it falls
+            Image {
+                anchors.fill: parent
+                source: scene.layered ? "assets/weather.png" : ""
+                smooth: true
+            }
+        }
+    }
+
+    // where the picture is fitted, its edges go into the dark
+    component Feather: Rectangle {
+        property bool flip: false
+        visible: root.fitted
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0; color: flip ? "transparent" : root.color }
+            GradientStop { position: 1.0; color: flip ? root.color : "transparent" }
+        }
+    }
+    Feather {   // left and right, on a screen wider than the picture
+        x: scene.x - 1; y: 0; height: root.height
+        width: Math.max(0, root.width - scene.width * root.k) > 0 ? scene.width * root.k * 0.12 : 0
+    }
+    Feather {
+        flip: true
+        x: scene.x + scene.width * root.k - width + 1; y: 0; height: root.height
+        width: Math.max(0, root.width - scene.width * root.k) > 0 ? scene.width * root.k * 0.12 : 0
+    }
+    Rectangle {   // top and bottom, on one taller
+        visible: root.fitted && root.height > scene.height * root.k
+        width: root.width; y: scene.y + scene.height * root.k - height + 1
+        height: scene.height * root.k * 0.12
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: "transparent" }
+            GradientStop { position: 1.0; color: root.color }
+        }
+    }
+    Rectangle {
+        visible: root.fitted && root.height > scene.height * root.k
+        width: root.width; y: scene.y - 1
+        height: scene.height * root.k * 0.12
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: root.color }
+            GradientStop { position: 1.0; color: "transparent" }
+        }
+    }
+
+    // the field itself, where the keys go: never seen
+    TextInput {
+        id: pw
+        x: -100; y: -100; width: 1; height: 1
+        echoMode: TextInput.Password
+        color: "transparent"
+        cursorVisible: false
+        selectionColor: "transparent"
+        selectedTextColor: "transparent"
+        inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+        focus: root.primary
+        enabled: root.primary
+        readOnly: root.busy
+        maximumLength: 512
+        onTextChanged: if (text.length && root.state_ === "failed") root.state_ = ""
+        onAccepted: root.doLogin()
+        Keys.onEscapePressed: root.escapePressed()
+    }
+    // letters in, with what an input method is still composing
+    readonly property int typed: pw.length + pw.preeditText.length
+
+    // ── the slot on the brass plate: its glass, its fourteen lamps (drawn
+    // on the door; lit here), the caret, and the word when it is wrong ──
+    component Slot: Item {
+        id: sl
+        // the plate's slot is 0.423 m of the door: its lamps from 9.5 mm in,
+        // fourteen at 28.86 mm, 5.2 mm across (desk_draw_lock's own sums)
+        readonly property int lamps: 14
+        readonly property real pitch: width * 0.068220
+        readonly property real r: width * 0.012293
+        function lampX(i) { return width * (0.022459 + 0.068220 * (i + 0.5)) }
+        // past thirteen the row moves along: how far it has still to go
+        property real shift: 0.0
+        property int lastTyped: 0
+        readonly property int lit: Math.min(root.typed, lamps - 1)
+        Connections {
+            target: root
+            function onTypedChanged() {
+                var n = root.typed
+                if (n === sl.lastTyped + 1 && n >= sl.lamps) {
+                    // one more past the end: the row comes back one lamp
+                    // along (as far as two, typing fast), and moves on
+                    sl.shift = Math.min(sl.shift + sl.pitch, 2 * sl.pitch)
+                    shiftAnim.restart()
+                } else if (n < sl.lamps) {
+                    sl.shift = 0
+                    shiftAnim.stop()
+                }
+                sl.lastTyped = n
+                lights.requestPaint()
+                // held lit while letters come, blinking again after
+                caret.opacity = 1.0
+                if (caret.visible) caretBlink.restart()
+            }
+        }
+        NumberAnimation {
+            id: shiftAnim
+            target: sl; property: "shift"; to: 0
+            duration: root.ms(0.14); easing.type: Easing.OutCubic
+        }
+        onShiftChanged: lights.requestPaint()
+
+        // the shake, as the lock shakes it: sin(40f)(1 - f), 3 mm at most
+        property real failT: 1.0
+        NumberAnimation {
+            id: shake
+            target: sl; property: "failT"; from: 0; to: 1
+            duration: root.ms(0.55); easing.type: Easing.Linear
+        }
+        readonly property real shakeX: Math.sin(failT * 40.0) * (1.0 - failT) * width * 0.0095
+
+        Item {
+            id: glass
+            width: sl.width; height: sl.height
+            clip: true   // (the glass only: what is printed under the plate is outside it)
+            x: sl.shakeX
+
+            // the lamps
+            Canvas {
+                id: lights
+                anchors.fill: parent
+                renderStrategy: Canvas.Cooperative
+                property real sweep: 0.0
+                visible: root.state_ !== "failed"
+                onPaint: {
+                    var c = getContext("2d")
+                    c.reset()
+                    var n = root.typed, cy = height * 0.5, r = sl.r
+                    var checking = root.state_ === "checking"
+                    var lit = Math.min(n, sl.lamps - 1), first = 0
+                    if (n >= sl.lamps && sl.shift > 0)
+                        first = -Math.ceil(sl.shift / sl.pitch - 1e-6)
+                    var a0 = Qt.lighter(root.amber, 1.55), a1 = root.amber
+                    for (let i = first; i < sl.lamps; i++) {
+                        let x = sl.lampX(i) + (n >= sl.lamps ? sl.shift : 0)
+                        let a = 0
+                        if (checking) {
+                            let d = Math.abs(i - lights.sweep * sl.lamps)
+                            a = (i < lit ? 0.45 : 0.10) + 0.55 * Math.exp(-d * d * 0.5)
+                        } else if (i < lit || (n >= sl.lamps && i === lit && sl.shift > 0)) {
+                            a = 1.0
+                        }
+                        if (a <= 0.01) continue
+                        let g = c.createRadialGradient(x, cy, 0, x, cy, r * 2.8)
+                        g.addColorStop(0.0, Qt.rgba(a0.r, a0.g, a0.b, a))
+                        g.addColorStop(0.30, Qt.rgba(a1.r, a1.g, a1.b, 0.95 * a))
+                        g.addColorStop(1.0, Qt.rgba(a1.r * 0.9, a1.g * 0.7, a1.b * 0.5, 0))
+                        c.fillStyle = g
+                        c.beginPath()
+                        c.arc(x, cy, r * 2.8, 0, 2 * Math.PI)
+                        c.fill()
                     }
                 }
             }
+            // the checking light running along the slot
+            NumberAnimation {
+                target: lights; property: "sweep"
+                running: root.state_ === "checking"
+                from: 0; to: 1; loops: Animation.Infinite
+                duration: root.ms(0.625)
+            }
+            Connections {
+                target: lights
+                function onSweepChanged() { lights.requestPaint() }
+            }
+            Connections {
+                target: root
+                function onState_Changed() { lights.requestPaint() }
+            }
+
+            // the plate's lip, at the left: the lamps that move on go under it
+            Rectangle {
+                visible: root.typed >= sl.lamps
+                width: sl.pitch * 0.9; height: parent.height
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: Qt.rgba(0.04, 0.025, 0.015, 0.92) }
+                    GradientStop { position: 1.0; color: Qt.rgba(0.04, 0.025, 0.015, 0.0) }
+                }
+                // and the light of the ones gone under it, warm at its edge
+                Rectangle {
+                    width: sl.pitch * 0.32; height: parent.height * 0.56
+                    anchors.verticalCenter: parent.verticalCenter
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: Qt.rgba(root.amber.r, root.amber.g, root.amber.b, 0.42) }
+                        GradientStop { position: 1.0; color: Qt.rgba(root.amber.r, root.amber.g, root.amber.b, 0.0) }
+                    }
+                }
+            }
+
+            // the caret, just before the next lamp (the lock's own place)
+            Item {
+                id: caret
+                // (not while the row moves along: it comes back where it settles)
+                visible: root.state_ === "" && root.primary && pw.activeFocus && sl.shift < 0.5
+                readonly property real at: root.typed === 0 ? sl.width * 0.027187
+                    : sl.lampX(sl.lit) - sl.r - sl.width * 0.002837
+                x: at - width / 2
+                width: sl.width * 0.0189; height: sl.height * 0.686
+                anchors.verticalCenter: parent.verticalCenter
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: Qt.rgba(root.amber.r, root.amber.g * 0.9, root.amber.b * 0.7, 0.0) }
+                        GradientStop { position: 0.5; color: Qt.rgba(root.amber.r, Math.min(1, root.amber.g * 1.15), Math.min(1, root.amber.b * 1.4), 0.95) }
+                        GradientStop { position: 1.0; color: Qt.rgba(root.amber.r, root.amber.g * 0.9, root.amber.b * 0.7, 0.0) }
+                    }
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: Math.max(1, sl.width * 0.0028); height: parent.height * 0.89
+                    color: Qt.lighter(root.amber, 1.6)
+                    opacity: 0.95
+                }
+                SequentialAnimation on opacity {
+                    id: caretBlink
+                    running: caret.visible
+                    loops: Animation.Infinite
+                    PauseAnimation { duration: 480 }
+                    NumberAnimation { to: 0.12; duration: 110; easing.type: Easing.OutCubic }
+                    PauseAnimation { duration: 380 }
+                    NumberAnimation { to: 1.0; duration: 90; easing.type: Easing.OutCubic }
+                }
+            }
+
+            // told no: the glass red, and the word, fitted to the slot (or
+            // no answer, or nothing to start: the word on the dark glass)
+            Rectangle {
+                anchors.fill: parent
+                visible: root.state_ === "failed"
+                color: root.plateRed ? root.lacquerRed : "#0B0807"
+                opacity: failWord.opacity * (root.plateRed ? 0.85 : 0.92)
+            }
             Text {
+                id: failWord
+                visible: root.state_ === "failed"
                 anchors.centerIn: parent
-                visible: root.failed
-                text: "違います · That is not it"
-                color: "#F4D9B0"; font.family: root.serif; font.pixelSize: slotFace.height * 0.42
+                width: parent.width * 0.90; height: parent.height * 0.70
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                text: root.plateWord
+                color: root.plateRed ? "#F4D9B0" : root.paper
+                font.family: root.serif
+                font.pixelSize: parent.height * 0.46
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 4
+                // as the lock fades it: whole, then gone at the end
+                opacity: 1.0
+                NumberAnimation on opacity {
+                    id: failFade
+                    running: false
+                    from: 1; to: 0
+                    duration: root.ms(root.plateRed ? 1.6 : 3.2); easing.type: Easing.InQuart
+                    onFinished: if (root.state_ === "failed") root.state_ = ""
+                }
             }
         }
+        function told(red) { failFade.restart(); if (red) shake.restart() }
 
-        TextInput {
-            id: pw
-            anchors.fill: parent
-            echoMode: TextInput.Password
-            color: "transparent"
-            cursorVisible: false
-            selectionColor: "transparent"
-            focus: true
-            maximumLength: 256
-            onTextChanged: if (text.length) root.failed = false
-            onAccepted: root.doLogin()
-        }
-
+        // under the plate, in the board's print: Caps Lock, or that the
+        // key is still being tried when the answer is long in coming
         Text {
-            anchors { top: parent.bottom; topMargin: parent.height * 0.25; horizontalCenter: parent.horizontalCenter }
-            visible: keyboard.capsLock
-            text: "Caps Lock"
-            color: root.paper; opacity: 0.8
-            font.family: root.serif; font.pixelSize: Math.max(12, slot.height * 0.32)
+            anchors { top: parent.bottom; topMargin: parent.height * 0.42; horizontalCenter: parent.horizontalCenter }
+            visible: root.primary && (root.stillChecking
+                || (!root.busy && (keyboard.capsLock || root.testArg("caps", "") === "1")))
+            text: root.stillChecking ? "確かめています · Still checking…" : "Caps Lock"
+            color: root.paper; opacity: 0.85
+            style: Text.Raised; styleColor: "#1A0E06"
+            font.family: root.serif; font.pixelSize: parent.height * 0.34
         }
     }
 
@@ -159,6 +523,7 @@ Rectangle {
     Column {
         anchors { left: parent.left; top: parent.top; leftMargin: 54; topMargin: 42 }
         spacing: 2
+        visible: root.primary
         Text {
             id: clock
             text: Qt.formatDateTime(new Date(), "HH:mm")
@@ -200,11 +565,12 @@ Rectangle {
             id: tma
             anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
             acceptedButtons: Qt.LeftButton | Qt.RightButton
-            onClicked: function(mouse) { tag.pressed(mouse) }
+            onClicked: function(mouse) { tag.pressed(mouse); pw.forceActiveFocus() }
         }
     }
 
     Tag {
+        visible: root.primary
         anchors { left: parent.left; bottom: parent.bottom; leftMargin: 54; bottomMargin: 40 }
         label: (root.sessionNames[root.sessionIndex] || "DEsk") + "  ›"
         onPressed: function(mouse) {
@@ -215,29 +581,194 @@ Rectangle {
     }
 
     Row {
+        visible: root.primary
         anchors { right: parent.right; bottom: parent.bottom; rightMargin: 54; bottomMargin: 40 }
         spacing: 10
-        Tag { label: "寝 · Sleep"; visible: sddm.canSuspend; onPressed: sddm.suspend() }
-        Tag { label: "再 · Restart"; onPressed: sddm.reboot() }
-        Tag { label: "終 · Shut down"; onPressed: sddm.powerOff() }
+        Tag { label: "寝 · Sleep"; visible: sddm.canSuspend; onPressed: if (!root.testMode) sddm.suspend() }
+        Tag { label: "再 · Restart"; onPressed: if (!root.testMode) sddm.reboot() }
+        Tag { label: "終 · Shut down"; onPressed: if (!root.testMode) sddm.powerOff() }
+    }
+
+    // ── the door's moves (desk.h's DESK_LOCK_*: lean 0.45 s with the key
+    // tried from 0.34 s for 0.22 s; let in, the key round in 0.32 s and the
+    // door in -- here all of it in 0.9 s, the window has to go) ──
+    ParallelAnimation {
+        id: leanIn
+        NumberAnimation { target: eye; property: "lean"; to: 1.0; duration: root.ms(0.45); easing.type: Easing.InOutCubic }
+        SequentialAnimation {
+            PauseAnimation { duration: root.ms(0.34) }
+            NumberAnimation { target: keyHole; property: "turn"; to: 0.10; duration: root.ms(0.22); easing.type: Easing.InOutQuad }
+        }
+    }
+    ParallelAnimation {
+        id: letIn
+        NumberAnimation { target: keyHole; property: "turn"; to: 1.0; duration: root.ms(0.26); easing.type: Easing.InOutQuad }
+        SequentialAnimation {
+            PauseAnimation { duration: root.ms(0.12) }
+            NumberAnimation { target: eye; property: "lean"; to: 0.0; duration: root.ms(0.62); easing.type: Easing.InOutCubic }
+        }
+        SequentialAnimation {
+            PauseAnimation { duration: root.ms(0.22) }
+            NumberAnimation { target: opening; property: "open"; to: 1.0; duration: root.ms(0.64); easing.type: Easing.InOutCubic }
+        }
+        SequentialAnimation {
+            PauseAnimation { duration: root.ms(0.30) }
+            NumberAnimation { target: roomLight; property: "v"; to: 1.0; duration: root.ms(0.56); easing.type: Easing.OutQuad }
+        }
+        onFinished: root.leave()
+    }
+    ParallelAnimation {
+        id: toldNo
+        NumberAnimation { target: keyHole; property: "turn"; to: 0.0; duration: root.ms(0.22); easing.type: Easing.InOutQuad }
+        NumberAnimation { target: eye; property: "lean"; to: 0.0; duration: root.ms(0.72); easing.type: Easing.InOutCubic }
+    }
+
+    // what the plate says when it is not the slot: the word, and whether red
+    property string plateWord: "違います · That is not it"
+    property bool plateRed: true
+    function say(word, red) {
+        stillTimer.stop()
+        giveUp.stop()
+        leanIn.stop()
+        toldNo.restart()
+        pw.text = ""
+        plateWord = word
+        plateRed = red
+        state_ = "failed"
+        slotFor().told(red)
+        pw.forceActiveFocus()
     }
 
     function doLogin() {
-        root.failed = false
+        if (busy || !primary) return
+        // a session to start, or SDDM drops the login without a word
+        var n = sessionModel.rowCount()
+        if (n < 1 || sessionIndex < 0 || sessionIndex >= n || testArg("noSession", "") === "1") {
+            say("始める場所がありません · No session to start", false)
+            return
+        }
+        state_ = "checking"
+        pendingSince = Date.now()
+        toldNo.stop()
+        leanIn.restart()
+        stillTimer.restart()
+        giveUp.restart()
+        var answer = testArg("say", "")
+        if (testMode) {
+            if (answer !== "") testAnswer.restart()
+            return
+        }
         sddm.login(root.who, pw.text, root.sessionIndex)
     }
 
+    // let in: hold the window open while the door goes, then let it close
+    property bool leaving: false
+    function leave() {
+        leaving = true
+        if (root.Window.window) root.Window.window.close()
+    }
     Connections {
-        target: sddm
-        function onLoginFailed() {
-            root.failed = true
-            pw.text = ""
-            pw.forceActiveFocus()
-            shake.start()
-            failTimer.restart()
+        target: root.Window.window
+        ignoreUnknownSignals: true
+        function onClosing(close) {
+            if (root.leaving) return
+            close.accepted = false
+            root.openDoor()
         }
     }
-    Timer { id: failTimer; interval: 2200; onTriggered: root.failed = false }
+    function openDoor() {
+        if (state_ === "opening") return
+        state_ = "opening"
+        stillTimer.stop()
+        giveUp.stop()
+        leanIn.stop()
+        letIn.restart()
+        letGo.restart()
+    }
+    // whatever else, the window goes within a second and a half
+    Timer { id: letGo; interval: root.ms(1.5); onTriggered: root.leave() }
 
-    Component.onCompleted: pw.forceActiveFocus()
+    Connections {
+        target: sddm
+        function onLoginSucceeded() { root.openDoor() }
+        function onLoginFailed() {
+            // only while a login is out: a "no" that comes after the slot
+            // was given back must not wipe what is being typed now
+            if (root.state_ !== "checking") return
+            root.say("違います · That is not it", true)
+        }
+    }
+    function slotFor() { return scene.layered ? slot : fallbackSlot.item }
+    // the slot stays locked until the daemon answers (one login at a time:
+    // Return again does nothing while one is out); when the answer is long
+    // in coming, it says so under the plate. SDDM can drop a login without
+    // a word (one already under way, a PAM helper still going after the
+    // last, a session it cannot start), so after 30 s -- or on Escape once
+    // it has waited 3 s -- the slot is given back, saying so; sending again
+    // is harmless (SDDM turns down a second while one is running)
+    property double pendingSince: 0
+    function unanswered() {
+        if (state_ !== "checking") return
+        say("答えがありません · No answer — try again", false)
+    }
+    function escapePressed() {
+        if (state_ === "checking") {
+            if (Date.now() - pendingSince >= 3000) unanswered()
+        } else if (!busy) {
+            pw.text = ""
+        }
+    }
+    Timer {
+        id: giveUp
+        interval: Number(root.testArg("giveUp", 30000))
+        onTriggered: root.unanswered()
+    }
+    readonly property bool stillChecking: state_ === "checking" && stillTimer.long
+    Timer {
+        id: stillTimer; interval: root.ms(1.6)
+        property bool long: false
+        onRunningChanged: if (running) long = false
+        onTriggered: long = true
+    }
+
+    // test mode's daemon, and its keys
+    Timer {
+        id: testAnswer; interval: root.ms(0.4)
+        onTriggered: {
+            if (root.testArg("say", "") === "ok") sddm.loginSucceeded()
+            else sddm.loginFailed()
+        }
+    }
+    Timer {
+        interval: Number(root.testArg("grow", 0))
+        running: interval > 0; repeat: true
+        onTriggered: if (!root.busy) pw.insert(pw.length, "x")
+    }
+    Timer {
+        interval: Number(root.testArg("escape", 0))
+        running: interval > 0
+        onTriggered: root.escapePressed()
+    }
+    Timer {
+        interval: Number(root.testArg("lateNo", 0))
+        running: interval > 0
+        onTriggered: sddm.loginFailed()
+    }
+    Timer {
+        id: testEnter
+        interval: Number(root.testArg("enter", 0))
+        running: interval > 0
+        onTriggered: root.doLogin()
+    }
+
+    Component.onCompleted: {
+        var n = Number(testArg("type", 0))
+        if (n > 0) pw.text = "x".repeat(Math.min(n, 512))
+        if (primary) pw.forceActiveFocus()
+    }
+    Connections {
+        target: root.Window.window
+        ignoreUnknownSignals: true
+        function onActiveChanged() { if (root.Window.window.active && root.primary) pw.forceActiveFocus() }
+    }
 }

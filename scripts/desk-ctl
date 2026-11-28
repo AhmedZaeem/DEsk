@@ -127,6 +127,7 @@ Screens
   focusscreen DIR           the keys to the screen left|right|up|down
   movetoscreen DIR          send the window to that screen
   pointer X Y               put the pointer at X, Y (layout pixels)
+  cabinet WHAT              the Control Panel's drawers, for tests: wifi|bt|enter|type TEXT|click X Y
 
 Programs
   exec CMD                  run CMD
@@ -148,6 +149,7 @@ System
   poweroff                  power off (asks first)
   snip                      the snip: a region, a window or the screen
   window                    the shoji window behind the desk, open or shut
+  sound NAME                play one of the desk's sounds by name (to choose a chime by ear)
   lightning                 a flash of the storm outside
   reload                    read shell.conf again
   none                      nothing (a bind that unbinds)

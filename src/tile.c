@@ -299,13 +299,15 @@ void tile_station_arrange(struct tile_box area, int n, double ratio, int gap_in,
 	int eg = gap_out < 0 ? 0 : gap_out;
 	eg = eg * 2 >= area.w || eg * 2 >= area.h ? 0 : eg;
 	struct tile_station s;
+	/* (room kept under it for its feet and its shadow on the desk) */
+	int foot = clampi(area.h / 100, 8, 14);
 	s.carcass = (struct tile_box){ area.x + eg, area.y + eg, at_least_1(area.w - 2 * eg),
-		at_least_1(area.h - 2 * eg) };
+		at_least_1(area.h - 2 * eg - foot) };
 	/* the carcass round it all: a cornice rail along the top for the nameboard, a plinth
 	 * at its foot, a rail down each side, a stile between the editor and the cabinet */
 	struct tile_box c = s.carcass;
-	s.cornice = clampi(c.h / 45, 18, 28);
-	s.plinth = clampi(c.h / 90, 10, 16);
+	s.cornice = clampi(c.h / 36, 26, 36);
+	s.plinth = clampi(c.h / 70, 14, 20);
 	int rail = clampi(c.w / 240, 6, 10);
 	struct tile_box b = { c.x + rail, c.y + s.cornice, at_least_1(c.w - 2 * rail),
 		at_least_1(c.h - s.cornice - s.plinth) };
@@ -331,7 +333,7 @@ void tile_station_arrange(struct tile_box area, int n, double ratio, int gap_in,
 		s.side = (struct tile_box){ b.x, b.y + eh + gap, b.w, at_least_1(room - eh) };
 	}
 	/* the cabinet's lip round the bay, and the tray along its foot */
-	int lip = clampi((s.portrait ? s.side.h : s.side.w) / 40, 10, 16);
+	int lip = clampi((s.portrait ? s.side.h : s.side.w) / 30, 14, 22);
 	int th = g_tray_want > 0 ? g_tray_want
 		: s.portrait ? clampi(s.side.h * 34 / 100, 150, 260) : clampi(s.side.h * 36 / 100, 220, 420);
 	th = th > s.side.h * 45 / 100 ? s.side.h * 45 / 100 : th;

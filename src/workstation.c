@@ -5,6 +5,14 @@
 #include "workstation.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -458,16 +466,205 @@ bool ws_git_branch(const char *root, char *out, size_t n)
 	return out[0] != '\0';
 }
 
+/* ---- whether git may be asked about a work tree at all ----
+ *
+ * `git status` runs what a repository's config tells it to -- a clean filter chosen by its own
+ * .gitattributes, an fsmonitor, hooks -- so before it is asked, every config file git would read
+ * for this work tree is read by `git config --file F --no-includes --name-only --list` (which
+ * parses and runs nothing), and every key in them must be one of a few that do nothing but say
+ * where things are. Anything else, a config that cannot be read or is unreasonably big, an
+ * attributes file that names a filter: git is not asked. */
+
+#define WS_CONF_MAX (64 * 1024)
+
+static bool inert_key(const char *k)
+{
+	static const char *const EXACT[] = { "core.repositoryformatversion", "core.filemode", "core.bare",
+		"core.logallrefupdates", "core.ignorecase", "core.precomposeunicode", "core.symlinks" };
+	for (size_t i = 0; i < sizeof EXACT / sizeof EXACT[0]; i++) {
+		if (!strcmp(k, EXACT[i])) {
+			return true;
+		}
+	}
+	static const char *const PREFIX[] = { "user.", "pull.", "init." };
+	for (size_t i = 0; i < sizeof PREFIX / sizeof PREFIX[0]; i++) {
+		if (!strncmp(k, PREFIX[i], strlen(PREFIX[i])) && !strchr(k + strlen(PREFIX[i]), '.')) {
+			return true;
+		}
+	}
+	/* remote.NAME.url / .fetch, branch.NAME.remote / .merge (NAME may have dots of its own) */
+	size_t n = strlen(k);
+	if (!strncmp(k, "remote.", 7) && ((n > 11 && !strcmp(k + n - 4, ".url"))
+			|| (n > 13 && !strcmp(k + n - 6, ".fetch")))) {
+		return true;
+	}
+	if (!strncmp(k, "branch.", 7) && ((n > 14 && !strcmp(k + n - 7, ".remote"))
+			|| (n > 13 && !strcmp(k + n - 6, ".merge")))) {
+		return true;
+	}
+	return false;
+}
+
+/* the keys of one config file, every one inert? (false if it cannot be read or listed) */
+static bool config_inert(const char *file)
+{
+	struct stat st;
+	if (lstat(file, &st) != 0) {
+		return errno == ENOENT;   /* (not there: nothing in it) */
+	}
+	if (!S_ISREG(st.st_mode) || st.st_size > WS_CONF_MAX || access(file, R_OK) != 0) {
+		return false;
+	}
+	int fds[2];
+	if (pipe2(fds, O_CLOEXEC) != 0) {
+		return false;
+	}
+	posix_spawn_file_actions_t fa;
+	posix_spawn_file_actions_init(&fa);
+	posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+	posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+	posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+	char *argv[] = { (char *)"git", (char *)"config", (char *)"--file", (char *)file,
+		(char *)"--no-includes", (char *)"--name-only", (char *)"--list", NULL };
+	char e_path[1024];
+	const char *path = getenv("PATH");
+	snprintf(e_path, sizeof e_path, "PATH=%s", path && path[0] ? path : "/usr/local/bin:/usr/bin:/bin");
+	char *envp[] = { e_path, (char *)"HOME=/nonexistent", (char *)"LC_ALL=C",
+		(char *)"GIT_CONFIG_NOSYSTEM=1", (char *)"GIT_CONFIG_GLOBAL=/dev/null",
+		(char *)"GIT_TERMINAL_PROMPT=0", NULL };
+	pid_t pid = 0;
+	int e = posix_spawnp(&pid, "git", &fa, NULL, argv, envp);
+	posix_spawn_file_actions_destroy(&fa);
+	close(fds[1]);
+	if (e != 0) {
+		close(fds[0]);
+		return false;
+	}
+	char *out = malloc(WS_CONF_MAX + 1);
+	size_t got = 0;
+	bool ok = out != NULL;
+	struct pollfd pfd = { fds[0], POLLIN, 0 };
+	while (ok) {
+		int r = poll(&pfd, 1, 2000);
+		if (r <= 0) {
+			ok = false;   /* (2 s for a file of 64 KiB: something is wrong) */
+			break;
+		}
+		ssize_t k = read(fds[0], out + got, WS_CONF_MAX - got);
+		if (k < 0 && errno == EINTR) {
+			continue;
+		}
+		if (k <= 0) {
+			break;
+		}
+		got += (size_t)k;
+		ok = got < WS_CONF_MAX;
+	}
+	close(fds[0]);
+	if (!ok) {
+		kill(pid, SIGKILL);
+	}
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+		;
+	}
+	ok = ok && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	if (ok) {
+		out[got] = '\0';
+		for (char *line = out, *nl; ok && *line; line = nl + 1) {
+			nl = strchr(line, '\n');
+			if (!nl) {
+				nl = line + strlen(line) - 1;
+				ok = inert_key(line);
+				break;
+			}
+			*nl = '\0';
+			ok = !line[0] || inert_key(line);
+		}
+	}
+	free(out);
+	return ok;
+}
+
+/* does this attributes file name a filter (or can it not be read)? */
+static bool attributes_filter(const char *file)
+{
+	struct stat st;
+	if (stat(file, &st) != 0) {
+		return errno != ENOENT;
+	}
+	FILE *f = fopen(file, "r");
+	if (!f) {
+		return true;
+	}
+	/* read whole (no line can straddle a read), at most 256 KiB */
+	char *buf = malloc(256 * 1024 + 1);
+	size_t n = buf ? fread(buf, 1, 256 * 1024, f) : 0;
+	bool more = buf && !feof(f);
+	fclose(f);
+	if (!buf) {
+		return true;
+	}
+	buf[n] = '\0';
+	for (size_t i = 0; i < n; i++) {
+		buf[i] = (char)tolower((unsigned char)buf[i]);
+	}
+	bool bad = more || memchr(buf, '\0', n) != NULL || strstr(buf, "filter") != NULL;
+	free(buf);
+	return bad;
+}
+
+/* the gitdir a work tree's .git names (it, if a folder), and its commondir */
+static bool git_dirs(const char *root, char *gitdir, size_t gn, char *common, size_t cn)
+{
+	char path[WS_PATH + 32], line[WS_PATH];
+	snprintf(path, sizeof path, "%s/.git", root);
+	struct stat st;
+	if (lstat(path, &st) != 0) {
+		return false;
+	}
+	if (S_ISDIR(st.st_mode)) {
+		snprintf(gitdir, gn, "%s", path);
+	} else if (S_ISREG(st.st_mode)) {
+		if (!read_line(path, line, sizeof line) || strncmp(line, "gitdir: ", 8)) {
+			return false;
+		}
+		if (line[8] == '/') {
+			snprintf(gitdir, gn, "%s", line + 8);
+		} else {
+			snprintf(gitdir, gn, "%s/%s", root, line + 8);
+		}
+	} else {
+		return false;
+	}
+	snprintf(path, sizeof path, "%s/commondir", gitdir);
+	if (read_line(path, line, sizeof line) && line[0]) {
+		if (line[0] == '/') {
+			snprintf(common, cn, "%s", line);
+		} else {
+			snprintf(common, cn, "%s/%s", gitdir, line);
+		}
+	} else {
+		snprintf(common, cn, "%s", gitdir);
+	}
+	return true;
+}
+
 bool ws_git_trusted(const char *root, const char *home, const char *extra)
 {
 	if (!root || !root[0]) {
 		return false;
 	}
-	bool inside = home && home[0] && under(root, home);
+	/* where it really is, links and all, against where home and the project folders really are */
+	char real[PATH_MAX], rh[PATH_MAX];
+	if (!realpath(root, real)) {
+		return false;
+	}
+	bool inside = home && home[0] && realpath(home, rh) && under(real, rh);
 	for (const char *e = extra; !inside && e && *e;) {
 		const char *c = strchr(e, ':');
 		size_t len = c ? (size_t)(c - e) : strlen(e);
-		char d[WS_PATH];
+		char d[WS_PATH], rd[PATH_MAX];
 		if (len > 0 && len < sizeof d) {
 			memcpy(d, e, len);
 			d[len] = '\0';
@@ -476,67 +673,37 @@ bool ws_git_trusted(const char *root, const char *home, const char *extra)
 				snprintf(d2, sizeof d2, "%s%s", home, d + 1);
 				snprintf(d, sizeof d, "%s", d2);
 			}
-			inside = d[0] == '/' && (under(root, d) || same_dir(root, d));
+			inside = d[0] == '/' && realpath(d, rd) && (under(real, rd) || same_dir(real, rd));
 		}
 		e += len + (c ? 1 : 0);
 	}
 	if (!inside) {
 		return false;
 	}
-	/* its config, wherever .git says it is */
-	char path[WS_PATH + 32], line[WS_PATH], gitdir[WS_PATH + 16];
-	snprintf(path, sizeof path, "%s/.git", root);
-	struct stat st;
-	if (stat(path, &st) != 0) {
+	char gitdir[WS_PATH + 16], common[WS_PATH * 2 + 16], f[WS_PATH * 2 + 48];
+	if (!git_dirs(real, gitdir, sizeof gitdir, common, sizeof common)) {
 		return false;
 	}
-	if (S_ISDIR(st.st_mode)) {
-		snprintf(gitdir, sizeof gitdir, "%s", path);
-	} else {
-		FILE *f = fopen(path, "r");
-		bool ok = f && fgets(line, sizeof line, f) && !strncmp(line, "gitdir: ", 8);
-		if (f) {
-			fclose(f);
+	const char *dirs[2] = { gitdir, common };
+	for (int d = 0; d < 2; d++) {
+		if (d == 1 && !strcmp(gitdir, common)) {
+			break;
 		}
-		if (!ok) {
-			return false;
-		}
-		line[strcspn(line, "\r\n")] = '\0';
-		if (line[8] == '/') {
-			snprintf(gitdir, sizeof gitdir, "%s", line + 8);
-		} else {
-			snprintf(gitdir, sizeof gitdir, "%s/%s", root, line + 8);
-		}
-	}
-	static const char *const BAD[] = { "fsmonitor", "hookspath", "[filter", "[include",
-		"untrackedcache", "[core \"", "worktree", "attributesfile", "excludesfile",
-		"sshcommand", "askpass", "[credential", "[url", "gitproxy" };
-	const char *names[] = { "config", "config.worktree" };
-	for (size_t k = 0; k < 2; k++) {
-		snprintf(path, sizeof path, "%s/%s", gitdir, names[k]);
-		FILE *f = fopen(path, "r");
-		if (!f) {
-			continue;
-		}
-		bool bad = false;
-		while (!bad && fgets(line, sizeof line, f)) {
-			for (char *p = line; *p; p++) {
-				*p = (char)tolower((unsigned char)*p);
-			}
-			char *p = line;
-			while (*p == ' ' || *p == '\t') {
-				p++;
-			}
-			for (size_t i = 0; !bad && i < sizeof BAD / sizeof BAD[0]; i++) {
-				bad = strstr(p, BAD[i]) != NULL;
+		static const char *const NAMES[] = { "config", "config.worktree" };
+		for (size_t i = 0; i < 2; i++) {
+			snprintf(f, sizeof f, "%s/%s", dirs[d], NAMES[i]);
+			if (!config_inert(f)) {
+				return false;
 			}
 		}
-		fclose(f);
-		if (bad) {
+		snprintf(f, sizeof f, "%s/info/attributes", dirs[d]);
+		if (attributes_filter(f)) {
 			return false;
 		}
 	}
-	return true;
+	/* (and the attributes at its top; those further down are its own to name) */
+	snprintf(f, sizeof f, "%s/.gitattributes", real);
+	return !attributes_filter(f);
 }
 
 void ws_git_status_parse(const char *buf, size_t n, bool *dirty, int *ahead, int *behind)

@@ -127,6 +127,97 @@ int main(void)
 	put(p, "[filter \"x\"]\n\tclean = evil\n");
 	snprintf(p, sizeof p, "%s/Projects/inkstone", home);
 	CHECK(!ws_git_trusted(p, home, NULL), "a filter: never asked");
+	/* rr/workstation review: the ways round a list of bad words, each refused by the allowlist */
+	{
+		bool have_git = system("git --version >/dev/null 2>&1") == 0;
+		char r[1300], q[1400];
+		/* a plain config, keys all inert: asked (only where there is a git to list them) */
+		snprintf(r, sizeof r, "%s/Projects/plain", home); mkdir(r, 0700);
+		snprintf(q, sizeof q, "%s/.git", r); mkdir(q, 0700);
+		snprintf(q, sizeof q, "%s/.git/config", r);
+		put(q, "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n"
+			"[remote \"origin\"]\n\turl = https://example.invalid/x.git\n"
+			"\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"rr/a.b\"]\n\tremote = origin\n"
+			"\tmerge = refs/heads/rr/a.b\n[user]\n\tname = t\n");
+		if (have_git) {
+			CHECK(ws_git_trusted(r, home, NULL), "an inert config is asked");
+		}
+		/* 1. a header split across where a line reader would cut it */
+		snprintf(r, sizeof r, "%s/Projects/straddle", home); mkdir(r, 0700);
+		snprintf(q, sizeof q, "%s/.git", r); mkdir(q, 0700);
+		snprintf(q, sizeof q, "%s/.git/config", r);
+		{
+			FILE *f = fopen(q, "w");
+			if (f) {
+				for (int i = 0; i < 1020; i++) {
+					fputc('\t', f);
+				}
+				fputs("[filter \"x\"]\n\tclean = touch /nonexistent/ran && cat\n", f);
+				fclose(f);
+			}
+		}
+		CHECK(!ws_git_trusted(r, home, NULL), "a filter after 1020 tabs: refused");
+		/* 2. a linked worktree: the filter in the common config */
+		char base[1300];
+		snprintf(base, sizeof base, "%s/Projects/wtbase", home); mkdir(base, 0700);
+		snprintf(q, sizeof q, "%s/.git", base); mkdir(q, 0700);
+		snprintf(q, sizeof q, "%s/.git/worktrees", base); mkdir(q, 0700);
+		snprintf(q, sizeof q, "%s/.git/worktrees/wt", base); mkdir(q, 0700);
+		snprintf(q, sizeof q, "%s/.git/worktrees/wt/commondir", base); put(q, "../..\n");
+		snprintf(q, sizeof q, "%s/.git/worktrees/wt/HEAD", base); put(q, "ref: refs/heads/wt\n");
+		snprintf(q, sizeof q, "%s/.git/config", base);
+		put(q, "[core]\n\tbare = false\n[filter \"x\"]\n\tclean = touch /nonexistent/ran\n");
+		snprintf(r, sizeof r, "%s/Projects/wt", home); mkdir(r, 0700);
+		snprintf(q, sizeof q, "%s/.git", r);
+		{
+			char g[1400];
+			snprintf(g, sizeof g, "gitdir: %s/.git/worktrees/wt\n", base);
+			put(q, g);
+		}
+		CHECK(!ws_git_trusted(r, home, NULL), "a linked worktree whose common config has a filter: refused");
+		/* 3. a config that cannot be read */
+		snprintf(r, sizeof r, "%s/Projects/sealed", home); mkdir(r, 0700);
+		snprintf(q, sizeof q, "%s/.git", r); mkdir(q, 0700);
+		snprintf(q, sizeof q, "%s/.git/config", r); put(q, "[core]\n\tbare = false\n");
+		chmod(q, 0);
+		if (access(q, R_OK) != 0) {
+			CHECK(!ws_git_trusted(r, home, NULL), "an unreadable config: refused");
+		}
+		chmod(q, 0600);
+		/* 4. a link in home to a repository outside it */
+		char out_dir[] = "/tmp/ws-out.XXXXXX";
+		if (mkdtemp(out_dir)) {
+			snprintf(q, sizeof q, "%s/.git", out_dir); mkdir(q, 0700);
+			snprintf(r, sizeof r, "%s/Projects/elsewhere-link", home);
+			if (symlink(out_dir, r) == 0) {
+				CHECK(!ws_git_trusted(r, home, NULL), "a link to a repository outside home: refused");
+			}
+			snprintf(q, sizeof q, "rm -rf '%s'", out_dir);
+			if (system(q) != 0) {
+				fprintf(stderr, "(could not remove %s)\n", out_dir);
+			}
+		}
+		/* 5. an attributes file naming a filter, and a key not on the list */
+		snprintf(r, sizeof r, "%s/Projects/plain", home);
+		snprintf(q, sizeof q, "%s/.gitattributes", r); put(q, "*.bin filter=lfs\n");
+		CHECK(!ws_git_trusted(r, home, NULL), "a .gitattributes with filter=: refused");
+		unlink(q);
+		snprintf(q, sizeof q, "%s/.git/config", r);
+		put(q, "[core]\n\tbare = false\n\tpager = sh -c evil\n");
+		CHECK(!ws_git_trusted(r, home, NULL), "core.pager: refused");
+		/* 6. too big */
+		{
+			FILE *f = fopen(q, "w");
+			if (f) {
+				fputs("[core]\n", f);
+				for (int i = 0; i < 70000; i++) {
+					fputc(i % 64 ? ' ' : '\n', f);
+				}
+				fclose(f);
+			}
+		}
+		CHECK(!ws_git_trusted(r, home, NULL), "a config over 64 KiB: refused");
+	}
 	{
 		static const char st[] = "# branch.oid abc\0# branch.head main\0# branch.ab +2 -1\0";
 		bool dirty;

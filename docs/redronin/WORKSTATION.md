@@ -53,8 +53,9 @@ tiling's gaps and margins, never over the editor:
   the top runs a cornice rail; at the foot, a plinth on short feet with a
   contact shadow under it. Brass kanagu fittings sit on the four corners.
   It costs the editor about 16 px of width and 30–40 px of height.
-- **The nameboard (kanban).** A keyaki board on the cornice over the editor,
-  with the project's name cut into it.
+- **The nameboard (kanban).** A keyaki board set inside the cornice, centred
+  over the editor and only as wide as the name needs, with the project's
+  name cut into it.
 - **The screen well.** The editor sits sunk into the carcass, in a bevelled
   well with a shadow falling into it, framed by a mitred hinoki bezel (the
   thing's own 8 px frame). This is the "inside a PC" feel without a fake
@@ -147,9 +148,25 @@ Drawing stays cheap:
   - the work tree is under your home or `workstation_projects`
   - its top is never home itself (a dotfiles repository at `~` is nobody's
     project)
-  - its `.git/config` names nothing that makes git run a program of the
-    repository's choosing (fsmonitor, hooks path, filters, includes, the
-    untracked cache, worktree or credential settings)
+  - its real path (symlinks resolved) is under your real home or one of
+    the real `workstation_projects` folders
+  - every key in every config git would read for it is on a short
+    allowlist. That means the gitdir's `config` and `config.worktree`, and
+    for a linked worktree the commondir's too. Each file is listed with
+    `git config --file F --no-includes --name-only --list`, which parses
+    and runs nothing. The allowed keys:
+    - `core.repositoryformatversion`, `filemode`, `bare`, `logallrefupdates`,
+      `ignorecase`, `precomposeunicode`, `symlinks`
+    - `remote.*.url`, `remote.*.fetch`
+    - `branch.*.remote`, `branch.*.merge`
+    - `user.*`, `pull.*`, `init.*`
+
+    Any other key refuses it, so does a config that can't be read or is
+    over 64 KiB.
+  - no `.gitattributes` at its top, and no `info/attributes`, mentions a
+    filter
+
+  The verdict is kept for 30 s.
 
   When it runs:
   - Those features are also turned off on the command line (`-c
@@ -239,7 +256,8 @@ title, git and the strips again right away.
 - The incense stands in the tray's niche on a portrait screen too, not on
   the plinth (the plinth is too low for it).
 - The desk's tanzaku are put away on every screen while the workstation is
-  up, not only on its own screen.
+  up, not only on its own screen. Meanwhile Super+Shift+N and `desk-ctl do
+  note` refuse, so no strip is written where it can't be seen.
 - The cabinet is drawn at layout pixels. On a screen scaled above 1 it would
   be soft (the editor is not affected).
 - The Settings app has no rows for these keys yet. They are listed above for

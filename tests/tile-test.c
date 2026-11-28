@@ -497,9 +497,10 @@ static void test_workstation(void)
 	struct tile_box a = { 0, 32, 1920, 1048 };
 	tile_station_arrange(a, 2, TILE_STATION_RATIO, 8, 8, out, &st);
 	CHECK(!st.portrait, "landscape");
-	CHECK(st.carcass.x == 8 && st.carcass.y == 40 && st.carcass.h == 1032, "the carcass to the gap");
-	CHECK(out[0].x == 8 + 7 && out[0].y == 40 + st.cornice && out[0].h == 1032 - st.cornice - st.plinth
-		&& st.cornice >= 18 && st.plinth >= 10, "editor in the carcass %d,%d %d", out[0].x, out[0].y, out[0].h);
+	CHECK(st.carcass.x == 8 && st.carcass.y == 40 && st.carcass.h == 1032 - 10, "the carcass to the gap %d",
+		st.carcass.h);
+	CHECK(out[0].x == 8 + 7 && out[0].y == 40 + st.cornice && out[0].h == st.carcass.h - st.cornice - st.plinth
+		&& st.cornice >= 26 && st.plinth >= 14, "editor in the carcass %d,%d %d", out[0].x, out[0].y, out[0].h);
 	CHECK(out[0].w >= 1300 && out[0].w <= 1340, "editor wide %d", out[0].w);
 	CHECK(st.side.x == out[0].x + out[0].w + 12 && st.side.x + st.side.w == 1912 - 7, "cabinet beside it");
 	CHECK(out[1].x >= st.side.x && out[1].x + out[1].w <= st.side.x + st.side.w

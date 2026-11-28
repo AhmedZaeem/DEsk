@@ -74,6 +74,10 @@ x = 340
 y = 40
 text = work: answer Kenji about the Gradle cache
 EOF
+# the editor's desktop file, for its Name on the plate (it is never started from here)
+mkdir -p "$s/data/applications"
+printf '[Desktop Entry]\nType=Application\nName=Visual Studio Code\nExec=true\nNoDisplay=true\n' \
+	> "$s/data/applications/rr-ws-code.desktop"
 mkdir -p "$s/cfg/autostart"
 for f in /usr/local/share/desk/autostart/*.desktop /usr/share/desk/autostart/*.desktop; do
 	[ -e "$f" ] && printf '[Desktop Entry]\nType=Application\nHidden=true\n' > "$s/cfg/autostart/${f##*/}"
@@ -173,6 +177,10 @@ phase() { # NAME POINTER_X POINTER_Y STACK
 	[ "$(sv dirty)" = yes ] && pass "$name: git says it has changes" || fail "$name: dirty $(sv dirty)"
 	[ "$(sv strips)" = 3 ] && st | grep -q '^strip Fix the release build$' && ! st | grep -q 'buy rice' \
 		&& pass "$name: three #work strips on the tray, not the rice" || fail "$name: strips: $(st | grep strip | tr '\n' ' ')"
+	n0=$(grep -c '^\[strip\]' "$s/data/desk/tanzaku"); r=$(ctl do note new 2>&1); sleep 0.5
+	echo "$r" | grep -q 'put by' && [ "$(grep -c '^\[strip\]' "$s/data/desk/tanzaku")" = "$n0" ] \
+		&& pass "$name: the desk's tanzaku put by: no new strip written where it cannot be seen" \
+		|| fail "$name: a strip written while put by: $(sv strips)"
 	[ "$(sv cabinet)" = shown ] && pass "$name: the cabinet drawn ($side)" || fail "$name: cabinet $(sv cabinet)"
 	shot "$scr" "workstation-$name"
 	# the editor's dialog: no part of it, in the middle of it, ready at once
@@ -221,6 +229,10 @@ set -- $(sv incense_at)
 dd pointer $(( $1 + $3 / 2 )) $(( $2 + $4 / 2 )); sleep 0.3; dd button left down; dd button left up; sleep 1
 [ "$(sv incense | cut -d' ' -f1)" = lit ] && [ "$(sv hushed)" = yes ] && pass "a click on the incense lights it: letters hushed" \
 	|| fail "incense: $(sv incense) $(sv hushed)"
+dd workstation incense off; sleep 0.5
+dd workstation incense on 12; sleep 1.5
+[ "$(sv incense | cut -d' ' -f2)" -ge 720 ] 2>/dev/null && pass "lit twelve minutes ago: $(sv incense)" \
+	|| fail "incense on 12: $(sv incense)"
 shot HEADLESS-1 workstation-1080p-incense
 dd workstation incense off; sleep 0.5
 [ "$(sv incense | cut -d' ' -f1)" = out ] && pass "snuffed" || fail "incense still $(sv incense)"

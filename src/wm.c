@@ -534,6 +534,7 @@ struct desk_toplevel {
 	bool floating, tiled, tile_mark;
 	unsigned tile_seq;
 	double mapped_at;         /* when it came up (monotonic s): its own first asks */
+	double user_at;           /* rr/tiling: when a hand last pressed on it, or typed in it */
 	bool tile_was_set;
 	struct wlr_box tile_was;
 	/* put out of sight with its stack: what it and its folded packet were
@@ -24969,9 +24970,11 @@ static bool tile_declines_max(struct desk_toplevel *v, bool want)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	double now = (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 	bool coming_up = v->mapped_at <= 0.0 || now - v->mapped_at < 2.0;
-	/* rr/tiling: and a tiled sheet is the tiling's: a program asking for it
-	 * opened out later is told no as well (the maximise key opens it out) */
-	coming_up = coming_up || v->tiled;
+	/* rr/tiling: and a tiled sheet is the tiling's: a program asking by
+	 * itself for it opened out later is told no as well -- but not when it
+	 * asks just as a hand presses on it or types in it (its own maximise
+	 * button, a double click on its tabs or its header bar) */
+	coming_up = coming_up || (v->tiled && !(v->user_at > 0.0 && now - v->user_at < 0.5));
 	return want && coming_up && !v->maximized && v->server->tiling && !v->floating && !v->pinned
 		&& !v->unmanaged && !view_thing(v) && !tile_dialog(v)
 		&& !view_refuses(v, THING_NO_HALF);
@@ -24983,6 +24986,16 @@ static bool tile_held(const struct desk_toplevel *v)
 	 * has it: on the screen it is over) until it is let go */
 	return v->server->lift_plain && v->server->grabbed == v
 		&& v->server->cursor_mode == DESK_CUR_MOVE;
+}
+
+/* rr/tiling: a hand pressed on the sheet with this surface, or typed in it:
+ * what it asks for in the next moment is the hand's asking */
+static void view_user_input(struct desk_server *server, struct wlr_surface *s)
+{
+	struct desk_toplevel *v = s ? view_of_surface(server, s) : NULL;
+	if (v) {
+		v->user_at = monotonic_sec();
+	}
 }
 
 static bool tile_takes(struct desk_toplevel *v, struct wlr_output *out)
@@ -33603,6 +33616,9 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 				sym0, modifiers)) {
 			return;   /* the input method's first; the window's when it answers */
 		}
+		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+			view_user_input(server, seat->keyboard_state.focused_surface);
+		}
 		wlr_seat_keyboard_notify_key(seat, event->time_msec, event->keycode, event->state);
 	}
 }
@@ -34488,7 +34504,14 @@ static void drag_feedback(struct desk_server *server);   /* rr/tiling */
 
 /* rr/tiling: how far a hand moves a tiled sheet (by its heading, or an edge)
  * before it is lifted out of the tiling, in pixels */
-#define TILE_LIFT_PX 12.0
+#define TILE_LIFT_PT 12.0
+
+/* in pixels, as big as the desk's points are; more for fingers (and a pen),
+ * which wander more on a press than a mouse does */
+static double tile_lift_px(const struct desk_server *server)
+{
+	return TILE_LIFT_PT * desk_ui_scale() * (server->hand_unseen ? 2.5 : 1.0);
+}
 
 static void process_cursor_move(struct desk_server *server)
 {
@@ -34503,8 +34526,8 @@ static void process_cursor_move(struct desk_server *server)
 	}
 	/* rr/tiling: a tiled sheet is lifted only by a drag, not by the jitter
 	 * of a hand clicking its heading */
-	if (toplevel->tiled && fabs(server->cursor->x - server->move_from_x) <= TILE_LIFT_PX
-			&& fabs(server->cursor->y - server->move_from_y) <= TILE_LIFT_PX) {
+	if (toplevel->tiled && fabs(server->cursor->x - server->move_from_x) <= tile_lift_px(server)
+			&& fabs(server->cursor->y - server->move_from_y) <= tile_lift_px(server)) {
 		return;   /* (not lifted yet: it does not move in its tile either) */
 	}
 	if (toplevel->tiled) {
@@ -34534,10 +34557,15 @@ static void process_cursor_resize(struct desk_server *server)
 	/* rr/tiling: a tiled sheet pulled by an edge: out of the tiling once it
 	 * is really pulled, floating at the size it is pulled to */
 	if (toplevel->tiled && !server->mouse_ratio) {
-		if (fabs(server->cursor->x - server->move_from_x) <= TILE_LIFT_PX
-				&& fabs(server->cursor->y - server->move_from_y) <= TILE_LIFT_PX) {
+		double dx = server->cursor->x - server->move_from_x;
+		double dy = server->cursor->y - server->move_from_y;
+		if (fabs(dx) <= tile_lift_px(server) && fabs(dy) <= tile_lift_px(server)) {
 			return;
 		}
+		/* (from here on, as if the edge were taken where the hand is now: it
+		 * does not jump by the way it has come) */
+		server->grab_x += dx;
+		server->grab_y += dy;
 		toplevel->tiled = false;
 		toplevel->floating = true;
 		toplevel->tile_was_set = false;
@@ -35035,7 +35063,7 @@ static void server_cursor_motion_absolute(struct wl_listener *listener, void *da
 
 /* A button: a mouse's, or what a finger has come to mean (fingers). */
 static bool mouse_drop(struct desk_server *server, uint32_t button);   /* rr/tiling */
-static void tile_plain_drop(struct desk_server *server);   /* rr/tiling */
+static void tile_plain_drop(struct desk_server *server, bool left);   /* rr/tiling */
 static struct desk_toplevel *mouse_drop_target(struct desk_server *server);
 static void mouse_drag_end(struct desk_server *server);
 static void pointer_button(struct desk_server *server, struct wlr_pointer_button_event *event)
@@ -35157,13 +35185,16 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 				view_peek(server->grabbed);
 			}
 			if (!swapped) {
-				tile_plain_drop(server);   /* (move_release, and back into the tiling) */
+				tile_plain_drop(server, true);   /* (move_release, and back into the tiling) */
 			}
+		} else if (!swapped) {
+			tile_plain_drop(server, false);   /* (another button's drag: back into the tiling too) */
 		}
 		if (server->mouse_drag && (event->button == server->mouse_btn || !server->buttons_down)) {
 			mouse_drag_end(server);
 		}
 		reset_cursor_mode(server);
+		view_user_input(server, server->seat->pointer_state.focused_surface);
 		wlr_seat_pointer_notify_button(server->seat, event->time_msec, event->button, event->state);
 		if (server->held && !server->seat->pointer_state.button_count) {
 			/* let go: the pointer is back with whatever it is over */
@@ -38404,6 +38435,7 @@ void view_pass_press(struct desk_toplevel *view, struct wlr_pointer_button_event
 	if (pen_down_on_program(server, event)) {
 		return;
 	}
+	view_user_input(server, server->seat->pointer_state.focused_surface);
 	wlr_seat_pointer_notify_button(server->seat, event->time_msec, event->button, event->state);
 	if (server->seat->pointer_state.button_count == 1) {
 		pointer_hold(server);
@@ -38559,11 +38591,13 @@ static bool mouse_drop(struct desk_server *server, uint32_t button)
  * (move_release); anywhere else it goes back into the tiling, of the
  * screen it is let go on -- it floats only when asked to (float, a Super
  * drag, an edge pulled) */
-static void tile_plain_drop(struct desk_server *server)
+static void tile_plain_drop(struct desk_server *server, bool left)
 {
 	struct desk_toplevel *g = server->grabbed;
 	if (!server->lift_plain || !g || !g->scene_tree || g->tiled) {
-		move_release(server);
+		if (left) {
+			move_release(server);
+		}
 		return;
 	}
 	struct desk_toplevel *hit = mouse_drop_target(server);
@@ -38578,7 +38612,9 @@ static void tile_plain_drop(struct desk_server *server)
 		server_schedule_frames(server);
 		return;
 	}
-	move_release(server);
+	if (left) {
+		move_release(server);   /* (laid at an edge: the left button's only) */
+	}
 	if (!g->half && !g->maximized) {
 		g->floating = false;
 		server->tile_sig = 0;
@@ -39010,6 +39046,7 @@ static void paper_press(struct desk_server *server, struct wlr_pointer_button_ev
 	if (pen_down_on_program(server, event)) {
 		return;
 	}
+	view_user_input(server, server->seat->pointer_state.focused_surface);
 	wlr_seat_pointer_notify_button(server->seat, event->time_msec, event->button, event->state);
 	if (server->seat->pointer_state.button_count == 1) {
 		pointer_hold(server);
@@ -42322,6 +42359,10 @@ int main(int argc, char **argv)
 	server.new_input.notify = server_new_input;
 	wl_signal_add(&server.backend->events.new_input, &server.new_input);
 	server.seat = wlr_seat_create(server.wl_display, "seat0");
+	/* rr/tiling: the pointer said from the start, as it always is once a
+	 * device comes (one with none yet -- headless, driven by desk-ctl --
+	 * still moves and presses it) */
+	seat_says_what_it_has(&server);
 	server.relative_pointer_manager = wlr_relative_pointer_manager_v1_create(server.wl_display);
 	server.tablet_mgr = wlr_tablet_v2_create(server.wl_display);
 	server.pointer_constraints = wlr_pointer_constraints_v1_create(server.wl_display);

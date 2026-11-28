@@ -27683,6 +27683,82 @@ static void tile_put(struct desk_toplevel *v, struct wlr_box to)
 	}
 }
 
+/* ---- rr/glitch: a new window offered its tile in its first configure ----
+ * A window coming up while the sheets are tiled was offered 680x430 (the
+ * size of a sheet put down loose), drew its first frame at that, was shown
+ * at that on a sheet already gliding out to its tile, and only a frame or
+ * three later drew itself the tile's size: for a fifth of a second a small
+ * drawing in the corner of a large blank sheet, on every program opened
+ * (2026-11-28, the owner: "render failures when I open a new app"). The
+ * tile it will be given is worked out here as tile_tick will work it out
+ * -- the same sheets on the pointer's screen, and this one last -- and
+ * offered first; anything that would put it elsewhere (a dialog, a rule, a
+ * group, the whole screen, another screen's stack) is left to the glide. */
+static bool tile_size_coming(struct desk_toplevel *v, int *w, int *h)
+{
+	struct desk_server *server = v->server;
+	if (!server->tiling || !v->xdg_toplevel || v->xdg_toplevel->parent
+		|| v->xdg_toplevel->requested.fullscreen || v->thing_want) {
+		return false;
+	}
+	const struct wlr_xdg_toplevel_state *st = &v->xdg_toplevel->current;
+	if (st->min_width > 0 && st->min_width == st->max_width && st->min_height > 0
+		&& st->min_height == st->max_height) {
+		return false;   /* one size only: left floating (tile_dialog) */
+	}
+	const struct tile_conf *c = &server->conf.tile;
+	if (c->n_rules) {
+		char id[128] = "";
+		view_app_id(v, id, sizeof id);
+		struct tile_rule m;
+		if (tile_rules_for(c->rules, c->n_rules, id, view_title(v), &m)) {
+			return false;
+		}
+	}
+	struct desk_toplevel *f = view_of_surface(server, server->seat->keyboard_state.focused_surface);
+	if (f && f->gid && f->g_front && f->tiled) {
+		return false;   /* it would join the group (tile_view_mapped) */
+	}
+	struct wlr_output *out = screen_at(server, server->cursor->x, server->cursor->y);
+	int ws = server->ws > 0 ? server->ws : 1;
+	if (!out || !out->enabled || out_ws(server, out) != ws || server->special_shown) {
+		return false;
+	}
+	int n = 0;
+	struct desk_toplevel *o;
+	wl_list_for_each(o, &server->toplevels, link) {
+		if (o != v && tile_takes(o, out)) {
+			n++;
+		}
+	}
+	if (n + 1 > SWITCHER_MAX) {
+		return false;
+	}
+	struct wlr_box a = max_area(server, out);
+	struct tile_shape shape;
+	ws_shape_of(server, ws, server->tile_flip, &shape);
+	enum tile_layout lay = ws_layout_of(server, ws);
+	int gap = (int)lround(server->tile_gap_pt * desk_px_per_pt(server->desk_w));
+	int gap_out = (int)lround(server->tile_gap_out_pt * desk_px_per_pt(server->desk_w));
+	int go = c->smart_gaps && (n == 0 || lay == TILE_LAYOUT_MONOCLE) ? 0 : gap_out;
+	struct tile_box boxes[SWITCHER_MAX];
+	tile_arrange_shape(lay, (struct tile_box){ a.x, a.y, a.width, a.height }, n + 1,
+		ws_ratio_of(server, ws), gap, go, &shape, boxes);
+	bool bare, own;
+	view_frame_decide(v, &bare, &own);
+	int l = DESK_BORDER, t = DESK_TITLE_H, r = DESK_BORDER, b = DESK_BORDER;
+	if (bare) {
+		l = t = r = b = 0;
+	} else if (own) {
+		l = r = b = DESK_MOUNT;
+		t = DESK_MOUNT_TOP;
+	}
+	*w = boxes[n].w - l - r;
+	*h = boxes[n].h - t - b;
+	return *w >= 64 && *h >= 48;
+}
+/* ---- end rr/glitch ---- */
+
 /* every sheet out of the tiling; back where it was before, if asked */
 static void tile_release_all(struct desk_server *server, bool restore)
 {
@@ -44985,6 +45061,13 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
 		window_offer(toplevel->server, &ow, &oh, thing);
 		if (toplevel->xdg_toplevel->parent && !thing) {
 			ow = oh = 0;   /* rr/dialogs: a dialog knows its own size */
+		} else if (!thing) {
+			/* rr/glitch: tiled, the size of its tile from the first frame */
+			int tw, th;
+			if (tile_size_coming(toplevel, &tw, &th)) {
+				ow = tw;
+				oh = th;
+			}
 		}
 		wlr_xdg_toplevel_set_size(toplevel->xdg_toplevel, ow, oh);
 		/* and the most there is room for, for a program that sizes itself (xdg_wm_base 4) */

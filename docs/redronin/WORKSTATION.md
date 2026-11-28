@@ -39,20 +39,64 @@ focus. Super+Shift+E takes you in and out of it.
 
 Readability and screen space come first. The editor is never scaled, rotated
 or dimmed. It is laid out at its real pixels, takes 70% of the width (the
-stack's ratio, so Super+minus/equal still adjust it) and the whole height.
-The case round it is 8 px of lacquer. All the extras live in **one** column,
-so the editor gives up only that one column. On a screen taller than wide,
-the parts stack downward instead: editor, then terminal, then tray.
+stack's ratio, so Super+minus/equal still adjust it) and nearly all the
+height. All the extras live in **one** column, so the editor gives up only
+that one column. On a screen taller than wide, the parts stack downward
+instead: editor, then terminal, then tray.
 
-The look is calm and cheap to draw:
-- Nothing glows, pulses or animates.
-- The case is the thing's frame. The desk paints it again only when its size
-  or focus changes.
-- The cabinet is a single cached picture under the windows. It is redrawn
-  only when something on it changes: the plate, the strips, the minute
-  shown on the incense, the theme, or the screen.
-- Colours come from the theme (lacquer, brass, accent) and the tanzaku's own
-  dyes, so every theme gets a matching cabinet.
+### The object
+
+One lacquered chōba-dansu holds everything. Each part is drawn in the
+tiling's gaps and margins, never over the editor:
+
+- **The carcass.** Black urushi wraps the editor and the side cabinet. Along
+  the top runs a cornice rail; at the foot, a plinth on short feet with a
+  contact shadow under it. Brass kanagu fittings sit on the four corners.
+  It costs the editor about 16 px of width and 30–40 px of height.
+- **The nameboard (kanban).** A keyaki board on the cornice over the editor,
+  with the project's name cut into it.
+- **The screen well.** The editor sits sunk into the carcass, in a bevelled
+  well with a shadow falling into it, framed by a mitred hinoki bezel (the
+  thing's own 8 px frame). This is the "inside a PC" feel without a fake
+  CRT. The brass hairline inside the bezel brightens while the editor has
+  the keys.
+- **The side cabinet.** A raised panel. Its bay is a compartment with its
+  sliding doors drawn back into the lip on either side, below a brass
+  track. The terminal lies inside it in rr/term's lacquer box. Under the
+  bay are drawer fronts with ring pulls:
+  - the plate drawer
+  - the strips drawer, where each `#work` strip sits in a brass card holder
+    (washi fibres, a deckled end, written in the desk's hand font)
+
+  Beside the drawers is a niche for the incense. The tray is exactly as tall
+  as what it holds. With no strips, the strips drawer is not there.
+- **The plate.** Brushed brass. The editor and the project are cut in
+  serif, the branch in the terminal's mono. Uncommitted changes show as a
+  red wax seal; a clean tree as an empty ring cut where the seal would be.
+  Small engraved marks show how far ahead of or behind its upstream the
+  branch is.
+- **The incense.** A stick in a bronze koro on a hinoki shelf. It shortens
+  as the minutes pass, and the tip glows while it burns. A thread of smoke
+  rises only while it is lit: its own small picture, redrawn four times a
+  second, and none in 2D. While it burns, the lamp is brought down onto the
+  cabinet: a warm pool over it, and the rest of that screen's desk in a
+  little more shadow.
+- **The entrance.** On going in, the bay's doors slide apart over the
+  terminal in 220 ms, easing out, as the carcass fades up. In 2D there is no
+  motion at all.
+- **The desk's own tanzaku.** While the tray shows the strips, they are put
+  away so they don't appear twice. They come back when you leave.
+
+Drawing stays cheap:
+- The bezel is the thing's frame, painted again only when its size or focus
+  changes.
+- The carcass is one cached picture under the windows, redrawn only when
+  something on it changes (the plate, the strips, the theme, the screen,
+  the incense lit or out).
+- The incense stick is its own small picture: once a minute, or four times
+  a second for the smoke while it is lit.
+- Colours come from the theme (lacquer, brass, accent) and the tanzaku's
+  dyes. The woods (keyaki, hinoki) are fixed.
 
 ## How it behaves
 
@@ -95,16 +139,35 @@ The look is calm and cheap to draw:
     `~/AndroidStudioProjects`, `~/src`, `~/code` and the like, or in
     `workstation_projects`, or
   - failing those, the folder the editor was started in.
-- **The plate.** It shows the editor's name and the project. On the right
-  is the branch, read from `.git/HEAD` without running git. Next to it is a
-  shu dot if there are uncommitted changes, or an ink ring if there are
-  none. The changes come from `git --no-optional-locks status --porcelain`.
-  It runs at most every 5 seconds, only while the cabinet is on screen, one
-  run at a time, and is killed after 10 s. It never touches the network.
-  Without git or a repository, the plate shows only the name.
+- **The plate's facts.** The branch is read from `.git/HEAD` without
+  running git. Uncommitted changes and ahead/behind come from one command,
+  `git status --porcelain=v2 --branch -z --untracked-files=no
+  --ignore-submodules=all`, and nothing else is ever run. It runs only when
+  all of these hold:
+  - the work tree is under your home or `workstation_projects`
+  - its top is never home itself (a dotfiles repository at `~` is nobody's
+    project)
+  - its `.git/config` names nothing that makes git run a program of the
+    repository's choosing (fsmonitor, hooks path, filters, includes, the
+    untracked cache, worktree or credential settings)
+
+  When it runs:
+  - Those features are also turned off on the command line (`-c
+    core.fsmonitor=false -c core.untrackedCache=false -c
+    core.hooksPath=/dev/null`).
+  - The environment is a few words: PATH, HOME, `LC_ALL=C`,
+    `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
+    `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`.
+  - It runs at most every 5 seconds, only while the cabinet is on screen,
+    one run at a time, in a process group of its own. After 10 s the whole
+    group is killed and reaped on the spot.
+  - It never touches the network.
+
+  Without git or a trusted repository, the plate shows the name and branch
+  only.
 - **The strips.** These are the tanzaku whose text carries `#work` (as a
   word of its own) or starts with `work:`, with the tag removed. Each shows
-  its first line, on its own dye, pinned with an iron nail. The tanzaku file
+  its first line, on its own dye, in a brass card holder. The tanzaku file
   is checked every 3 s, so a strip you write or tag shows up within a few
   seconds. Super+Shift+N writes a new strip.
 - **The incense.** Click the bowl to light the stick and click again to put
@@ -173,9 +236,11 @@ title, git and the strips again right away.
   watching Gradle's daemon.
 - The words on the cabinet are English with a little Japanese. They are not
   in `src/i18n.c`.
+- The incense stands in the tray's niche on a portrait screen too, not on
+  the plinth (the plinth is too low for it).
+- The desk's tanzaku are put away on every screen while the workstation is
+  up, not only on its own screen.
 - The cabinet is drawn at layout pixels. On a screen scaled above 1 it would
   be soft (the editor is not affected).
 - The Settings app has no rows for these keys yet. They are listed above for
   it.
-- With rr/term merged, `desk_station_rank` should ask `desk_term_is_terminal()`
-  (include/term.h) instead of its own list of terminal ids.

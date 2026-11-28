@@ -19,6 +19,7 @@
 
 #define _GNU_SOURCE
 #include "thing.h"
+#include "desk.h"
 #include "apps.h"
 #include "fonts.h"
 #include "tanzaku.h"
@@ -46,8 +47,7 @@
 extern char **environ;
 
 #define CASE_INSET 8        /* the lacquer round the editor, in layout pixels */
-#define CASE_PAD 10         /* and its shadow past that */
-#define CAB_PAD 10          /* the cabinet's shadow */
+#define CASE_PAD 2          /* (its shadow is the carcass's well) */
 #define GIT_EVERY_S 5.0     /* the plate's git status, while it is seen */
 #define GIT_GIVE_UP_S 10.0
 #define STRIPS_EVERY_S 3.0  /* the tanzaku file looked at */
@@ -75,6 +75,7 @@ static struct {
 	pid_t term_sid;              /* the terminal it started, by its session */
 	double term_at;
 	struct desk_toplevel *term_view;
+	pid_t term_pid;
 
 	/* the plate */
 	char title_seen[512];
@@ -110,6 +111,16 @@ static struct {
 	struct tile_station st;
 	struct wlr_box incense_hit;  /* layout pixels */
 	bool shown;
+	struct wlr_box niche;
+	double k;
+	long minute_drawn;
+	int tray_want;
+	struct wlr_scene_buffer *incense_buf;
+	struct wl_event_source *smoke_timer;
+	struct wlr_scene_rect *veil[4];
+	struct wlr_scene_buffer *doors[2];
+	double doors_at;
+	bool entering_anim;
 } S = { .dirty = -1, .git_fd = -1 };
 
 static struct tz_strip g_tz[TZ_MAX];
@@ -209,8 +220,8 @@ int desk_station_rank(const struct desk_toplevel *view)
 	if (view == S.editor && view_is(view, &desk_thing_workstation)) {
 		return 0;
 	}
-	if (view == S.term_view) {
-		return 1;
+	if (view == S.term_view && S.term_pid > 0 && view_pid(view) == S.term_pid) {
+		return 1;   /* (the pid as well: another window may come where a closed one was) */
 	}
 	return terminal_like(view) ? 2 : 3;
 }
@@ -272,8 +283,9 @@ static void terminal_spawn(void)
 static bool terminal_find(struct desk_server *server)
 {
 	bool any = false;
-	if (S.term_view && !alive(server, S.term_view)) {
+	if (S.term_view && (!alive(server, S.term_view) || view_pid(S.term_view) != S.term_pid)) {
 		S.term_view = NULL;
+		S.term_pid = 0;
 	}
 	for (struct desk_toplevel *v = view_next(server, NULL); v; v = view_next(server, v)) {
 		if (!S.active || view_stack(v) != S.ws || v == S.editor) {
@@ -282,6 +294,7 @@ static bool terminal_find(struct desk_server *server)
 		pid_t p = view_pid(v);
 		if (!S.term_view && S.term_sid > 0 && p > 0 && getsid(p) == S.term_sid) {
 			S.term_view = v;
+			S.term_pid = p;
 			wlr_log(WLR_INFO, "workstation: its terminal is here (%s)", view_title(v));
 		}
 		any = any || v == S.term_view || terminal_like(v);
@@ -622,16 +635,19 @@ static void station_enter_view(struct desk_server *server, struct desk_toplevel 
 {
 	S.left = false;
 	S.want_enter = false;
-	S.editor = v;
 	if (!view_is(v, &desk_thing_workstation)) {
+		struct desk_toplevel *was = S.editor;
+		S.editor = NULL;   /* (so that this one may be claimed) */
 		S.entering = true;
 		reconsider(v);
 		S.entering = false;
+		if (!view_is(v, &desk_thing_workstation)) {
+			S.editor = was;
+			wlr_log(WLR_INFO, "workstation: %s is not the editor's main window", view_title(v));
+			return;
+		}
 	}
-	if (!view_is(v, &desk_thing_workstation)) {
-		wlr_log(WLR_INFO, "workstation: %s is not the editor's main window", view_title(v));
-		return;
-	}
+	S.editor = v;   /* (only once it is the one in the case) */
 	int ws = view_stack(v);
 	if (ws < 1 || ws > 10) {
 		ws = desk_stack_here(server);
@@ -646,6 +662,9 @@ static void station_enter_view(struct desk_server *server, struct desk_toplevel 
 		desk_stack_go(server, ws);
 	} else {
 		S.came_from = 0;
+	}
+	if (!S.active) {
+		S.entering_anim = true;   /* (the doors open as the cabinet first shows) */
 	}
 	station_layout_on(server, ws);
 	focus_toplevel(v);
@@ -704,7 +723,7 @@ bool desk_station_act(struct desk_server *server, const char *args)
 	return editor_launch();
 }
 
-/* ---- the case round the editor ---- */
+/* ---- the materials: lacquer, keyaki, hinoki, brass ---- */
 
 static void rgb(cairo_t *cr, struct desk_rgb c, double k, double a)
 {
@@ -722,41 +741,149 @@ static void rounded(cairo_t *cr, double x, double y, double w, double h, double 
 	cairo_close_path(cr);
 }
 
-/* a soft shadow under a rounded box, pad wide, a little lower than it */
-static void shadow(cairo_t *cr, double x, double y, double w, double h, double r, double pad)
+static unsigned rnd(unsigned *s)
 {
-	for (int i = (int)pad; i >= 1; i--) {
-		double t = (double)i / pad;
-		rounded(cr, x - i * 0.6, y - i * 0.3 + pad * 0.25, w + i * 1.2, h + i * 1.0, r + i);
-		cairo_set_source_rgba(cr, 0, 0, 0, 0.035 * (1.0 - t) + 0.006);
-		cairo_fill(cr);
-	}
+	*s = *s * 1103515245u + 12345u;
+	return (*s >> 16) & 0x7fff;
 }
 
-/* black urushi: a slow fall of light down it, a lip of light along the top */
+static double rndf(unsigned *s)
+{
+	return rnd(s) / 32767.0;
+}
+
+/* black urushi: light falling slowly down it, a lip of light along the top edge */
 static void lacquer(cairo_t *cr, double x, double y, double w, double h, double r, double lift)
 {
 	const struct desk_theme *th = desk_theme_now();
-	cairo_pattern_t *p = cairo_pattern_create_linear(0, y, 0, y + h);
 	struct desk_rgb l = th->lacquer;
-	cairo_pattern_add_color_stop_rgb(p, 0, fmin(1, l.r * 1.35 * lift + 0.012),
-		fmin(1, l.g * 1.3 * lift + 0.010), fmin(1, l.b * 1.3 * lift + 0.010));
-	cairo_pattern_add_color_stop_rgb(p, 1, l.r * 0.85 * lift, l.g * 0.85 * lift, l.b * 0.85 * lift);
+	cairo_pattern_t *p = cairo_pattern_create_linear(0, y, 0, y + h);
+	cairo_pattern_add_color_stop_rgb(p, 0, fmin(1, l.r * 1.45 * lift + 0.014),
+		fmin(1, l.g * 1.38 * lift + 0.011), fmin(1, l.b * 1.35 * lift + 0.010));
+	cairo_pattern_add_color_stop_rgb(p, 1, l.r * 0.82 * lift, l.g * 0.82 * lift, l.b * 0.82 * lift);
 	rounded(cr, x, y, w, h, r);
 	cairo_set_source(cr, p);
 	cairo_fill(cr);
 	cairo_pattern_destroy(p);
-	/* the edge, a hair darker; the top lip, a hair lighter */
-	rounded(cr, x + 0.5, y + 0.5, w - 1, h - 1, r);
-	cairo_set_source_rgba(cr, 0, 0, 0, 0.45);
+}
+
+/* a raised edge: light along the top and left, dark along the bottom and right */
+static void bevel(cairo_t *cr, double x, double y, double w, double h, bool raised, double a)
+{
 	cairo_set_line_width(cr, 1);
+	cairo_move_to(cr, x + 0.5, y + h - 0.5);
+	cairo_line_to(cr, x + 0.5, y + 0.5);
+	cairo_line_to(cr, x + w - 0.5, y + 0.5);
+	cairo_set_source_rgba(cr, raised ? 1 : 0, raised ? 0.94 : 0, raised ? 0.85 : 0, raised ? 0.10 * a : 0.55 * a);
 	cairo_stroke(cr);
-	cairo_move_to(cr, x + r, y + 1.5);
-	cairo_line_to(cr, x + w - r, y + 1.5);
-	cairo_set_source_rgba(cr, 1, 0.95, 0.85, 0.07);
+	cairo_move_to(cr, x + w - 0.5, y + 0.5);
+	cairo_line_to(cr, x + w - 0.5, y + h - 0.5);
+	cairo_line_to(cr, x + 0.5, y + h - 0.5);
+	cairo_set_source_rgba(cr, raised ? 0 : 1, raised ? 0 : 0.94, raised ? 0 : 0.85, raised ? 0.55 * a : 0.08 * a);
 	cairo_stroke(cr);
 }
 
+/* a sunken well: dark, a shadow falling in from its top and left edges */
+static void well(cairo_t *cr, double x, double y, double w, double h, double depth)
+{
+	const struct desk_theme *th = desk_theme_now();
+	cairo_rectangle(cr, x, y, w, h);
+	rgb(cr, th->lacquer, 0.32, 1);
+	cairo_fill(cr);
+	cairo_pattern_t *p = cairo_pattern_create_linear(0, y, 0, y + depth);
+	cairo_pattern_add_color_stop_rgba(p, 0, 0, 0, 0, 0.6);
+	cairo_pattern_add_color_stop_rgba(p, 1, 0, 0, 0, 0);
+	cairo_rectangle(cr, x, y, w, depth);
+	cairo_set_source(cr, p);
+	cairo_fill(cr);
+	cairo_pattern_destroy(p);
+	p = cairo_pattern_create_linear(x, 0, x + depth * 0.7, 0);
+	cairo_pattern_add_color_stop_rgba(p, 0, 0, 0, 0, 0.4);
+	cairo_pattern_add_color_stop_rgba(p, 1, 0, 0, 0, 0);
+	cairo_rectangle(cr, x, y, depth * 0.7, h);
+	cairo_set_source(cr, p);
+	cairo_fill(cr);
+	cairo_pattern_destroy(p);
+	bevel(cr, x - 1, y - 1, w + 2, h + 2, false, 1);
+}
+
+/* wood: a colour and its grain, lines along the board, each its own */
+static void wood(cairo_t *cr, double x, double y, double w, double h, double r, double g, double b,
+	unsigned seed, bool across)
+{
+	cairo_save(cr);
+	cairo_rectangle(cr, x, y, w, h);
+	cairo_clip(cr);
+	cairo_pattern_t *p = across ? cairo_pattern_create_linear(0, y, 0, y + h)
+		: cairo_pattern_create_linear(x, 0, x + w, 0);
+	cairo_pattern_add_color_stop_rgb(p, 0, fmin(1, r * 1.08), fmin(1, g * 1.08), fmin(1, b * 1.08));
+	cairo_pattern_add_color_stop_rgb(p, 1, r * 0.9, g * 0.9, b * 0.9);
+	cairo_rectangle(cr, x, y, w, h);
+	cairo_set_source(cr, p);
+	cairo_fill(cr);
+	cairo_pattern_destroy(p);
+	unsigned s = seed * 2654435761u + 7u;
+	double len = across ? w : h, breadth = across ? h : w;
+	int lines = (int)(breadth / 2.2) + 2;
+	cairo_set_line_width(cr, 0.8);
+	for (int i = 0; i < lines; i++) {
+		double at = rndf(&s) * breadth, wob = (rndf(&s) - 0.5) * 3.0, a = 0.05 + rndf(&s) * 0.09;
+		cairo_set_source_rgba(cr, r * 0.55, g * 0.5, b * 0.45, a);
+		if (across) {
+			cairo_move_to(cr, x, y + at);
+			cairo_curve_to(cr, x + len * 0.33, y + at + wob, x + len * 0.66, y + at - wob, x + len, y + at + wob * 0.5);
+		} else {
+			cairo_move_to(cr, x + at, y);
+			cairo_curve_to(cr, x + at + wob, y + len * 0.33, x + at - wob, y + len * 0.66, x + at + wob * 0.5, y + len);
+		}
+		cairo_stroke(cr);
+	}
+	cairo_restore(cr);
+}
+
+static cairo_pattern_t *brass_pattern(double y, double h)
+{
+	struct desk_rgb b = desk_theme_now()->brass;
+	cairo_pattern_t *p = cairo_pattern_create_linear(0, y, 0, y + h);
+	cairo_pattern_add_color_stop_rgb(p, 0, fmin(1, b.r * 1.25), fmin(1, b.g * 1.22), fmin(1, b.b * 1.15));
+	cairo_pattern_add_color_stop_rgb(p, 0.5, b.r, b.g, b.b);
+	cairo_pattern_add_color_stop_rgb(p, 1, b.r * 0.7, b.g * 0.66, b.b * 0.6);
+	return p;
+}
+
+static void rivet(cairo_t *cr, double x, double y, double r)
+{
+	struct desk_rgb b = desk_theme_now()->brass;
+	cairo_arc(cr, x, y, r, 0, 2 * M_PI);
+	cairo_set_source_rgb(cr, b.r * 0.5, b.g * 0.46, b.b * 0.4);
+	cairo_fill(cr);
+	cairo_arc(cr, x - r * 0.3, y - r * 0.3, r * 0.45, 0, 2 * M_PI);
+	cairo_set_source_rgba(cr, 1, 0.95, 0.8, 0.45);
+	cairo_fill(cr);
+}
+
+/* a kanagu: an L of brass on a corner (dx, dy: which way its arms go), two rivets */
+static void kanagu(cairo_t *cr, double x, double y, int dx, int dy, double arm, double t)
+{
+	double x0 = dx > 0 ? x : x - arm, y0 = dy > 0 ? y : y - t;
+	double x1 = dx > 0 ? x : x - t, y1 = dy > 0 ? y : y - arm;
+	cairo_rectangle(cr, x0, y0, arm, t);
+	cairo_rectangle(cr, x1, y1, t, arm);
+	cairo_pattern_t *p = brass_pattern(fmin(y0, y1), arm);
+	cairo_set_source(cr, p);
+	cairo_fill(cr);
+	cairo_pattern_destroy(p);
+	cairo_rectangle(cr, x0 + 0.5, y0 + 0.5, arm - 1, t - 1);
+	cairo_rectangle(cr, x1 + 0.5, y1 + 0.5, t - 1, arm - 1);
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.35);
+	cairo_set_line_width(cr, 1);
+	cairo_stroke(cr);
+	rivet(cr, dx > 0 ? x0 + arm - t * 0.6 : x0 + t * 0.6, y0 + t / 2, t * 0.22);
+	rivet(cr, x1 + t / 2, dy > 0 ? y1 + arm - t * 0.6 : y1 + t * 0.6, t * 0.22);
+}
+
+/* the editor's own frame: a bezel of hinoki, mitred, its grain along each side, in the
+ * carcass's well; a line of brass inside it, brighter while the editor has the keys */
 static void case_paint(cairo_t *cr, struct desk_toplevel *view, double x, double y, double w,
 	double h, const char *title, bool focused, bool resting)
 {
@@ -764,13 +891,42 @@ static void case_paint(cairo_t *cr, struct desk_toplevel *view, double x, double
 	(void)title;
 	(void)resting;
 	const struct desk_theme *th = desk_theme_now();
-	shadow(cr, x, y, w, h, 7, CASE_PAD);
-	lacquer(cr, x, y, w, h, 7, 1.0);
-	/* where the window sits: a fine line of brass, brighter with the keys */
 	double i = CASE_INSET;
-	cairo_rectangle(cr, x + i - 1.5, y + i - 1.5, w - 2 * i + 3, h - 2 * i + 3);
-	rgb(cr, th->brass, 1.0, focused ? 0.55 : 0.22);
+	const double hr = 0.80, hg = 0.67, hb = 0.48;   /* hinoki, oiled */
+	struct { double x0, y0, x1, y1, x2, y2, x3, y3; bool across; } SIDE[4] = {
+		{ x, y, x + w, y, x + w - i, y + i, x + i, y + i, true },
+		{ x, y + h, x + w, y + h, x + w - i, y + h - i, x + i, y + h - i, true },
+		{ x, y, x + i, y + i, x + i, y + h - i, x, y + h, false },
+		{ x + w, y, x + w - i, y + i, x + w - i, y + h - i, x + w, y + h, false },
+	};
+	for (int k = 0; k < 4; k++) {
+		cairo_save(cr);
+		cairo_move_to(cr, SIDE[k].x0, SIDE[k].y0);
+		cairo_line_to(cr, SIDE[k].x1, SIDE[k].y1);
+		cairo_line_to(cr, SIDE[k].x2, SIDE[k].y2);
+		cairo_line_to(cr, SIDE[k].x3, SIDE[k].y3);
+		cairo_close_path(cr);
+		cairo_clip(cr);
+		double lift = k == 0 ? 1.06 : k == 2 ? 1.0 : 0.86;   /* lit from above and the left */
+		wood(cr, x, y, w, h, hr * lift, hg * lift, hb * lift, 31u + (unsigned)k, SIDE[k].across);
+		cairo_restore(cr);
+	}
+	/* the mitres, and the edges */
 	cairo_set_line_width(cr, 1);
+	cairo_set_source_rgba(cr, 0.25, 0.16, 0.08, 0.45);
+	cairo_move_to(cr, x, y);
+	cairo_line_to(cr, x + i, y + i);
+	cairo_move_to(cr, x + w, y);
+	cairo_line_to(cr, x + w - i, y + i);
+	cairo_move_to(cr, x, y + h);
+	cairo_line_to(cr, x + i, y + h - i);
+	cairo_move_to(cr, x + w, y + h);
+	cairo_line_to(cr, x + w - i, y + h - i);
+	cairo_stroke(cr);
+	bevel(cr, x, y, w, h, true, 1.6);
+	cairo_rectangle(cr, x + i - 1.5, y + i - 1.5, w - 2 * i + 3, h - 2 * i + 3);
+	rgb(cr, th->brass, focused ? 1.2 : 0.85, focused ? 0.95 : 0.45);
+	cairo_set_line_width(cr, focused ? 1.5 : 1);
 	cairo_stroke(cr);
 }
 
@@ -808,12 +964,16 @@ static void ws_forget(struct desk_toplevel *view)
 	S.title_seen[0] = '\0';
 }
 
-/* ---- the cabinet: the bay, the tray, the plate, the strips, the incense ---- */
+/* ---- the carcass: one chōba-dansu round the editor and the side cabinet ---- */
 
-/* text set with pango in font f, px high, from x (align 0 left, 1 centre, 2 right) with its
- * top at y, cut short with … at maxw: its width */
-static double text(cairo_t *cr, enum desk_font f, const char *t, double px, bool bold, double x,
-	double y, double maxw, int align)
+#define CARCASS_PAD 18      /* its shadow, its feet, and the nameboard over its top */
+#define ENTER_S 0.22        /* the doors opening as it comes */
+#define SMOKE_MS 250        /* the smoke, four times a second while the incense burns */
+
+/* text set with pango in font f (family: NULL for the desk's choice), px high, from x (align
+ * 0 left, 1 centre, 2 right) with its top at y, cut short with … at maxw: its width */
+static double text_in(cairo_t *cr, enum desk_font f, const char *family, const char *t, double px,
+	bool bold, double x, double y, double maxw, int align)
 {
 	PangoLayout *l = pango_cairo_create_layout(cr);
 	cairo_font_options_t *fo = cairo_font_options_create();
@@ -822,7 +982,7 @@ static double text(cairo_t *cr, enum desk_font f, const char *t, double px, bool
 	pango_cairo_context_set_font_options(pango_layout_get_context(l), fo);
 	cairo_font_options_destroy(fo);
 	PangoFontDescription *d = pango_font_description_new();
-	pango_font_description_set_family(d, desk_font_family(f, t));
+	pango_font_description_set_family(d, family && family[0] ? family : desk_font_family(f, t));
 	pango_font_description_set_weight(d, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
 	pango_font_description_set_absolute_size(d, px * PANGO_SCALE);
 	pango_layout_set_font_description(l, d);
@@ -841,155 +1001,584 @@ static double text(cairo_t *cr, enum desk_font f, const char *t, double px, bool
 	return tw;
 }
 
-static void plate_paint(cairo_t *cr, double x, double y, double w, double h, double k)
+static double text(cairo_t *cr, enum desk_font f, const char *t, double px, bool bold, double x,
+	double y, double maxw, int align)
+{
+	return text_in(cr, f, NULL, t, px, bold, x, y, maxw, align);
+}
+
+static double text_width(enum desk_font f, const char *family, const char *t, double px, bool bold)
+{
+	cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_A8, 1, 1);
+	cairo_t *cr = cairo_create(s);
+	PangoLayout *l = pango_cairo_create_layout(cr);
+	PangoFontDescription *d = pango_font_description_new();
+	pango_font_description_set_family(d, family && family[0] ? family : desk_font_family(f, t));
+	pango_font_description_set_weight(d, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
+	pango_font_description_set_absolute_size(d, px * PANGO_SCALE);
+	pango_layout_set_font_description(l, d);
+	pango_font_description_free(d);
+	pango_layout_set_text(l, t, -1);
+	int tw, tht;
+	pango_layout_get_pixel_size(l, &tw, &tht);
+	g_object_unref(l);
+	cairo_destroy(cr);
+	cairo_surface_destroy(s);
+	return tw;
+}
+
+/* cut into a face: its light lower lip first, then the cut itself */
+static double carved(cairo_t *cr, enum desk_font f, const char *family, const char *t, double px,
+	bool bold, double x, double y, double maxw, int align, double ir, double ig, double ib, double lip)
+{
+	cairo_set_source_rgba(cr, 1, 0.94, 0.82, lip);
+	text_in(cr, f, family, t, px, bold, x, y + 1, maxw, align);
+	cairo_set_source_rgb(cr, ir, ig, ib);
+	return text_in(cr, f, family, t, px, bold, x, y, maxw, align);
+}
+
+static const char *mono_family(void)
+{
+	static char mono[96];
+	static bool have;
+	if (!have) {
+		char cjk[96];
+		desk_term_fonts(mono, sizeof mono, cjk, sizeof cjk);
+		have = true;
+		if (!mono[0]) {
+			snprintf(mono, sizeof mono, "monospace");
+		}
+	}
+	return mono;
+}
+
+/* a ring pull, hanging from a round plate (warabite) */
+static void pull(cairo_t *cr, double x, double y, double k)
+{
+	cairo_pattern_t *p = brass_pattern(y - 5 * k, 14 * k);
+	cairo_arc(cr, x, y, 4.2 * k, 0, 2 * M_PI);
+	cairo_set_source(cr, p);
+	cairo_fill(cr);
+	cairo_arc(cr, x, y + 5.5 * k, 5.6 * k, M_PI * 0.1, M_PI * 0.9);
+	cairo_set_source(cr, p);
+	cairo_set_line_width(cr, 1.7 * k);
+	cairo_stroke(cr);
+	cairo_pattern_destroy(p);
+	cairo_arc(cr, x, y + 5.5 * k, 5.6 * k, M_PI * 0.15, M_PI * 0.85);
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.25);
+	cairo_set_line_width(cr, 0.6);
+	cairo_stroke(cr);
+	rivet(cr, x, y, 1.4 * k);
+}
+
+/* a drawer front, raised out of the carcass */
+static void drawer(cairo_t *cr, double x, double y, double w, double h, double k, bool pulls)
+{
+	cairo_rectangle(cr, x - 1, y - 1, w + 2, h + 2);
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.55);
+	cairo_fill(cr);
+	lacquer(cr, x, y, w, h, 2.5 * k, 1.22);
+	bevel(cr, x, y, w, h, true, 1.2);
+	if (pulls) {
+		pull(cr, x + 13 * k, y + h / 2 - 4 * k, k);
+		pull(cr, x + w - 13 * k, y + h / 2 - 4 * k, k);
+	}
+}
+
+/* a red wax seal, pressed: changes not yet committed */
+static void wax_seal(cairo_t *cr, double cx, double cy, double r)
 {
 	const struct desk_theme *th = desk_theme_now();
-	struct desk_rgb b = th->brass;
-	cairo_pattern_t *p = cairo_pattern_create_linear(0, y, 0, y + h);
-	cairo_pattern_add_color_stop_rgb(p, 0, fmin(1, b.r * 1.12), fmin(1, b.g * 1.12), fmin(1, b.b * 1.1));
-	cairo_pattern_add_color_stop_rgb(p, 1, b.r * 0.78, b.g * 0.76, b.b * 0.72);
-	rounded(cr, x, y, w, h, 2.5 * k);
+	unsigned s = 977u;
+	cairo_new_path(cr);
+	for (int i = 0; i <= 18; i++) {
+		double a = i * 2 * M_PI / 18, rr = r * (0.9 + rndf(&s) * 0.16);
+		if (i == 0) {
+			cairo_move_to(cr, cx + rr * cos(a), cy + rr * sin(a));
+		} else {
+			cairo_line_to(cr, cx + rr * cos(a), cy + rr * sin(a));
+		}
+	}
+	cairo_close_path(cr);
+	cairo_pattern_t *p = cairo_pattern_create_radial(cx - r * 0.3, cy - r * 0.35, r * 0.1, cx, cy, r);
+	cairo_pattern_add_color_stop_rgb(p, 0, fmin(1, th->accent.r * 1.15 + 0.08), th->accent.g * 0.9 + 0.04,
+		th->accent.b * 0.9 + 0.03);
+	cairo_pattern_add_color_stop_rgb(p, 1, th->accent.r * 0.55, th->accent.g * 0.4, th->accent.b * 0.4);
 	cairo_set_source(cr, p);
 	cairo_fill(cr);
 	cairo_pattern_destroy(p);
-	rounded(cr, x + 0.5, y + 0.5, w - 1, h - 1, 2.5 * k);
-	cairo_set_source_rgba(cr, 0, 0, 0, 0.35);
+	cairo_arc(cr, cx, cy, r * 0.56, 0, 2 * M_PI);
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.28);
 	cairo_set_line_width(cr, 1);
 	cairo_stroke(cr);
-	/* its two pins */
-	for (int s = 0; s < 2; s++) {
-		double cx = s ? x + w - 7 * k : x + 7 * k, cy = y + h / 2;
-		cairo_arc(cr, cx, cy, 2.1 * k, 0, 2 * M_PI);
-		cairo_set_source_rgba(cr, b.r * 0.55, b.g * 0.52, b.b * 0.48, 1);
-		cairo_fill(cr);
-		cairo_arc(cr, cx - 0.5, cy - 0.5, 0.9 * k, 0, 2 * M_PI);
-		cairo_set_source_rgba(cr, 1, 0.95, 0.8, 0.35);
-		cairo_fill(cr);
+	cairo_arc(cr, cx, cy + 0.8, r * 0.56, M_PI * 0.15, M_PI * 0.85);
+	cairo_set_source_rgba(cr, 1, 0.85, 0.75, 0.25);
+	cairo_stroke(cr);
+}
+
+/* a small engraved triangle, point up or down, and a number by it: its width */
+static double ab_mark(cairo_t *cr, double x, double cy, bool up, int n, double k, struct desk_rgb ink)
+{
+	double s = 4.2 * k;
+	cairo_move_to(cr, x, cy + (up ? s * 0.6 : -s * 0.6));
+	cairo_line_to(cr, x + s, cy + (up ? s * 0.6 : -s * 0.6));
+	cairo_line_to(cr, x + s / 2, cy + (up ? -s * 0.6 : s * 0.6));
+	cairo_close_path(cr);
+	rgb(cr, ink, 1, 0.85);
+	cairo_fill(cr);
+	char num[16];
+	snprintf(num, sizeof num, "%d", n);
+	double px = 12.5 * k;
+	return s + 3 * k + carved(cr, DESK_FONT_PRINT, mono_family(), num, px, true, x + s + 3 * k,
+		cy - px * 0.66, 0, 0, ink.r, ink.g, ink.b, 0.3) + 8 * k;
+}
+
+/* the brass plate: the editor and the project cut in serif, the branch in the terminal's
+ * mono, a red wax seal for changes, marks for ahead and behind */
+static void plate_paint(cairo_t *cr, double x, double y, double w, double h, double k)
+{
+	const struct desk_theme *th = desk_theme_now();
+	cairo_pattern_t *p = brass_pattern(y, h);
+	rounded(cr, x, y, w, h, 2 * k);
+	cairo_set_source(cr, p);
+	cairo_fill(cr);
+	cairo_pattern_destroy(p);
+	/* a fine brushing along it */
+	unsigned s = 41u;
+	cairo_set_line_width(cr, 0.6);
+	for (int i = 0; i < (int)(h / 1.6); i++) {
+		double yy = y + 1.5 + rndf(&s) * (h - 3);
+		cairo_move_to(cr, x + 2, yy);
+		cairo_line_to(cr, x + w - 2, yy);
+		cairo_set_source_rgba(cr, rndf(&s) > 0.5 ? 1 : 0, 0.9, 0.7, 0.04);
+		cairo_stroke(cr);
 	}
-	/* cut into it: the editor and the project on the left, the branch on the right */
-	struct desk_rgb ink = th->lacquer;
-	double px = 14 * k, ty = y + (h - px * 1.25) / 2;
+	rounded(cr, x + 0.5, y + 0.5, w - 1, h - 1, 2 * k);
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.4);
+	cairo_set_line_width(cr, 1);
+	cairo_stroke(cr);
+	rivet(cr, x + 6 * k, y + h / 2, 1.8 * k);
+	rivet(cr, x + w - 6 * k, y + h / 2, 1.8 * k);
+	struct desk_rgb ink = { th->lacquer.r * 0.9, th->lacquer.g * 0.9, th->lacquer.b * 0.9 };
+	double px = 14.5 * k, ty = y + (h - px * 1.32) / 2;
+	double right = x + w - 14 * k;
+	if (S.conf.status && S.dirty == 1) {
+		wax_seal(cr, right - 8 * k, y + h / 2, 9.5 * k);
+		right -= 24 * k;
+	} else if (S.conf.status && S.dirty == 0) {
+		/* clean: an empty ring cut where the seal would be */
+		cairo_arc(cr, right - 8 * k, y + h / 2, 5 * k, 0, 2 * M_PI);
+		rgb(cr, ink, 1, 0.55);
+		cairo_set_line_width(cr, 1.2 * k);
+		cairo_stroke(cr);
+		right -= 22 * k;
+	}
+	if (S.conf.status && S.branch[0]) {
+		double bw = fmin(text_width(DESK_FONT_PRINT, mono_family(), S.branch, px * 0.92, true), w * 0.4);
+		carved(cr, DESK_FONT_PRINT, mono_family(), S.branch, px * 0.92, true, right, ty + 1, w * 0.4, 2,
+			ink.r, ink.g, ink.b, 0.35);
+		right -= bw + 12 * k;
+		if (S.ahead > 0 || S.behind > 0) {
+			double aw = 0, ax = right;
+			/* (measured by drawing once off to the side: two small marks) */
+			aw = (S.ahead > 0 ? 30 * k : 0) + (S.behind > 0 ? 30 * k : 0);
+			ax = right - aw;
+			if (S.ahead > 0) {
+				ax += ab_mark(cr, ax, y + h / 2, true, S.ahead, k, ink);
+			}
+			if (S.behind > 0) {
+				ab_mark(cr, ax, y + h / 2, false, S.behind, k, ink);
+			}
+			right -= aw + 6 * k;
+		}
+	}
 	char left[WS_NAME + WS_PATH];
 	const char *proj = S.project[0] ? strrchr(S.project, '/') : NULL;
 	proj = proj ? proj + 1 : S.project;
-	if (!S.conf.status) {
-		snprintf(left, sizeof left, "%s", ws_editor_label(S.conf.editor));
+	if (S.conf.status && proj[0]) {
+		snprintf(left, sizeof left, "%s  \xc2\xb7  %s", ws_editor_label(S.conf.editor), proj);
 	} else {
-		snprintf(left, sizeof left, "%s  \xc2\xb7  %s", ws_editor_label(S.conf.editor),
-			proj[0] ? proj : "no project found");
+		snprintf(left, sizeof left, "%s", ws_editor_label(S.conf.editor));
 	}
-	double right_w = 0;
-	if (S.conf.status && S.branch[0]) {
-		/* the branch, and a dot: filled shu with changes, a ring of ink with none,
-		 * nothing while git has not said */
-		double dot = 3.2 * k, rx = x + w - 16 * k;
-		if (S.dirty >= 0) {
-			cairo_arc(cr, rx, y + h / 2, dot, 0, 2 * M_PI);
-			if (S.dirty) {
-				rgb(cr, th->accent, 0.9, 1);
-				cairo_fill(cr);
-			} else {
-				rgb(cr, ink, 1, 0.75);
-				cairo_set_line_width(cr, 1.2 * k);
-				cairo_stroke(cr);
-			}
-		}
-		rgb(cr, ink, 1, 0.92);
-		right_w = text(cr, DESK_FONT_ENGRAVE, S.branch, px, true, rx - dot - 6 * k, ty, w * 0.42, 2)
-			+ dot * 2 + 10 * k;
-	}
-	rgb(cr, ink, 1, 0.92);
-	text(cr, DESK_FONT_ENGRAVE, left, px, false, x + 14 * k, ty, w - 28 * k - right_w, 0);
+	carved(cr, DESK_FONT_PRINT, NULL, left, px, true, x + 15 * k, ty, right - x - 25 * k, 0,
+		ink.r, ink.g, ink.b, 0.35);
 }
 
-/* one strip of washi laid along the rail, pinned at its left end */
+/* a strip of washi in a brass card holder: its fibres, its deckled end, written by hand */
 static void strip_paint(cairo_t *cr, double x, double y, double w, double h, int dye, unsigned id,
-	const char *t, double k, double ink_a)
+	const char *t, double k)
 {
 	const struct tz_dye *d = tz_palette(dye >= 0 && dye < TZ_COLOURS ? dye : TZ_CREAM);
-	/* a deckled right end: a few steps of it, its own each strip */
 	unsigned s = id * 2654435761u + 12345u;
-	cairo_move_to(cr, x, y);
-	cairo_line_to(cr, x + w - 3 * k, y);
-	for (int i = 1; i < 5; i++) {
-		s = s * 1103515245u + 12345u;
-		double jitter = ((s >> 16) % 100) / 100.0 * 2.4 * k;
-		cairo_line_to(cr, x + w - jitter - 0.6 * k, y + h * i / 5.0);
+	double fx = x + 3 * k, fy = y + 2 * k, fw = w - 6 * k, fh = h - 3 * k;
+	/* the paper, its right end torn */
+	cairo_move_to(cr, fx, fy);
+	cairo_line_to(cr, fx + fw - 3 * k, fy);
+	for (int i = 1; i < 6; i++) {
+		cairo_line_to(cr, fx + fw - rndf(&s) * 2.6 * k, fy + fh * i / 6.0);
 	}
-	cairo_line_to(cr, x + w - 2 * k, y + h);
-	cairo_line_to(cr, x, y + h);
+	cairo_line_to(cr, fx + fw - 2 * k, fy + fh);
+	cairo_line_to(cr, fx, fy + fh);
 	cairo_close_path(cr);
 	cairo_set_source_rgb(cr, d->paper[0], d->paper[1], d->paper[2]);
 	cairo_fill_preserve(cr);
-	cairo_set_source_rgba(cr, d->edge[0], d->edge[1], d->edge[2], 0.55);
-	cairo_set_line_width(cr, 1);
-	cairo_stroke(cr);
-	/* the iron nail */
-	double nx = x + 9 * k, ny = y + h / 2;
-	cairo_arc(cr, nx, ny, 2.8 * k, 0, 2 * M_PI);
-	cairo_set_source_rgb(cr, 0.17, 0.16, 0.15);
+	cairo_save(cr);
+	cairo_clip(cr);
+	cairo_set_line_width(cr, 0.7);
+	for (int i = 0; i < 9; i++) {
+		double yy = fy + rndf(&s) * fh, xx = fx + rndf(&s) * fw * 0.8, ln = (0.2 + rndf(&s) * 0.4) * fw;
+		cairo_move_to(cr, xx, yy);
+		cairo_curve_to(cr, xx + ln * 0.3, yy + (rndf(&s) - 0.5) * 3, xx + ln * 0.7, yy + (rndf(&s) - 0.5) * 3,
+			xx + ln, yy + (rndf(&s) - 0.5) * 2);
+		cairo_set_source_rgba(cr, d->fibre[0], d->fibre[1], d->fibre[2], 0.35);
+		cairo_stroke(cr);
+	}
+	cairo_restore(cr);
+	cairo_new_path(cr);
+	/* the holder: brass along its foot and up its two ends, open at the top */
+	cairo_pattern_t *p = brass_pattern(y, h);
+	double bt = 2.2 * k;
+	cairo_rectangle(cr, x, y + h - bt, w, bt);
+	cairo_rectangle(cr, x, y + h * 0.35, bt, h * 0.65);
+	cairo_rectangle(cr, x + w - bt, y + h * 0.35, bt, h * 0.65);
+	cairo_set_source(cr, p);
 	cairo_fill(cr);
-	cairo_arc(cr, nx - 0.7, ny - 0.7, 1.0 * k, 0, 2 * M_PI);
-	cairo_set_source_rgba(cr, 1, 1, 1, 0.22);
-	cairo_fill(cr);
-	cairo_set_source_rgba(cr, d->ink[0], d->ink[1], d->ink[2], ink_a);
-	double px = 15 * k;
-	text(cr, DESK_FONT_PRINT, t, px, false, x + 19 * k, y + (h - px * 1.3) / 2, w - 27 * k, 0);
+	cairo_pattern_destroy(p);
+	rivet(cr, x + bt / 2, y + h * 0.35 + 2.5 * k, 1.1 * k);
+	rivet(cr, x + w - bt / 2, y + h * 0.35 + 2.5 * k, 1.1 * k);
+	double px = 16 * k;
+	cairo_set_source_rgb(cr, d->ink[0], d->ink[1], d->ink[2]);
+	text(cr, DESK_FONT_HAND, t[0] ? t : "…", px, false, fx + 9 * k, fy + (fh - px * 1.35) / 2, fw - 16 * k, 0);
 }
 
-static void incense_paint(cairo_t *cr, double x, double y, double w, double h, double k)
+/* where the tray's parts go, for a cabinet; and how tall it wants to be */
+struct tray_geo {
+	double k;
+	struct { double x, y, w, h; } plate_d, strips_d, niche;
+	int cols, rows, show;
+	double colw, rowh, gap, sx, sy;
+	int want;   /* its height, all of it showing */
+};
+
+static double station_k(const struct tile_station *st)
+{
+	double k = st->portrait ? st->carcass.w / 1060.0 : st->carcass.h / 1030.0;
+	return k < 0.95 ? 0.95 : k > 1.35 ? 1.35 : k;
+}
+
+static void tray_geo(const struct tile_station *st, struct tray_geo *g)
+{
+	memset(g, 0, sizeof *g);
+	double k = station_k(st);
+	g->k = k;
+	double lip = st->bay.x - st->side.x;
+	double x = st->tray.x + lip, w = st->tray.w - 2 * lip, top = st->tray.y;
+	double gap = 7 * k;
+	double niche_w = S.conf.incense ? 100 * k : 0;
+	double dw = w - (niche_w > 0 ? niche_w + gap : 0);
+	double plate_h = 30 * k + 18 * k;
+	g->plate_d.x = x;
+	g->plate_d.y = top;
+	g->plate_d.w = dw;
+	g->plate_d.h = plate_h;
+	double used = plate_h;
+	g->rowh = 34 * k;
+	g->gap = 6 * k;
+	int total = S.nstrips + S.more;
+	if (S.conf.strips && total > 0) {
+		double inner_w = dw - 2 * 30 * k;
+		g->cols = inner_w > 640 * k ? 2 : 1;
+		int per = (total + g->cols - 1) / g->cols;
+		int max_rows = 6;
+		g->rows = per < max_rows ? per : max_rows;
+		g->show = total <= g->rows * g->cols ? S.nstrips : g->rows * g->cols - 1;
+		g->show = g->show > S.nstrips ? S.nstrips : g->show;
+		g->colw = (inner_w - (g->cols - 1) * 12 * k) / g->cols;
+		double sh = 26 * k + g->rows * (g->rowh + g->gap) + 8 * k;
+		g->strips_d.x = x;
+		g->strips_d.y = top + plate_h + gap;
+		g->strips_d.w = dw;
+		g->strips_d.h = sh;
+		g->sx = x + 30 * k;
+		g->sy = g->strips_d.y + 26 * k;
+		used += gap + sh;
+	}
+	if (niche_w > 0) {
+		used = used < 168 * k ? 168 * k : used;
+		g->niche.x = x + w - niche_w;
+		g->niche.y = top;
+		g->niche.w = niche_w;
+		g->niche.h = st->tray.h - lip;
+	}
+	g->want = (int)ceil(used + lip);
+}
+
+static void carcass_paint(cairo_t *cr, const struct tile_station *st, double ox, double oy, bool bay_empty,
+	const struct tray_geo *g)
 {
 	const struct desk_theme *th = desk_theme_now();
-	double cx = x + w / 2;
-	double label_h = 34 * k;
-	double bowl_w = fmin(w * 0.78, 64 * k), bowl_h = 18 * k;
-	double bowl_y = y + h - label_h - bowl_h;   /* the bowl's rim */
-	double top = y + 6 * k;
-	double full = bowl_y - top - 8 * k;
-	full = full < 20 * k ? 20 * k : full > 170 * k ? 170 * k : full;
+	double k = g->k;
+	cairo_translate(cr, -ox, -oy);
+	struct tile_box c = st->carcass;
+	/* its shadow on the desk: soft all round, darkest where its feet stand */
+	for (int i = 14; i >= 1; i--) {
+		rounded(cr, c.x - i * 0.5, c.y + i * 0.4, c.w + i, c.h + i * 0.5, 6 + i);
+		cairo_set_source_rgba(cr, 0, 0, 0, 0.022);
+		cairo_fill(cr);
+	}
+	cairo_pattern_t *p = cairo_pattern_create_linear(0, c.y + c.h - 2, 0, c.y + c.h + 12 * k);
+	cairo_pattern_add_color_stop_rgba(p, 0, 0, 0, 0, 0.55);
+	cairo_pattern_add_color_stop_rgba(p, 1, 0, 0, 0, 0);
+	cairo_rectangle(cr, c.x + 10, c.y + c.h - 2, c.w - 20, 14 * k);
+	cairo_set_source(cr, p);
+	cairo_fill(cr);
+	cairo_pattern_destroy(p);
+	/* its feet: short, at the ends and under the stile */
+	double fw = 44 * k, fh = 6 * k;
+	double feet[3] = { c.x + 16 * k, c.x + c.w - 16 * k - fw,
+		st->portrait ? -1 : (st->editor.x + st->editor.w + st->side.x) / 2.0 - fw / 2 };
+	for (int i = 0; i < 3; i++) {
+		if (feet[i] < 0) {
+			continue;
+		}
+		cairo_move_to(cr, feet[i], c.y + c.h - 1);
+		cairo_line_to(cr, feet[i] + fw, c.y + c.h - 1);
+		cairo_line_to(cr, feet[i] + fw - 4 * k, c.y + c.h + fh);
+		cairo_line_to(cr, feet[i] + 4 * k, c.y + c.h + fh);
+		cairo_close_path(cr);
+		rgb(cr, th->lacquer, 0.6, 1);
+		cairo_fill(cr);
+	}
+	/* the carcass */
+	lacquer(cr, c.x, c.y, c.w, c.h, 4, 1.0);
+	/* the cornice: a rail stood out along the top, a groove under it */
+	lacquer(cr, c.x, c.y, c.w, st->cornice, 4, 1.45);
+	cairo_rectangle(cr, c.x + 2, c.y + st->cornice - 2, c.w - 4, 1);
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
+	cairo_fill(cr);
+	cairo_rectangle(cr, c.x + 2, c.y + st->cornice - 1, c.w - 4, 1);
+	cairo_set_source_rgba(cr, 1, 0.94, 0.85, 0.05);
+	cairo_fill(cr);
+	cairo_rectangle(cr, c.x + 4, c.y + 1, c.w - 8, 1);
+	cairo_set_source_rgba(cr, 1, 0.94, 0.85, 0.10);
+	cairo_fill(cr);
+	/* the plinth */
+	double py = c.y + c.h - st->plinth;
+	cairo_rectangle(cr, c.x + 1, py, c.w - 2, st->plinth - 1);
+	rgb(cr, th->lacquer, 0.72, 1);
+	cairo_fill(cr);
+	cairo_rectangle(cr, c.x + 2, py, c.w - 4, 1);
+	cairo_set_source_rgba(cr, 1, 0.94, 0.85, 0.07);
+	cairo_fill(cr);
+	/* the editor's well: it sits sunk in the carcass, framed in hinoki (its case) */
+	struct tile_box e = st->editor;
+	well(cr, e.x - 4, e.y - 4, e.w + 8, e.h + 8, 8 * k);
+	/* the side cabinet: a panel raised in the carcass */
+	struct tile_box s = st->side;
+	lacquer(cr, s.x, s.y, s.w, s.h, 3, 1.12);
+	bevel(cr, s.x, s.y, s.w, s.h, true, 1.4);
+	/* the bay: a compartment, its sliding doors drawn back into the lip on either side */
+	struct tile_box b = st->bay;
+	double lip = b.x - s.x;
+	well(cr, b.x - 2, b.y - 2, b.w + 4, b.h + 4, 10 * k);
+	double track_t = b.y - lip * 0.55, track_b = b.y + b.h + lip * 0.35;
+	for (int side = 0; side < 2; side++) {
+		double dx = side ? b.x + b.w + 2 : s.x + 3, dw = lip - 5;
+		wood(cr, dx, track_t + 2, dw, track_b - track_t - 2, 0.36, 0.22, 0.12, 50u + (unsigned)side, false);
+		bevel(cr, dx, track_t + 2, dw, track_b - track_t - 2, true, 1.2);
+		/* its hikite, a round pull sunk in it */
+		double hx = dx + dw / 2, hy = b.y + b.h / 2;
+		cairo_arc(cr, hx, hy, fmin(dw * 0.32, 4 * k), 0, 2 * M_PI);
+		cairo_set_source_rgba(cr, 0, 0, 0, 0.55);
+		cairo_fill(cr);
+		cairo_arc(cr, hx, hy, fmin(dw * 0.32, 4 * k), 0, 2 * M_PI);
+		rgb(cr, th->brass, 1, 0.8);
+		cairo_set_line_width(cr, 1);
+		cairo_stroke(cr);
+	}
+	/* the doors' track along the top, brass */
+	cairo_rectangle(cr, s.x + 3, track_t, s.w - 6, 2);
+	rgb(cr, th->brass, 0.9, 0.8);
+	cairo_fill(cr);
+	if (bay_empty) {
+		cairo_set_source_rgba(cr, th->brass.r, th->brass.g, th->brass.b, 0.32);
+		text(cr, DESK_FONT_PRINT, "\xe7\xab\xaf\xe6\x9c\xab", 30 * k, false, b.x + b.w / 2,
+			b.y + b.h / 2 - 36 * k, b.w - 20, 1);
+		cairo_set_source_rgba(cr, th->brass.r, th->brass.g, th->brass.b, 0.55);
+		text(cr, DESK_FONT_PRINT, "a terminal comes here \xc2\xb7 Super+T", 13 * k, false, b.x + b.w / 2,
+			b.y + b.h / 2 + 8 * k, b.w - 20, 1);
+	}
+	/* the drawers */
+	drawer(cr, g->plate_d.x, g->plate_d.y, g->plate_d.w, g->plate_d.h, k, true);
+	plate_paint(cr, g->plate_d.x + 28 * k, g->plate_d.y + 9 * k, g->plate_d.w - 56 * k, 30 * k, k);
+	if (g->strips_d.h > 0) {
+		drawer(cr, g->strips_d.x, g->strips_d.y, g->strips_d.w, g->strips_d.h, k, true);
+		char head[64];
+		snprintf(head, sizeof head, "\xe4\xbb\x95\xe4\xba\x8b  \xc2\xb7  #%s", S.conf.tag);
+		carved(cr, DESK_FONT_PRINT, NULL, head, 12.5 * k, true, g->sx, g->strips_d.y + 7 * k, g->strips_d.w,
+			0, th->brass.r * 1.05, th->brass.g * 1.05, th->brass.b, 0.0);
+		int total = S.nstrips + S.more;
+		for (int i = 0; i < g->show; i++) {
+			int col = i / g->rows, row = i % g->rows;
+			strip_paint(cr, g->sx + col * (g->colw + 12 * k), g->sy + row * (g->rowh + g->gap), g->colw,
+				g->rowh, S.strip_dye[i], S.strip_id[i], S.strip_text[i], k);
+		}
+		if (g->show < total) {
+			int col = g->show / g->rows, row = g->show % g->rows;
+			char more[32];
+			snprintf(more, sizeof more, "+ %d more in the box", total - g->show);
+			cairo_set_source_rgba(cr, th->brass.r, th->brass.g, th->brass.b, 0.75);
+			text(cr, DESK_FONT_PRINT, more, 13 * k, false, g->sx + col * (g->colw + 12 * k) + 6 * k,
+				g->sy + row * (g->rowh + g->gap) + (g->rowh - 17 * k) / 2, g->colw, 0);
+		}
+	}
+	/* the incense's niche: sunk, a shelf of hinoki at its foot (the stick is its own picture) */
+	if (g->niche.w > 0) {
+		well(cr, g->niche.x, g->niche.y, g->niche.w, g->niche.h, 12 * k);
+		wood(cr, g->niche.x, g->niche.y + g->niche.h - 7 * k, g->niche.w, 7 * k, 0.8, 0.67, 0.48, 77u, true);
+		if (S.lit) {
+			/* the lamp brought down onto it: a warm pool over the cabinet */
+			double cx = g->niche.x + g->niche.w / 2, cy = g->niche.y + g->niche.h * 0.4;
+			cairo_pattern_t *lp = cairo_pattern_create_radial(cx, cy, 10, cx, cy, s.h * 0.7);
+			cairo_pattern_add_color_stop_rgba(lp, 0, 1, 0.78, 0.5, 0.10);
+			cairo_pattern_add_color_stop_rgba(lp, 1, 1, 0.78, 0.5, 0);
+			cairo_rectangle(cr, s.x, s.y, s.w, s.h);
+			cairo_set_source(cr, lp);
+			cairo_fill(cr);
+			cairo_pattern_destroy(lp);
+		}
+	}
+	/* brass on its corners */
+	double arm = 26 * k, t = 6.5 * k;
+	kanagu(cr, c.x, c.y, 1, 1, arm, t);
+	kanagu(cr, c.x + c.w, c.y, -1, 1, arm, t);
+	kanagu(cr, c.x, c.y + c.h, 1, -1, arm, t);
+	kanagu(cr, c.x + c.w, c.y + c.h, -1, -1, arm, t);
+	/* the nameboard: a board of keyaki on the cornice over the editor, the project cut in it */
+	const char *proj = S.project[0] ? strrchr(S.project, '/') : NULL;
+	proj = proj ? proj + 1 : S.project;
+	const char *name = proj[0] ? proj : ws_editor_label(S.conf.editor);
+	double npx = st->cornice * 0.78;
+	double tw = fmin(text_width(DESK_FONT_PRINT, NULL, name, npx, true), e.w * 0.5);
+	double bw = fmax(tw + 80 * k, 220 * k), bh = st->cornice + 12;
+	double bx = e.x + e.w / 2 - bw / 2, by = c.y - 7;
+	for (int i = 4; i >= 1; i--) {
+		rounded(cr, bx - i * 0.5, by + i * 0.6, bw + i, bh + i * 0.3, 2 + i);
+		cairo_set_source_rgba(cr, 0, 0, 0, 0.06);
+		cairo_fill(cr);
+	}
+	wood(cr, bx, by, bw, bh, 0.66, 0.45, 0.26, 91u, true);
+	bevel(cr, bx, by, bw, bh, true, 1.5);
+	cairo_rectangle(cr, bx + 0.5, by + 0.5, bw - 1, bh - 1);
+	cairo_set_source_rgba(cr, 0.1, 0.05, 0.02, 0.6);
+	cairo_set_line_width(cr, 1);
+	cairo_stroke(cr);
+	rivet(cr, bx + 9 * k, by + bh / 2, 2.2 * k);
+	rivet(cr, bx + bw - 9 * k, by + bh / 2, 2.2 * k);
+	carved(cr, DESK_FONT_PRINT, NULL, name, npx, true, bx + bw / 2, by + (bh - npx * 1.3) / 2, e.w * 0.5, 1,
+		0.16, 0.08, 0.03, 0.30);
+}
+
+/* ---- the incense: a picture of its own over the niche, the only thing that moves ---- */
+
+static bool still(void)
+{
+	return desk_gfx_level() == DESK_GFX_2D;
+}
+
+static void incense_paint(cairo_t *cr, double w, double h, double k, double phase)
+{
+	const struct desk_theme *th = desk_theme_now();
+	double cx = w / 2;
+	double label_h = 38 * k, shelf = 7 * k;
+	double bowl_w = fmin(w * 0.7, 62 * k), bowl_h = 20 * k;
+	double rim = h - shelf - label_h - 2 * k;   /* the bowl stands on the shelf, its words over it */
+	(void)rim;
+	double base = h - shelf;                     /* the shelf's top */
+	double lbl_y = 10 * k;                       /* the words at the top of the niche */
+	double bowl_top = base - bowl_h;
+	double top = lbl_y + label_h + 34 * k;   /* (room over it for the smoke, under the words) */
+	double full = bowl_top - top;
+	full = full < 24 * k ? 24 * k : full > 170 * k ? 170 * k : full;
 	double frac = 1.0;
 	if (S.lit) {
 		frac = 1.0 - incense_secs() / (S.conf.incense_min * 60.0);
-		frac = frac < 0.06 ? 0.06 : frac;
+		frac = frac < 0.05 ? 0.05 : frac;
 	}
-	double len = full * frac;
-	double tip = bowl_y + 2 * k - len;
-	/* the stick, standing in the ash */
-	cairo_rectangle(cr, cx - 1.6 * k, tip, 3.2 * k, len);
-	cairo_set_source_rgb(cr, 0.44, 0.47, 0.29);
+	double len = full * frac, tip = bowl_top + 3 * k - len;
+	/* the stick */
+	cairo_rectangle(cr, cx - 1.7 * k, tip, 3.4 * k, len);
+	cairo_set_source_rgb(cr, 0.45, 0.48, 0.30);
+	cairo_fill(cr);
+	cairo_rectangle(cr, cx - 1.7 * k, tip, 1.1 * k, len);
+	cairo_set_source_rgba(cr, 1, 1, 0.9, 0.12);
 	cairo_fill(cr);
 	if (S.lit) {
-		/* ash at its tip, the ember at the very end: no glow, a dull red */
-		cairo_rectangle(cr, cx - 1.6 * k, tip, 3.2 * k, 5 * k);
-		cairo_set_source_rgb(cr, 0.60, 0.58, 0.55);
+		/* ash, then the ember: a small glow round it */
+		cairo_rectangle(cr, cx - 1.7 * k, tip, 3.4 * k, 6 * k);
+		cairo_set_source_rgb(cr, 0.64, 0.62, 0.58);
 		cairo_fill(cr);
-		cairo_arc(cr, cx, tip + 5 * k, 1.6 * k, 0, 2 * M_PI);
-		cairo_set_source_rgb(cr, 0.70, 0.27, 0.15);
+		cairo_pattern_t *gp = cairo_pattern_create_radial(cx, tip + 6 * k, 0, cx, tip + 6 * k, 8 * k);
+		cairo_pattern_add_color_stop_rgba(gp, 0, 1, 0.5, 0.2, 0.55);
+		cairo_pattern_add_color_stop_rgba(gp, 1, 1, 0.4, 0.15, 0);
+		cairo_arc(cr, cx, tip + 6 * k, 8 * k, 0, 2 * M_PI);
+		cairo_set_source(cr, gp);
 		cairo_fill(cr);
-		/* a thread of smoke, standing still */
-		cairo_move_to(cr, cx, tip - 1);
-		cairo_curve_to(cr, cx + 6 * k, tip - 14 * k, cx - 6 * k, tip - 24 * k, cx + 2 * k, tip - 38 * k);
-		cairo_set_source_rgba(cr, 0.85, 0.85, 0.82, 0.16);
-		cairo_set_line_width(cr, 1.1 * k);
-		cairo_stroke(cr);
+		cairo_pattern_destroy(gp);
+		cairo_arc(cr, cx, tip + 6 * k, 1.9 * k, 0, 2 * M_PI);
+		cairo_set_source_rgb(cr, 0.95, 0.42, 0.16);
+		cairo_fill(cr);
+		/* the smoke: a thread rising, swaying, thinning out */
+		if (!still()) {
+			double sy = tip - 1, height = fmax(8 * k, fmin(70 * k, tip - (lbl_y + label_h + 2 * k)));
+			for (int strand = 0; strand < 2; strand++) {
+				cairo_new_path(cr);
+				for (int i = 0; i <= 24; i++) {
+					double f = i / 24.0, yy = sy - f * height;
+					double xx = cx + sin(phase * (1.0 + strand * 0.4) + f * (5.0 + strand)) * f * (6 + strand * 3) * k;
+					if (i == 0) {
+						cairo_move_to(cr, xx, yy);
+					} else {
+						cairo_line_to(cr, xx, yy);
+					}
+				}
+				cairo_pattern_t *sp = cairo_pattern_create_linear(0, sy, 0, sy - height);
+				cairo_pattern_add_color_stop_rgba(sp, 0, 0.88, 0.87, 0.84, strand ? 0.12 : 0.24);
+				cairo_pattern_add_color_stop_rgba(sp, 1, 0.88, 0.87, 0.84, 0);
+				cairo_set_source(cr, sp);
+				cairo_set_line_width(cr, (strand ? 1.6 : 1.1) * k);
+				cairo_stroke(cr);
+				cairo_pattern_destroy(sp);
+			}
+		}
 	}
-	/* the bowl: dark glaze, a bed of ash in it */
+	/* the bowl: a koro of dark bronze on three small feet, a bed of ash in it */
 	cairo_save(cr);
-	cairo_translate(cr, cx, bowl_y);
-	cairo_scale(cr, bowl_w / 2, bowl_h);
+	cairo_translate(cr, cx, bowl_top + 3 * k);
+	cairo_scale(cr, bowl_w / 2, bowl_h - 5 * k);
 	cairo_arc(cr, 0, 0, 1, 0, M_PI);
 	cairo_restore(cr);
 	cairo_close_path(cr);
-	cairo_set_source_rgb(cr, 0.20, 0.18, 0.17);
+	cairo_pattern_t *bp = cairo_pattern_create_linear(cx - bowl_w / 2, 0, cx + bowl_w / 2, 0);
+	cairo_pattern_add_color_stop_rgb(bp, 0, 0.30, 0.24, 0.17);
+	cairo_pattern_add_color_stop_rgb(bp, 0.35, 0.46, 0.37, 0.25);
+	cairo_pattern_add_color_stop_rgb(bp, 1, 0.16, 0.12, 0.09);
+	cairo_set_source(cr, bp);
 	cairo_fill(cr);
+	cairo_pattern_destroy(bp);
+	for (int f = -1; f <= 1; f += 2) {
+		cairo_rectangle(cr, cx + f * bowl_w * 0.28 - 2 * k, base - 3 * k, 4 * k, 3 * k);
+		cairo_set_source_rgb(cr, 0.18, 0.14, 0.1);
+		cairo_fill(cr);
+	}
 	cairo_save(cr);
-	cairo_translate(cr, cx, bowl_y);
-	cairo_scale(cr, bowl_w / 2, 3.2 * k);
+	cairo_translate(cr, cx, bowl_top + 3 * k);
+	cairo_scale(cr, bowl_w / 2, 3.6 * k);
 	cairo_arc(cr, 0, 0, 1, 0, 2 * M_PI);
 	cairo_restore(cr);
-	cairo_set_source_rgb(cr, 0.52, 0.50, 0.47);
+	cairo_set_source_rgb(cr, 0.55, 0.53, 0.5);
 	cairo_fill(cr);
-	/* what it says, under it */
+	/* its words */
 	char a[48], b[48];
 	if (S.lit) {
 		snprintf(a, sizeof a, "%ld min", incense_secs() / 60);
@@ -998,133 +1587,190 @@ static void incense_paint(cairo_t *cr, double x, double y, double w, double h, d
 		snprintf(a, sizeof a, "focus");
 		snprintf(b, sizeof b, "click to light");
 	}
-	rgb(cr, th->brass, 1.05, S.lit ? 0.95 : 0.8);
-	text(cr, DESK_FONT_ENGRAVE, a, 13.5 * k, true, cx, y + h - label_h + 3 * k, w, 1);
-	rgb(cr, th->brass, 0.95, 0.6);
-	text(cr, DESK_FONT_UI, b, 11.5 * k, false, cx, y + h - label_h + 19 * k, w, 1);
+	cairo_set_source_rgba(cr, th->brass.r * 1.1, th->brass.g * 1.1, th->brass.b, S.lit ? 1 : 0.85);
+	text(cr, DESK_FONT_PRINT, a, 15 * k, true, cx, lbl_y, w - 6, 1);
+	cairo_set_source_rgba(cr, th->brass.r, th->brass.g, th->brass.b, 0.62);
+	text(cr, DESK_FONT_PRINT, b, 11.5 * k, false, cx, lbl_y + 19 * k, w - 6, 1);
 }
 
-static void cabinet_paint(cairo_t *cr, const struct tile_station *st, double ox, double oy,
-	bool bay_empty)
+static void incense_draw(struct desk_server *server)
 {
-	const struct desk_theme *th = desk_theme_now();
-	double k = st->portrait ? st->side.w / 1050.0 : st->side.h / 1000.0;
-	k = k < 0.9 ? 0.9 : k > 1.35 ? 1.35 : k;
-	double sx = st->side.x - ox, sy = st->side.y - oy, sw = st->side.w, sh = st->side.h;
-	shadow(cr, sx, sy, sw, sh, 7, CAB_PAD);
-	lacquer(cr, sx, sy, sw, sh, 7, 1.0);
-	/* the bay, sunk into it */
-	double bx = st->bay.x - ox, by = st->bay.y - oy, bw = st->bay.w, bh = st->bay.h;
-	rounded(cr, bx - 1, by - 1, bw + 2, bh + 2, 3);
-	rgb(cr, th->lacquer, 0.45, 1);
-	cairo_fill(cr);
-	cairo_pattern_t *p = cairo_pattern_create_linear(0, by, 0, by + 6 * k);
-	cairo_pattern_add_color_stop_rgba(p, 0, 0, 0, 0, 0.45);
-	cairo_pattern_add_color_stop_rgba(p, 1, 0, 0, 0, 0);
-	cairo_rectangle(cr, bx, by, bw, 6 * k);
-	cairo_set_source(cr, p);
-	cairo_fill(cr);
-	cairo_pattern_destroy(p);
-	if (bay_empty) {
-		rgb(cr, th->brass, 1.0, 0.30);
-		text(cr, DESK_FONT_DISPLAY, "\xe7\xab\xaf\xe6\x9c\xab", 30 * k, false, bx + bw / 2,
-			by + bh / 2 - 34 * k, bw - 20, 1);
-		rgb(cr, th->brass, 1.0, 0.45);
-		text(cr, DESK_FONT_UI, "a terminal comes here \xc2\xb7 Super+T", 12 * k, false, bx + bw / 2,
-			by + bh / 2 + 8 * k, bw - 20, 1);
-	}
-	/* the tray: a drawer front along the foot of it */
-	double tx = st->tray.x - ox, ty = st->tray.y - oy, tw = st->tray.w, tht = st->tray.h;
-	double lip = st->bay.x - st->side.x;
-	double fx = tx + lip, fy = ty, fw = tw - 2 * lip, fh = tht - lip;
-	rounded(cr, fx, fy, fw, fh, 4);
-	rgb(cr, th->lacquer, 1.25, 1);
-	cairo_fill(cr);
-	rounded(cr, fx + 0.5, fy + 0.5, fw - 1, fh - 1, 4);
-	cairo_set_source_rgba(cr, 0, 0, 0, 0.5);
-	cairo_set_line_width(cr, 1);
-	cairo_stroke(cr);
-	cairo_move_to(cr, fx + 4, fy + 1.5);
-	cairo_line_to(cr, fx + fw - 4, fy + 1.5);
-	cairo_set_source_rgba(cr, 1, 0.95, 0.85, 0.06);
-	cairo_stroke(cr);
-	double m = 12 * k;
-	double cy = fy + m;
-	{
-		double ph = 28 * k;
-		plate_paint(cr, fx + m, cy, fw - 2 * m, ph, k);
-		cy += ph + 12 * k;
-	}
-	double bottom = fy + fh - m;
-	double right = fx + fw - m;
-	S.incense_hit = (struct wlr_box){ 0, 0, 0, 0 };
-	if (S.conf.incense) {
-		double iw = 92 * k;
-		incense_paint(cr, right - iw, cy, iw, bottom - cy, k);
-		S.incense_hit = (struct wlr_box){ (int)(right - iw + ox), (int)(cy + oy), (int)iw,
-			(int)(bottom - cy) };
-		/* a hairline between it and the strips */
-		cairo_move_to(cr, right - iw - 6 * k + 0.5, cy + 4 * k);
-		cairo_line_to(cr, right - iw - 6 * k + 0.5, bottom - 4 * k);
-		rgb(cr, th->brass, 1, 0.16);
-		cairo_set_line_width(cr, 1);
-		cairo_stroke(cr);
-		right -= iw + 14 * k;
-	}
-	if (!S.conf.strips) {
-		return;
-	}
-	/* the strips: a heading, then a row each (in columns where the tray is wide) */
-	rgb(cr, th->brass, 1.0, 0.75);
-	char head[64];
-	snprintf(head, sizeof head, "\xe4\xbb\x95\xe4\xba\x8b  \xc2\xb7  #%s", S.conf.tag);
-	text(cr, DESK_FONT_ENGRAVE, head, 12 * k, true, fx + m, cy, right - fx - m, 0);
-	cy += 21 * k;
-	double rowh = 30 * k, gap = 6 * k;
-	double aw = right - (fx + m);
-	int cols = aw > 640 * k ? (int)(aw / (320 * k)) : 1;
-	cols = cols < 1 ? 1 : cols > 3 ? 3 : cols;
-	int rows = (int)((bottom - cy + gap) / (rowh + gap));
-	rows = rows < 1 ? 1 : rows;
-	int cap = rows * cols;
-	double colw = (aw - (cols - 1) * 10 * k) / cols;
-	if (S.nstrips == 0) {
-		strip_paint(cr, fx + m, cy, colw, rowh, TZ_CREAM, 7, "tag a tanzaku #work to keep it here", k, 0.55);
-		rgb(cr, th->brass, 1.0, 0.5);
-		if (rows > 1) {
-			text(cr, DESK_FONT_UI, "Super+Shift+N writes one", 10.5 * k, false, fx + m + 2,
-				cy + rowh + gap, colw, 0);
+	if (!S.tree || S.niche.width <= 0) {
+		if (S.incense_buf) {
+			wlr_scene_node_set_enabled(&S.incense_buf->node, false);
 		}
 		return;
 	}
-	int total = S.nstrips + S.more;
-	int show = total > cap ? cap - 1 : S.nstrips;
-	show = show > S.nstrips ? S.nstrips : show;
-	for (int i = 0; i < show; i++) {
-		int c = i / rows, r = i % rows;
-		strip_paint(cr, fx + m + c * (colw + 10 * k), cy + r * (rowh + gap), colw, rowh,
-			S.strip_dye[i], S.strip_id[i], S.strip_text[i], k, 1.0);
+	struct desk_buf *b = buf_create(S.niche.width, S.niche.height);
+	incense_paint(b->cr, S.niche.width, S.niche.height, S.k, monotonic_sec() * 1.7);
+	scene_put(&S.incense_buf, S.tree, b, S.niche.x, S.niche.y, NULL);
+	wlr_scene_node_set_enabled(&S.incense_buf->node, true);
+	wlr_scene_node_raise_to_top(&S.incense_buf->node);
+	server_schedule_frames(server);
+}
+
+static int smoke_tick(void *data)
+{
+	(void)data;
+	if (S.lit && S.shown && !still() && S.server) {
+		incense_draw(S.server);
+		wl_event_source_timer_update(S.smoke_timer, SMOKE_MS);
 	}
-	if (show < total) {
-		int c = show / rows, r = show % rows;
-		char more[32];
-		snprintf(more, sizeof more, "+ %d more", total - show);
-		rgb(cr, th->brass, 1.0, 0.6);
-		text(cr, DESK_FONT_UI, more, 11 * k, false, fx + m + c * (colw + 10 * k) + 4,
-			cy + r * (rowh + gap) + (rowh - 14 * k) / 2, colw, 0);
+	return 0;
+}
+
+static void smoke_arm(struct desk_server *server)
+{
+	if (!S.smoke_timer) {
+		S.smoke_timer = wl_event_loop_add_timer(wl_display_get_event_loop(desk_display(server)),
+			smoke_tick, NULL);
+	}
+	if (S.smoke_timer) {
+		wl_event_source_timer_update(S.smoke_timer, S.lit && S.shown && !still() ? SMOKE_MS : 0);
 	}
 }
+
+/* while it burns, the lamp is brought down onto the cabinet: the rest of the screen's desk
+ * in a little more shadow (under the windows: only the desk) */
+static void veil_set(struct desk_server *server, struct wlr_output *out)
+{
+	bool on = S.lit && S.shown && out;
+	for (int i = 0; i < 4; i++) {
+		if (!on) {
+			if (S.veil[i]) {
+				wlr_scene_node_set_enabled(&S.veil[i]->node, false);
+			}
+			continue;
+		}
+		if (!S.veil[i]) {
+			const float c[4] = { 0, 0, 0, 0.30f };
+			S.veil[i] = wlr_scene_rect_create(S.tree, 1, 1, c);
+			if (!S.veil[i]) {
+				continue;
+			}
+		}
+		wlr_scene_node_set_enabled(&S.veil[i]->node, true);
+	}
+	if (!on) {
+		return;
+	}
+	struct wlr_box sb;
+	wlr_output_layout_get_box(desk_layout(server), out, &sb);
+	struct tile_box c = S.st.carcass;
+	struct wlr_box r[4] = {
+		{ sb.x, sb.y, sb.width, c.y - sb.y },
+		{ sb.x, c.y + c.h, sb.width, sb.y + sb.height - c.y - c.h },
+		{ sb.x, c.y, c.x - sb.x, c.h },
+		{ c.x + c.w, c.y, sb.x + sb.width - c.x - c.w, c.h },
+	};
+	for (int i = 0; i < 4; i++) {
+		if (!S.veil[i]) {
+			continue;
+		}
+		int w = r[i].width > 0 ? r[i].width : 0, h = r[i].height > 0 ? r[i].height : 0;
+		wlr_scene_rect_set_size(S.veil[i], w, h);
+		wlr_scene_node_set_position(&S.veil[i]->node, r[i].x, r[i].y);
+		wlr_scene_node_lower_to_bottom(&S.veil[i]->node);
+	}
+}
+
+/* ---- coming in: the bay's doors slide apart over what is in it, once, quickly ---- */
+
+static void door_paint(cairo_t *cr, double w, double h, double k, bool right)
+{
+	wood(cr, 0, 0, w, h, 0.36, 0.22, 0.12, right ? 61u : 60u, false);
+	/* kumiko: a light lattice over it */
+	cairo_set_line_width(cr, 1.2 * k);
+	cairo_set_source_rgba(cr, 0.12, 0.07, 0.03, 0.45);
+	for (double x = w / 4; x < w - 2; x += w / 4) {
+		cairo_move_to(cr, x, 6 * k);
+		cairo_line_to(cr, x, h - 6 * k);
+	}
+	for (double y = h / 6; y < h - 2; y += h / 6) {
+		cairo_move_to(cr, 6 * k, y);
+		cairo_line_to(cr, w - 6 * k, y);
+	}
+	cairo_stroke(cr);
+	bevel(cr, 0, 0, w, h, true, 1.5);
+	double hx = right ? 14 * k : w - 14 * k;
+	cairo_arc(cr, hx, h / 2, 5 * k, 0, 2 * M_PI);
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
+	cairo_fill(cr);
+	cairo_arc(cr, hx, h / 2, 5 * k, 0, 2 * M_PI);
+	rgb(cr, desk_theme_now()->brass, 1, 0.9);
+	cairo_set_line_width(cr, 1.2);
+	cairo_stroke(cr);
+}
+
+static void doors_begin(struct desk_server *server)
+{
+	if (still() || S.doors[0]) {
+		return;
+	}
+	struct wlr_scene_tree *over = desk_over_all(server);
+	if (!over) {
+		return;
+	}
+	int hw = S.st.bay.w / 2 + 2, h = S.st.bay.h + 4;
+	for (int i = 0; i < 2; i++) {
+		struct desk_buf *b = buf_create(hw, h);
+		door_paint(b->cr, hw, h, S.k, i == 1);
+		scene_put(&S.doors[i], over, b, S.st.bay.x - 2 + i * (S.st.bay.w - hw + 4), S.st.bay.y - 2, NULL);
+	}
+	S.doors_at = monotonic_sec();
+	server_schedule_frames(server);
+}
+
+static void doors_tick(struct desk_server *server)
+{
+	if (!S.doors[0]) {
+		return;
+	}
+	double t = (monotonic_sec() - S.doors_at) / ENTER_S;
+	if (t >= 1.0 || !S.shown) {
+		for (int i = 0; i < 2; i++) {
+			wlr_scene_node_destroy(&S.doors[i]->node);
+			S.doors[i] = NULL;
+		}
+		if (S.buf) {
+			wlr_scene_buffer_set_opacity(S.buf, 1.0f);
+		}
+		server_schedule_frames(server);
+		return;
+	}
+	double e = 1.0 - pow(1.0 - t, 3.0);   /* out, quickly, then easing */
+	int hw = S.st.bay.w / 2 + 2;
+	int travel = hw;
+	wlr_scene_node_set_position(&S.doors[0]->node, S.st.bay.x - 2 - (int)lround(travel * e), S.st.bay.y - 2);
+	wlr_scene_node_set_position(&S.doors[1]->node, S.st.bay.x + S.st.bay.w - hw + 2 + (int)lround(travel * e),
+		S.st.bay.y - 2);
+	for (int i = 0; i < 2; i++) {
+		wlr_scene_buffer_set_opacity(S.doors[i], (float)(1.0 - e * e));
+	}
+	if (S.buf) {
+		wlr_scene_buffer_set_opacity(S.buf, (float)(0.35 + 0.65 * e));
+	}
+	server_schedule_frames(server);
+}
+
+/* ---- drawn when what it shows changes ---- */
 
 static void cabinet_hide(void)
 {
 	if (S.tree && S.shown) {
 		wlr_scene_node_set_enabled(&S.tree->node, false);
 	}
+	if (S.shown) {
+		desk_tanzaku_put_by(false);
+	}
 	S.shown = false;
 	S.sig[0] = '\0';
+	if (S.smoke_timer) {
+		wl_event_source_timer_update(S.smoke_timer, 0);
+	}
 }
 
-/* drawn again if what it shows has changed: asked every frame, and nothing is drawn then */
+/* asked every frame: nothing is drawn unless what it shows has changed */
 static void cabinet_update(struct desk_server *server)
 {
 	struct wlr_output *out = NULL;
@@ -1136,6 +1782,16 @@ static void cabinet_update(struct desk_server *server)
 		cabinet_hide();
 		return;
 	}
+	/* the tray as tall as what it holds: the tiling told, and laid out again */
+	struct tray_geo g;
+	tray_geo(&st, &g);
+	if (g.want != S.tray_want) {
+		S.tray_want = g.want;
+		tile_station_tray_want(g.want);
+		desk_tiling_again(server);
+		desk_station_area(server, S.ws, &out, &st);
+		tray_geo(&st, &g);
+	}
 	bool bay_empty = true;
 	for (struct desk_toplevel *v = view_next(server, NULL); v; v = view_next(server, v)) {
 		if (v != S.editor && view_stack(v) == S.ws && view_on_desk(v) && view_screen(v) == out
@@ -1144,13 +1800,17 @@ static void cabinet_update(struct desk_server *server)
 			break;
 		}
 	}
-	long minute = S.lit ? incense_secs() / 60 : -1;
 	char sig[512];
-	snprintf(sig, sizeof sig, "%p %d,%d,%d,%d %d,%d,%d,%d %u %u %u %ld %d %d%d%d%d %d", (void *)out,
-		st.side.x, st.side.y, st.side.w, st.side.h, st.bay.x, st.bay.y, st.bay.w, st.bay.h,
-		desk_theme_gen(), S.plate_gen, S.strips_gen, minute, bay_empty, S.conf.strips,
-		S.conf.incense, S.conf.status, S.lit, S.conf.incense_min);
+	snprintf(sig, sizeof sig, "%p %d,%d,%d,%d %d,%d,%d,%d %d %u %u %u %d %d%d%d%d %d %s %s", (void *)out,
+		st.carcass.x, st.carcass.y, st.carcass.w, st.carcass.h, st.side.x, st.side.y, st.tray.y, st.tray.h,
+		st.editor.w, desk_theme_gen(), S.plate_gen, S.strips_gen, bay_empty, S.conf.strips,
+		S.conf.incense, S.conf.status, S.lit, S.conf.incense_min, S.project, S.conf.editor);
+	long minute = S.lit ? incense_secs() / 60 : -1;
 	if (S.shown && !strcmp(sig, S.sig)) {
+		if (minute != S.minute_drawn) {
+			S.minute_drawn = minute;
+			incense_draw(server);   /* (the stick shorter: its own picture alone) */
+		}
 		return;
 	}
 	struct wlr_scene_tree *parent = desk_on_desk(server);
@@ -1159,7 +1819,8 @@ static void cabinet_update(struct desk_server *server)
 	if (S.tree && S.tree->node.parent != parent) {
 		wlr_scene_node_destroy(&S.tree->node);
 		S.tree = NULL;
-		S.buf = NULL;
+		S.buf = S.incense_buf = NULL;
+		memset(S.veil, 0, sizeof S.veil);
 	}
 	if (!S.tree) {
 		S.tree = wlr_scene_tree_create(parent);
@@ -1170,15 +1831,28 @@ static void cabinet_update(struct desk_server *server)
 	if (low) {
 		wlr_scene_node_lower_to_bottom(&S.tree->node);
 	}
+	bool first = !S.shown;
 	snprintf(S.sig, sizeof S.sig, "%s", sig);
 	S.st = st;
-	int bw = st.side.w + 2 * CAB_PAD, bh = st.side.h + 2 * CAB_PAD;
+	S.k = g.k;
+	int bw = st.carcass.w + 2 * CARCASS_PAD, bh = st.carcass.h + 2 * CARCASS_PAD;
 	struct desk_buf *b = buf_create(bw, bh);
-	double ox = st.side.x - CAB_PAD, oy = st.side.y - CAB_PAD;
-	cabinet_paint(b->cr, &st, ox, oy, bay_empty);
+	double ox = st.carcass.x - CARCASS_PAD, oy = st.carcass.y - CARCASS_PAD;
+	carcass_paint(b->cr, &st, ox, oy, bay_empty, &g);
 	scene_put(&S.buf, S.tree, b, (int)ox, (int)oy, NULL);
+	S.niche = (struct wlr_box){ (int)g.niche.x, (int)g.niche.y, (int)g.niche.w, (int)g.niche.h };
+	S.incense_hit = S.niche;
+	S.minute_drawn = minute;
 	wlr_scene_node_set_enabled(&S.tree->node, true);
 	S.shown = true;
+	incense_draw(server);
+	veil_set(server, out);
+	smoke_arm(server);
+	desk_tanzaku_put_by(S.conf.strips);
+	if (first && S.entering_anim) {
+		S.entering_anim = false;
+		doors_begin(server);
+	}
 	wlr_log(WLR_DEBUG, "workstation: the cabinet drawn, %dx%d", bw, bh);
 	server_schedule_frames(server);
 }
@@ -1237,6 +1911,7 @@ static void ws_tick(struct desk_server *server)
 		}
 	}
 	cabinet_update(server);
+	doors_tick(server);
 }
 
 static void ws_say(struct desk_server *server)
@@ -1287,6 +1962,10 @@ static void ws_screen_changed(struct desk_server *server)
 static void ws_quitting(struct desk_server *server)
 {
 	(void)server;
+	if (S.smoke_timer) {
+		wl_event_source_remove(S.smoke_timer);
+		S.smoke_timer = NULL;
+	}
 	if (S.git_pid > 0) {
 		kill(-S.git_pid, SIGKILL);
 		kill(S.git_pid, SIGKILL);
@@ -1295,6 +1974,24 @@ static void ws_quitting(struct desk_server *server)
 }
 
 /* ---- desk-ctl do workstation ... ---- */
+
+/* a line of status: what a window calls itself, control characters and all, kept to one line */
+static void line_out(FILE *out, const char *name, const char *v)
+{
+	fprintf(out, "%s ", name);
+	for (const unsigned char *p = (const unsigned char *)(v ? v : "-"); *p; p++) {
+		if (*p == '\\') {
+			fputs("\\\\", out);
+		} else if (*p == '\n') {
+			fputs("\\n", out);
+		} else if (*p < 0x20 || *p == 0x7f) {
+			fprintf(out, "\\x%02x", *p);
+		} else {
+			fputc(*p, out);
+		}
+	}
+	fputc('\n', out);
+}
 
 static void box_out(FILE *out, const char *name, struct tile_box b)
 {
@@ -1336,15 +2033,16 @@ static bool ws_ctl(struct desk_server *server, const char *args, FILE *out)
 		fprintf(out, "on %s\n", ws_conf_active(&S.conf) ? "yes" : "no");
 		fprintf(out, "active %s\n", S.active ? "yes" : "no");
 		fprintf(out, "stack %d\n", S.active ? S.ws : 0);
-		fprintf(out, "editor %s\n", ed ? view_title(S.editor) : "-");
+		line_out(out, "editor", ed ? view_title(S.editor) : "-");
 		fprintf(out, "cased %s\n", ed && view_is(S.editor, &desk_thing_workstation) ? "yes" : "no");
-		fprintf(out, "terminal %s\n", S.term_view && alive(server, S.term_view) ? view_title(S.term_view) : "-");
-		fprintf(out, "project %s\n", S.project[0] ? S.project : "-");
-		fprintf(out, "branch %s\n", S.branch[0] ? S.branch : "-");
+		line_out(out, "terminal", S.term_view && alive(server, S.term_view) ? view_title(S.term_view) : "-");
+		line_out(out, "project", S.project[0] ? S.project : "-");
+		line_out(out, "branch", S.branch[0] ? S.branch : "-");
 		fprintf(out, "dirty %s\n", S.dirty < 0 ? "unknown" : S.dirty ? "yes" : "no");
+		fprintf(out, "ahead %d\nbehind %d\n", S.ahead, S.behind);
 		fprintf(out, "strips %d\n", S.nstrips + S.more);
 		for (int i = 0; i < S.nstrips; i++) {
-			fprintf(out, "strip %s\n", S.strip_text[i]);
+			line_out(out, "strip", S.strip_text[i]);
 		}
 		fprintf(out, "incense %s %ld\n", S.lit ? "lit" : "out", incense_secs());
 		fprintf(out, "hushed %s\n", desk_station_hushed() ? "yes" : "no");

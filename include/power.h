@@ -19,6 +19,11 @@ enum desk_power {
  * see desk_sysbus_power_dry) only says it, in the log, and nobody does it. */
 bool desk_power_request(enum desk_power what);
 
+/* shell.conf sleep_plugged = never: want true while on the mains holds logind's sleep
+ * inhibitor (block), false lets go. Called often; it only acts on a change. A Sleep asked
+ * through desk_power_request lets go first and takes it again after waking. */
+void desk_power_sleep_block(bool want);
+
 /* Power saving, as the power-profiles daemon has it: 1 its power-saver
  * profile is on, 0 another, -1 there is no daemon to ask (or no such
  * profile). Set it on, or back to balanced: false if it would not. */

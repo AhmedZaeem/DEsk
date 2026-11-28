@@ -28,12 +28,15 @@ ui_style = redronin
 bind_defaults = redronin
 bind = SUPER+Y exec true
 bind = SUPER+nosuchkey close
+sleep_plugged = never
 EOF
 
 # rr/shelf-perf (3): the case drawn again only where it changed is checked
 # against it drawn whole, and the count of pixels that differ logged
 export DESK_CASE_CHECK=1
-DESK_TEST_NO_POWER=1 desk --headless --size 1600x1000 > /out/desk.log 2>&1 &
+# (on the mains, as DESK_IDLE_TEST_MAINS says, with sleep_plugged = never: the sleep block is
+# only said, never taken -- a test desk holds nothing of logind's)
+DESK_IDLE_TEST_MAINS=1 DESK_TEST_NO_POWER=1 desk --headless --size 1600x1000 > /out/desk.log 2>&1 &
 desk_pid=$!
 i=0
 while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 600 ]; do
@@ -57,6 +60,10 @@ wait_windows() {
 sleep 8
 grep -q 'bind = SUPER+nosuchkey' /out/desk.log 2>/dev/null; grep -q 'no key called "nosuchkey"' /out/desk.log \
 	&& pass "a bad bind is reported in the log" || fail "bad bind not reported"
+grep -q "power: would hold logind's sleep block on the mains (DESK_TEST_NO_POWER)" /out/desk.log \
+	&& ! grep -q 'sleep blocked (sleep_plugged' /out/desk.log \
+	&& pass "sleep_plugged = never on the mains: a test desk only says it would block sleep" \
+	|| fail "sleep_plugged: $(grep 'power:' /out/desk.log | head -3)"
 q | grep -q '"binds":[1-9]' && pass "binds loaded: $(q | grep -o '"binds":[0-9]*')" || fail "no binds"
 q | grep -q '"enso":1,' && pass "an empty stack 1 shows the enso" || fail "enso at start: $(q | grep -o '"enso":[0-9]*')"
 

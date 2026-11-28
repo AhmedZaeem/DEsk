@@ -19,6 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <time.h>
 #include <sys/wait.h>
 
 #ifdef DESK_HAVE_POST
@@ -47,11 +49,118 @@ static bool power_dry(enum desk_power what)
 	return true;
 }
 
+/* ---- sleep_plugged = never: no sleep on the mains ----
+ *
+ * While the machine is on the mains, the desk holds logind's sleep inhibitor
+ * in block mode (one fd: closing it lets go), so nothing -- an idle timer, the
+ * lid, another program -- puts it to sleep. Off the mains it is let go. An
+ * explicit Sleep (the power tray, the console's seal, the suspend action)
+ * lets go of it first, asks, and takes it again once the machine has slept and
+ * woken (CLOCK_BOOTTIME has gone on further than CLOCK_MONOTONIC: the one
+ * counts the sleep, the other does not), or after a minute if it never slept.
+ * A desk being tried never takes one (desk_sysbus_power_dry, a test bus). */
+static int g_block_fd = -1;
+static bool g_block_waking;     /* let go for a Sleep asked for: not taken again till after it */
+static double g_block_slept0;   /* boottime - monotonic when it was asked */
+static double g_block_asked;    /* monotonic, then */
+
+static double clk(clockid_t c)
+{
+	struct timespec ts;
+	clock_gettime(c, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void block_drop(void)
+{
+	if (g_block_fd >= 0) {
+		close(g_block_fd);
+		g_block_fd = -1;
+		fprintf(stderr, "power: sleep allowed again (the block let go)\n");
+	}
+}
+
+#ifdef DESK_HAVE_POST
+static void block_take(void)
+{
+	if (g_block_fd >= 0) {
+		return;
+	}
+	const char *why = desk_sysbus_power_dry();
+	if (why || desk_sysbus_test_address()) {
+		static bool said;
+		if (!said) {
+			said = true;
+			fprintf(stderr, "power: would hold logind's sleep block on the mains (%s)\n",
+				why ? why : "a test bus");
+		}
+		return;
+	}
+	sd_bus *bus = NULL;
+	if (desk_sysbus_connect(&bus, true) < 0) {
+		return;
+	}
+	sd_bus_error err = SD_BUS_ERROR_NULL;
+	sd_bus_message *reply = NULL;
+	int r = sd_bus_call_method(bus, "org.freedesktop.login1", "/org/freedesktop/login1",
+		"org.freedesktop.login1.Manager", "Inhibit", &err, &reply, "ssss", "sleep", "DEsk",
+		"On the mains (sleep_plugged = never)", "block");
+	int fd = -1;
+	if (r >= 0 && sd_bus_message_read(reply, "h", &fd) >= 0 && fd >= 0) {
+		g_block_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);   /* (the message's own goes with it) */
+	}
+	if (g_block_fd >= 0) {
+		fprintf(stderr, "power: on the mains: sleep blocked (sleep_plugged = never)\n");
+	} else {
+		fprintf(stderr, "power: logind would not take a sleep block: %s\n",
+			err.message ? err.message : strerror(-r));
+	}
+	sd_bus_error_free(&err);
+	sd_bus_message_unref(reply);
+	sd_bus_unref(bus);
+}
+#else
+static void block_take(void)
+{
+}
+#endif
+
+void desk_power_sleep_block(bool want)
+{
+	if (g_block_waking) {
+		double slept = clk(CLOCK_BOOTTIME) - clk(CLOCK_MONOTONIC) - g_block_slept0;
+		if (slept < 1.0 && clk(CLOCK_MONOTONIC) - g_block_asked < 60.0) {
+			return;   /* (not slept yet: the Sleep asked for is still to come) */
+		}
+		g_block_waking = false;
+	}
+	if (want) {
+		block_take();
+	} else {
+		block_drop();
+	}
+}
+
+/* before a Sleep asked for: let go, to be taken again after it */
+static void block_for_sleep(void)
+{
+	if (g_block_fd < 0) {
+		return;
+	}
+	block_drop();
+	g_block_waking = true;
+	g_block_slept0 = clk(CLOCK_BOOTTIME) - clk(CLOCK_MONOTONIC);
+	g_block_asked = clk(CLOCK_MONOTONIC);
+}
+
 #ifdef DESK_HAVE_POST
 bool desk_power_request(enum desk_power what)
 {
 	if (power_dry(what)) {
 		return true;
+	}
+	if (what == DESK_POWER_SUSPEND) {
+		block_for_sleep();
 	}
 	sd_bus *bus = NULL;
 	if (desk_sysbus_connect(&bus, true) < 0) {
@@ -152,6 +261,9 @@ bool desk_power_request(enum desk_power what)
 {
 	if (power_dry(what)) {
 		return true;
+	}
+	if (what == DESK_POWER_SUSPEND) {
+		block_for_sleep();
 	}
 	if (desk_sysbus_test_address() || desk_sysbus_no_power()) {
 		/* a desk under test: never the machine's own systemctl */

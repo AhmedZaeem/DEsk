@@ -322,6 +322,7 @@ struct shell_conf {
 	bool weather;               /* the door out in the real weather (asked for) */
 	int screen_off;             /* minutes untouched before the screen goes dark; 0 never */
 	int screen_off_plugged;     /* the same on the mains: minutes, 0 never, -1 as screen_off */
+	bool sleep_plugged_never;   /* sleep_plugged = never: logind's sleep blocked on the mains */
 	int ws_switch;              /* going between stacks: enum desk_wstrans_kind, -1 each in turn */
 	bool storm;                 /* lightning outside the window behind the desk, now and then */
 	int focus_follows;          /* the keys to the window under the pointer: 0 no, 1 yes, 2 and raised */
@@ -14395,6 +14396,7 @@ static void shell_conf_defaults(struct shell_conf *c)
 	c->weather = true;
 	c->screen_off = 10;
 	c->screen_off_plugged = 0;
+	c->sleep_plugged_never = false;   /* (Red Ronin's shell.conf says never) */
 	c->storm = true;
 	c->night_dark = 60;
 	c->rain_volume = 60;
@@ -14819,6 +14821,17 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 				"not \"%s\"", path, val);
 		}
 #endif
+		return true;
+	}
+	if (!strcmp(key, "sleep_plugged")) {
+		/* never: on the mains nothing puts the machine to sleep but a Sleep asked for */
+		if (!strcasecmp(val, "never") || !strcasecmp(val, "no")) {
+			c->sleep_plugged_never = true;
+		} else if (!strcasecmp(val, "allow") || !strcasecmp(val, "yes")) {
+			c->sleep_plugged_never = false;
+		} else {
+			wlr_log(WLR_ERROR, "%s: sleep_plugged is never or allow, not \"%s\"", path, val);
+		}
 		return true;
 	}
 	if (!strcmp(key, "screen_off_plugged")) {
@@ -21950,6 +21963,8 @@ static bool clock_axis(struct desk_server *server, const struct wlr_pointer_axis
 /* Once a tick: what the machine is drawing, the input method, the tray
  * and what is playing. The tick comes ten times a second while the shelf is up; the
  * record of what was drawn is a second at a time all the same. */
+static bool idle_on_mains(void);
+
 static void clock_tick(struct desk_server *server)
 {
 	struct desk_supply *s = &server->clk.supply;
@@ -21965,6 +21980,8 @@ static void clock_tick(struct desk_server *server)
 			server->idle_mains = mains;
 			idle_rearm(server);
 		}
+		/* sleep_plugged = never: logind's sleep block held while on the mains (power.c) */
+		desk_power_sleep_block(server->conf.sleep_plugged_never && idle_on_mains());
 		if (s->draw_w >= 0.0) {
 			server->clk.hist[server->clk.hist_at] = (float)s->draw_w;
 			server->clk.hist_at = (server->clk.hist_at + 1) % 3600;

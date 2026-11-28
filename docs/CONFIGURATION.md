@@ -124,6 +124,8 @@ desk-mat where                             # where the prints and their file are
 | --- | --- | --- | --- |
 | `screen_off` | `never`, or minutes (`1` to `1440`) | `10` | Minutes untouched before the screen goes dark. |
 | `lock_on_screen_off` | `yes`, `no` | `yes` | Lock (the front door) when it does. |
+| `screen_off_plugged` | `never`, `same`, or minutes | `never` | The same on the mains (a machine with a battery, plugged in): `same` is as `screen_off`. |
+| `sleep_plugged` | `never`, `allow` | `allow` | `never`: while the machine is on the mains, DEsk holds logind's sleep inhibitor in block mode, so neither an idle timer, the lid nor another program puts it to sleep; on the battery it lets go. A Sleep asked for (the power tray, the Control Panel's seal, the `suspend` action) lets go first and takes it again after waking. A desk under test (`DESK_TEST_NO_POWER`, `DESK_POWER_DRY`, a test bus) only says so in its log. Red Ronin's shell.conf has `never`. |
 
 A key or the mouse lights the screen again. Some monitors say they have been
 unplugged when they go to sleep (an HDMI or DisplayPort monitor dropping its

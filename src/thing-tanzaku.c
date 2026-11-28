@@ -641,6 +641,8 @@ static void idle_soon(void)
 	}
 }
 
+static bool g_put_by;   /* rr/workstation: put by while the workstation is up */
+
 /* Is it there, and are there pictures to show? (Red Ronin's look only.) */
 static bool ready(struct desk_server *server)
 {
@@ -660,9 +662,21 @@ static bool ready(struct desk_server *server)
 	}
 	if (on != T.on) {
 		T.on = on;
-		wlr_scene_node_set_enabled(&T.tree->node, on);
+		wlr_scene_node_set_enabled(&T.tree->node, on && !g_put_by);
 	}
 	return on;
+}
+
+/* rr/workstation: put by while the workstation's tray shows them (thing.h) */
+void desk_tanzaku_put_by(bool by)
+{
+	if (by == g_put_by) {
+		return;
+	}
+	g_put_by = by;
+	if (T.tree) {
+		wlr_scene_node_set_enabled(&T.tree->node, T.on && !by);
+	}
 }
 
 /* ---- writing on one -------------------------------------------------- */
@@ -1655,7 +1669,7 @@ static void carry_end(void)
 
 static bool tz_hand_down(struct desk_server *server, uint32_t button)
 {
-	if (!ready(server)) {
+	if (!ready(server) || g_put_by) {   /* (rr/workstation: put by, not to be found) */
 		if (T.edit) {
 			edit_end();
 		}
@@ -1740,7 +1754,7 @@ static enum desk_thing_hold tz_drag(struct desk_server *server)
 
 static bool tz_hand_here(struct desk_server *server)
 {
-	if (!T.tree || !T.on || desk_busy(server) || desk_window_under(server)) {
+	if (!T.tree || !T.on || g_put_by || desk_busy(server) || desk_window_under(server)) {
 		return false;
 	}
 	struct wlr_cursor *c = desk_cursor(server);

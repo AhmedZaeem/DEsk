@@ -393,5 +393,10 @@ bool view_dialog_like(const struct desk_toplevel *view);
 void view_reconsider(struct desk_toplevel *view);
 /* On the whole screen, or opened out. */
 bool view_maps_whole(const struct desk_toplevel *view);
+/* The tiling laid out again (a layout's own measure has changed). */
+void desk_tiling_again(struct desk_server *server);
+/* rr/workstation: the tanzaku on the desk put away while the workstation's tray has the work
+ * ones (thing-tanzaku.c), and out again. */
+void desk_tanzaku_put_by(bool by);
 
 #endif

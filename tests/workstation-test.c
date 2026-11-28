@@ -93,7 +93,7 @@ int main(void)
 
 	char root[1200], br[128];
 	snprintf(p, sizeof p, "%s/Projects/inkstone/src", home);
-	CHECK(ws_git_root(p, root, sizeof root) && strstr(root, "/Projects/inkstone") && !strstr(root, "/src"),
+	CHECK(ws_git_root(p, home, root, sizeof root) && strstr(root, "/Projects/inkstone") && !strstr(root, "/src"),
 		"git root: %s", root);
 	CHECK(ws_git_branch(root, br, sizeof br) && !strcmp(br, "rr/workstation"), "branch: %s", br);
 	snprintf(p, sizeof p, "%s/elsewhere/wt", home);
@@ -109,6 +109,34 @@ int main(void)
 	CHECK(!ws_strip_is_work("homework due", "work", out, sizeof out), "homework is not #work");
 	CHECK(!ws_strip_is_work("#workout", "work", out, sizeof out), "#workout is not #work");
 	CHECK(!ws_strip_is_work("buy rice", "work", out, sizeof out), "not work");
+
+	/* a dotfiles repository at home is no project's, and git is not asked past home */
+	snprintf(p, sizeof p, "%s/.git", home); mkdir(p, 0700);
+	snprintf(p, sizeof p, "%s/AndroidStudioProjects/Ledger", home);
+	CHECK(!ws_git_root(p, home, root, sizeof root), "not ~'s repository: %s", root);
+	snprintf(p, sizeof p, "%s/Projects/inkstone", home);
+	CHECK(ws_git_trusted(p, home, NULL), "a plain repository in home is asked");
+	CHECK(!ws_git_trusted(p, "/nonexistent-home", NULL), "outside home and the project folders: not");
+	snprintf(extra, sizeof extra, "%s/Projects", home);
+	CHECK(ws_git_trusted(p, "/nonexistent-home", extra), "in workstation_projects: asked");
+	snprintf(p, sizeof p, "%s/Projects/inkstone/.git/config", home);
+	put(p, "[core]\n\tfsmonitor = ./run-me.sh\n");
+	snprintf(p, sizeof p, "%s/Projects/inkstone", home);
+	CHECK(!ws_git_trusted(p, home, NULL), "fsmonitor in its config: never asked");
+	snprintf(p, sizeof p, "%s/Projects/inkstone/.git/config", home);
+	put(p, "[filter \"x\"]\n\tclean = evil\n");
+	snprintf(p, sizeof p, "%s/Projects/inkstone", home);
+	CHECK(!ws_git_trusted(p, home, NULL), "a filter: never asked");
+	{
+		static const char st[] = "# branch.oid abc\0# branch.head main\0# branch.ab +2 -1\0";
+		bool dirty;
+		int ah, be;
+		ws_git_status_parse(st, sizeof st - 1, &dirty, &ah, &be);
+		CHECK(!dirty && ah == 2 && be == 1, "clean, 2 ahead 1 behind");
+		static const char st2[] = "# branch.head main\0001 .M N... 100644 100644 100644 a b main.c\0";
+		ws_git_status_parse(st2, sizeof st2 - 1, &dirty, &ah, &be);
+		CHECK(dirty && ah == 0 && be == 0, "changes, no upstream");
+	}
 
 	ws_elapsed(65, out, sizeof out);
 	CHECK(!strcmp(out, "1:05"), "elapsed %s", out);

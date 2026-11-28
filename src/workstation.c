@@ -357,11 +357,36 @@ bool ws_project_from_title(const char *title, const char *home, const char *extr
 
 /* ---- git, read and not run ------------------------------------------ */
 
-bool ws_git_root(const char *dir, char *out, size_t n)
+/* is a under b (b itself not), path by path */
+static bool under(const char *a, const char *b)
+{
+	size_t n = strlen(b);
+	while (n > 1 && b[n - 1] == '/') {
+		n--;
+	}
+	return n > 0 && !strncmp(a, b, n) && a[n] == '/' && a[n + 1] != '\0';
+}
+
+static bool same_dir(const char *a, const char *b)
+{
+	size_t na = strlen(a), nb = strlen(b);
+	while (na > 1 && a[na - 1] == '/') {
+		na--;
+	}
+	while (nb > 1 && b[nb - 1] == '/') {
+		nb--;
+	}
+	return na == nb && !strncmp(a, b, na);
+}
+
+bool ws_git_root(const char *dir, const char *home, char *out, size_t n)
 {
 	char at[WS_PATH], probe[WS_PATH + 8];
 	snprintf(at, sizeof at, "%s", dir ? dir : "");
 	for (int up = 0; at[0] && up < 8; up++) {
+		if (home && home[0] && (same_dir(at, home) || under(home, at))) {
+			break;   /* home, or over it: no further */
+		}
 		snprintf(probe, sizeof probe, "%s/.git", at);
 		struct stat st;
 		if (stat(probe, &st) == 0) {
@@ -431,6 +456,110 @@ bool ws_git_branch(const char *root, char *out, size_t n)
 		return false;
 	}
 	return out[0] != '\0';
+}
+
+bool ws_git_trusted(const char *root, const char *home, const char *extra)
+{
+	if (!root || !root[0]) {
+		return false;
+	}
+	bool inside = home && home[0] && under(root, home);
+	for (const char *e = extra; !inside && e && *e;) {
+		const char *c = strchr(e, ':');
+		size_t len = c ? (size_t)(c - e) : strlen(e);
+		char d[WS_PATH];
+		if (len > 0 && len < sizeof d) {
+			memcpy(d, e, len);
+			d[len] = '\0';
+			if (d[0] == '~' && d[1] == '/' && home) {
+				char d2[WS_PATH];
+				snprintf(d2, sizeof d2, "%s%s", home, d + 1);
+				snprintf(d, sizeof d, "%s", d2);
+			}
+			inside = d[0] == '/' && (under(root, d) || same_dir(root, d));
+		}
+		e += len + (c ? 1 : 0);
+	}
+	if (!inside) {
+		return false;
+	}
+	/* its config, wherever .git says it is */
+	char path[WS_PATH + 32], line[WS_PATH], gitdir[WS_PATH + 16];
+	snprintf(path, sizeof path, "%s/.git", root);
+	struct stat st;
+	if (stat(path, &st) != 0) {
+		return false;
+	}
+	if (S_ISDIR(st.st_mode)) {
+		snprintf(gitdir, sizeof gitdir, "%s", path);
+	} else {
+		FILE *f = fopen(path, "r");
+		bool ok = f && fgets(line, sizeof line, f) && !strncmp(line, "gitdir: ", 8);
+		if (f) {
+			fclose(f);
+		}
+		if (!ok) {
+			return false;
+		}
+		line[strcspn(line, "\r\n")] = '\0';
+		if (line[8] == '/') {
+			snprintf(gitdir, sizeof gitdir, "%s", line + 8);
+		} else {
+			snprintf(gitdir, sizeof gitdir, "%s/%s", root, line + 8);
+		}
+	}
+	static const char *const BAD[] = { "fsmonitor", "hookspath", "[filter", "[include",
+		"untrackedcache", "[core \"", "worktree", "attributesfile", "excludesfile",
+		"sshcommand", "askpass", "[credential", "[url", "gitproxy" };
+	const char *names[] = { "config", "config.worktree" };
+	for (size_t k = 0; k < 2; k++) {
+		snprintf(path, sizeof path, "%s/%s", gitdir, names[k]);
+		FILE *f = fopen(path, "r");
+		if (!f) {
+			continue;
+		}
+		bool bad = false;
+		while (!bad && fgets(line, sizeof line, f)) {
+			for (char *p = line; *p; p++) {
+				*p = (char)tolower((unsigned char)*p);
+			}
+			char *p = line;
+			while (*p == ' ' || *p == '\t') {
+				p++;
+			}
+			for (size_t i = 0; !bad && i < sizeof BAD / sizeof BAD[0]; i++) {
+				bad = strstr(p, BAD[i]) != NULL;
+			}
+		}
+		fclose(f);
+		if (bad) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void ws_git_status_parse(const char *buf, size_t n, bool *dirty, int *ahead, int *behind)
+{
+	*dirty = false;
+	*ahead = *behind = 0;
+	size_t i = 0;
+	while (i < n) {
+		const char *rec = buf + i;
+		size_t len = strnlen(rec, n - i);
+		if (len > 0) {
+			if (rec[0] == '#') {
+				int a, b;
+				if (sscanf(rec, "# branch.ab +%d -%d", &a, &b) == 2) {
+					*ahead = a;
+					*behind = b;
+				}
+			} else {
+				*dirty = true;
+			}
+		}
+		i += len + 1;
+	}
 }
 
 /* ---- the strips that are work --------------------------------------- */

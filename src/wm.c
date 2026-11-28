@@ -43032,6 +43032,12 @@ bool view_maps_whole(const struct desk_toplevel *view)
 {
 	return view->fullscreen || view->maximized;
 }
+
+void desk_tiling_again(struct desk_server *server)
+{
+	server->tile_sig = 0;
+	server_schedule_frames(server);
+}
 /* ---- end rr/workstation ---- */
 
 /* rr/tanzaku: a window (or a fullscreen one, or an X window over all) over the desk at x, y

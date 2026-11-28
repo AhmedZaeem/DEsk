@@ -55,8 +55,17 @@ const char *ws_editor_label(const char *editor);
 bool ws_project_from_title(const char *title, const char *home, const char *extra, char *out,
 	size_t n);
 /* The top of the git work tree dir is in (it, or a folder over it, with a .git): false
- * if none within 8 folders. */
-bool ws_git_root(const char *dir, char *out, size_t n);
+ * if none within 8 folders. It never goes up to home or past it: a repository of dotfiles
+ * at ~ is nobody's project. */
+bool ws_git_root(const char *dir, const char *home, char *out, size_t n);
+/* Is git to be asked about this work tree at all: under home or one of extra (':' between),
+ * and its .git/config saying nothing that makes `git status` run a program of the repository's
+ * choosing (fsmonitor, hooks, filters, includes, an untracked cache)? A downloaded repository
+ * is not trusted with a command run every few seconds. */
+bool ws_git_trusted(const char *root, const char *home, const char *extra);
+/* What `git status --porcelain=v2 --branch -z` said: changes (a line that is not a header),
+ * and how far ahead of and behind its upstream ("# branch.ab +A -B"; 0 without one). */
+void ws_git_status_parse(const char *buf, size_t n, bool *dirty, int *ahead, int *behind);
 /* The branch checked out there ("main"), or the commit's first 7 when detached: read
  * from .git/HEAD (or the gitdir a .git file names), no git run. */
 bool ws_git_branch(const char *root, char *out, size_t n);

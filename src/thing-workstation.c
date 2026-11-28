@@ -80,6 +80,7 @@ static struct {
 	char title_seen[512];
 	char project[WS_PATH], root[WS_PATH], branch[128];
 	int dirty;                   /* -1 not known, 0 clean, 1 changes */
+	int ahead, behind;           /* of its upstream */
 	pid_t git_pid;
 	int git_fd;
 	size_t git_bytes;
@@ -290,7 +291,11 @@ static bool terminal_find(struct desk_server *server)
 
 /* ---- the plate: the project, its branch, whether it has changes ---- */
 
-static void git_done(void)
+#define GIT_OUT_MAX 65536
+
+static char g_git_out[GIT_OUT_MAX];
+
+static void git_done(bool killed)
 {
 	if (S.git_src) {
 		wl_event_source_remove(S.git_src);
@@ -306,9 +311,19 @@ static void git_done(void)
 		while ((r = waitpid(S.git_pid, &st, 0)) < 0 && errno == EINTR) {
 			;
 		}
-		int was = S.dirty;
-		S.dirty = r == S.git_pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 ? S.git_bytes > 0 : -1;
-		if (was != S.dirty) {
+		int was = S.dirty, wa = S.ahead, wb = S.behind;
+		bool ok = !killed && r == S.git_pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+		if (ok) {
+			bool dirty;
+			size_t n = S.git_bytes < GIT_OUT_MAX ? S.git_bytes : GIT_OUT_MAX;
+			ws_git_status_parse(g_git_out, n, &dirty, &S.ahead, &S.behind);
+			/* (more than it keeps: changes, whatever the rest says) */
+			S.dirty = dirty || S.git_bytes > GIT_OUT_MAX;
+		} else {
+			S.dirty = -1;
+			S.ahead = S.behind = 0;
+		}
+		if (was != S.dirty || wa != S.ahead || wb != S.behind) {
 			S.plate_gen++;
 		}
 		S.git_pid = 0;
@@ -318,10 +333,14 @@ static void git_done(void)
 static int git_readable(int fd, uint32_t mask, void *data)
 {
 	(void)data;
-	char buf[4096];
 	for (;;) {
+		char buf[4096];
 		ssize_t r = read(fd, buf, sizeof buf);
 		if (r > 0) {
+			if (S.git_bytes < GIT_OUT_MAX) {
+				size_t k = GIT_OUT_MAX - S.git_bytes < (size_t)r ? GIT_OUT_MAX - S.git_bytes : (size_t)r;
+				memcpy(g_git_out + S.git_bytes, buf, k);
+			}
 			S.git_bytes += (size_t)r;
 			continue;
 		}
@@ -330,17 +349,25 @@ static int git_readable(int fd, uint32_t mask, void *data)
 		}
 		break;
 	}
-	git_done();
+	git_done(false);
 	server_schedule_frames(S.server);
 	return 0;
 }
 
+/* `git status`, and nothing else git can do, of a work tree it is safe to ask about: its own
+ * config may not run anything (ws_git_trusted), and what could run is turned off here too --
+ * fsmonitor, the untracked cache, hooks, the system's and the user's config, submodules,
+ * prompts, optional locks -- in an environment of a few words. Its own process group: given
+ * up on after GIT_GIVE_UP_S, all of it is killed and reaped then and there. */
 static void git_poll(struct desk_server *server)
 {
 	double now = monotonic_sec();
 	if (S.git_pid > 0) {
 		if (now - S.git_started > GIT_GIVE_UP_S) {
-			kill(S.git_pid, SIGKILL);   /* (reaped as its pipe closes) */
+			wlr_log(WLR_INFO, "workstation: git status took too long: killed");
+			kill(-S.git_pid, SIGKILL);
+			kill(S.git_pid, SIGKILL);
+			git_done(true);
 		}
 		return;
 	}
@@ -348,6 +375,13 @@ static void git_poll(struct desk_server *server)
 		return;
 	}
 	S.git_at = now;
+	if (!ws_git_trusted(S.root, home_dir(), S.conf.projects)) {
+		if (S.dirty != -1) {
+			S.dirty = -1;
+			S.plate_gen++;
+		}
+		return;
+	}
 	int fds[2];
 	if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) {
 		return;
@@ -360,12 +394,31 @@ static void git_poll(struct desk_server *server)
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
 	posix_spawn_file_actions_addclosefrom_np(&fa, 3);
 #endif
-	char *argv[] = { (char *)"git", (char *)"--no-optional-locks", (char *)"-C", S.root,
-		(char *)"status", (char *)"--porcelain", (char *)"-z", (char *)"--ignore-submodules=dirty",
-		NULL };
+	posix_spawnattr_t at;
+	posix_spawnattr_init(&at);
+	sigset_t none;
+	sigemptyset(&none);
+	posix_spawnattr_setsigmask(&at, &none);
+	posix_spawnattr_setpgroup(&at, 0);
+	posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK);
+	char *argv[] = { (char *)"git", (char *)"--no-optional-locks",
+		(char *)"-c", (char *)"core.fsmonitor=false", (char *)"-c", (char *)"core.untrackedCache=false",
+		(char *)"-c", (char *)"core.hooksPath=/dev/null", (char *)"-c", (char *)"core.useBuiltinFSMonitor=false",
+		(char *)"-c", (char *)"status.submoduleSummary=false",
+		(char *)"-C", S.root, (char *)"status", (char *)"--porcelain=v2", (char *)"--branch", (char *)"-z",
+		(char *)"--untracked-files=no", (char *)"--ignore-submodules=all", NULL };
+	char e_path[1024], e_home[WS_PATH + 8];
+	const char *path = getenv("PATH");
+	snprintf(e_path, sizeof e_path, "PATH=%s", path && path[0] ? path : "/usr/local/bin:/usr/bin:/bin");
+	snprintf(e_home, sizeof e_home, "HOME=%s", home_dir());
+	char *envp[] = { e_path, e_home, (char *)"LC_ALL=C", (char *)"GIT_CONFIG_NOSYSTEM=1",
+		(char *)"GIT_CONFIG_GLOBAL=/dev/null", (char *)"GIT_OPTIONAL_LOCKS=0",
+		(char *)"GIT_TERMINAL_PROMPT=0", (char *)"GIT_ASKPASS=/bin/false",
+		(char *)"GIT_NO_REPLACE_OBJECTS=1", NULL };
 	pid_t pid = 0;
-	int e = posix_spawnp(&pid, "git", &fa, NULL, argv, environ);
+	int e = posix_spawnp(&pid, "git", &fa, &at, argv, envp);
 	posix_spawn_file_actions_destroy(&fa);
+	posix_spawnattr_destroy(&at);
 	close(fds[1]);
 	if (e != 0) {
 		close(fds[0]);
@@ -403,7 +456,7 @@ static void project_refresh(struct desk_server *server, bool force)
 			}
 		}
 	}
-	ws_git_root(proj, root, sizeof root);
+	ws_git_root(proj, home_dir(), root, sizeof root);
 	if (strcmp(proj, S.project) || strcmp(root, S.root)) {
 		snprintf(S.project, sizeof S.project, "%s", proj);
 		snprintf(S.root, sizeof S.root, "%s", root);
@@ -1235,8 +1288,9 @@ static void ws_quitting(struct desk_server *server)
 {
 	(void)server;
 	if (S.git_pid > 0) {
+		kill(-S.git_pid, SIGKILL);
 		kill(S.git_pid, SIGKILL);
-		git_done();
+		git_done(true);
 	}
 }
 

@@ -78,6 +78,8 @@ void tile_arrange_shape(enum tile_layout layout, struct tile_box area, int n, do
  * keeps them nearer square) over the tray (the task strips, the incense, the status
  * plate). With one sheet the bay is there, empty. */
 struct tile_station {
+	struct tile_box carcass; /* the whole cabinet: cornice, rails, plinth and all */
+	int cornice, plinth;     /* its rail along the top (the nameboard's) and its foot */
 	struct tile_box editor;  /* the first sheet's tile */
 	struct tile_box side;    /* the whole cabinet beside (or under) it */
 	struct tile_box bay;     /* in it, where the other sheets lie */
@@ -87,6 +89,9 @@ struct tile_station {
 /* area as tile_arrange_shape has it (gap_out round its edge); out gets n boxes */
 void tile_station_arrange(struct tile_box area, int n, double ratio, int gap_in, int gap_out,
 	struct tile_box *out, struct tile_station *st);
+/* The tray's height the workstation wants, sized to what it holds (0: a share of the
+ * cabinet); held under half of the cabinet whatever is asked. */
+void tile_station_tray_want(int px);
 /* the editor's share the workstation starts with */
 #define TILE_STATION_RATIO 0.70
 /* ---- end rr/workstation ---- */

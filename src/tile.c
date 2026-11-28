@@ -286,15 +286,30 @@ static int clampi(int v, int lo, int hi)
 	return v < lo ? lo : v > hi ? hi : v;
 }
 
+static int g_tray_want;
+
+void tile_station_tray_want(int px)
+{
+	g_tray_want = px < 0 ? 0 : px;
+}
+
 void tile_station_arrange(struct tile_box area, int n, double ratio, int gap_in, int gap_out,
 	struct tile_box *out, struct tile_station *st)
 {
-	int gap = gap_in < 0 ? 0 : gap_in;
 	int eg = gap_out < 0 ? 0 : gap_out;
 	eg = eg * 2 >= area.w || eg * 2 >= area.h ? 0 : eg;
-	struct tile_box b = { area.x + eg, area.y + eg, at_least_1(area.w - 2 * eg),
-		at_least_1(area.h - 2 * eg) };
 	struct tile_station s;
+	s.carcass = (struct tile_box){ area.x + eg, area.y + eg, at_least_1(area.w - 2 * eg),
+		at_least_1(area.h - 2 * eg) };
+	/* the carcass round it all: a cornice rail along the top for the nameboard, a plinth
+	 * at its foot, a rail down each side, a stile between the editor and the cabinet */
+	struct tile_box c = s.carcass;
+	s.cornice = clampi(c.h / 45, 18, 28);
+	s.plinth = clampi(c.h / 90, 10, 16);
+	int rail = clampi(c.w / 240, 6, 10);
+	struct tile_box b = { c.x + rail, c.y + s.cornice, at_least_1(c.w - 2 * rail),
+		at_least_1(c.h - s.cornice - s.plinth) };
+	int gap = gap_in < 12 ? 12 : gap_in;
 	s.portrait = b.h > b.w;
 	ratio = clamp_ratio(ratio);
 	if (!s.portrait) {
@@ -316,9 +331,10 @@ void tile_station_arrange(struct tile_box area, int n, double ratio, int gap_in,
 		s.side = (struct tile_box){ b.x, b.y + eh + gap, b.w, at_least_1(room - eh) };
 	}
 	/* the cabinet's lip round the bay, and the tray along its foot */
-	int lip = clampi((s.portrait ? s.side.h : s.side.w) / 48, 6, 12);
-	int th = s.portrait ? clampi(s.side.h * 34 / 100, 150, 260) : clampi(s.side.h * 36 / 100, 220, 420);
-	th = th > s.side.h / 2 ? s.side.h / 2 : th;
+	int lip = clampi((s.portrait ? s.side.h : s.side.w) / 40, 10, 16);
+	int th = g_tray_want > 0 ? g_tray_want
+		: s.portrait ? clampi(s.side.h * 34 / 100, 150, 260) : clampi(s.side.h * 36 / 100, 220, 420);
+	th = th > s.side.h * 45 / 100 ? s.side.h * 45 / 100 : th;
 	s.tray = (struct tile_box){ s.side.x, s.side.y + s.side.h - th, s.side.w, th };
 	s.bay = (struct tile_box){ s.side.x + lip, s.side.y + lip, at_least_1(s.side.w - 2 * lip),
 		at_least_1(s.side.h - th - 2 * lip) };

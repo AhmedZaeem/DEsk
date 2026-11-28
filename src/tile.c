@@ -2167,11 +2167,43 @@ bool tile_rule_matches(const struct tile_rule *r, const char *app_id, const char
 bool tile_rules_for(const struct tile_rule *rules, int n, const char *app_id, const char *title,
 	struct tile_rule *m)
 {
+	const char *ids[1] = { app_id };
+	return tile_rules_for_ids(rules, n, ids, 1, title, m);
+}
+
+/* rr/tile2: a rule's app_id: matches any of the names a window goes by --
+ * its Wayland app_id, its X11 class and instance, its desktop file's id --
+ * as a Hyprland class: does (kitty --class kitty-float has no desktop file:
+ * matched by the desktop id alone, its rule never matched) */
+static bool rule_matches_ids(const struct tile_rule *r, const char *const *ids, int nids,
+	const char *title)
+{
+	if ((!r->app_id[0] && !r->title[0]) || !pat_match(r->title, title)) {
+		return false;
+	}
+	if (!r->app_id[0]) {
+		return true;
+	}
+	bool any = false;
+	for (int i = 0; i < nids; i++) {
+		if (ids[i] && ids[i][0]) {
+			any = true;
+			if (pat_match(r->app_id, ids[i])) {
+				return true;
+			}
+		}
+	}
+	return !any && pat_match(r->app_id, "");   /* (a window with no name at all) */
+}
+
+bool tile_rules_for_ids(const struct tile_rule *rules, int n, const char *const *ids, int nids,
+	const char *title, struct tile_rule *m)
+{
 	memset(m, 0, sizeof *m);
 	bool any = false;
 	for (int i = 0; i < n; i++) {
 		const struct tile_rule *r = &rules[i];
-		if (!tile_rule_matches(r, app_id, title)) {
+		if (!rule_matches_ids(r, ids, nids, title)) {
 			continue;
 		}
 		any = true;

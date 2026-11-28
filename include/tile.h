@@ -261,6 +261,10 @@ bool tile_rule_matches(const struct tile_rule *r, const char *app_id, const char
 /* What every matching rule says, merged in order: false when none matched. */
 bool tile_rules_for(const struct tile_rule *rules, int n, const char *app_id, const char *title,
 	struct tile_rule *merged);
+/* rr/tile2: the same, app_id: matched against any of the window's names (its
+ * Wayland app_id, X11 class and instance, desktop file id; empty ones skipped) */
+bool tile_rules_for_ids(const struct tile_rule *rules, int n, const char *const *ids, int nids,
+	const char *title, struct tile_rule *merged);
 
 /* What shell.conf says of these things: the keys tiling, tiling_layout,
  * tiling_ratio, tiling_gap, workspaces_wrap and bind. */

@@ -349,6 +349,18 @@ static void test_rr_tiling(void)
 		&& r.fx == (TILE_FX_FLOAT | TILE_FX_SIZE | TILE_FX_CENTER) && r.w == 800 && r.h == 500,
 		"rule fields [%s] [%s] %x", r.app_id, r.title, r.fx);
 	CHECK(tile_rule_matches(&r, "foot", "my scratch pad"), "rule matches");
+	{
+		/* rr/tile2: app_id: matches the window's own app_id, not only its desktop id */
+		struct tile_rule kr, km;
+		CHECK(tile_rule_parse("app_id:^kitty-float$ , float", &kr, err, sizeof err), "kitty-float rule");
+		const char *no_desktop[] = { "", "kitty-float", NULL };
+		CHECK(tile_rules_for_ids(&kr, 1, no_desktop, 3, "~", &km) && (km.fx & TILE_FX_FLOAT),
+			"app_id kitty-float with no desktop file: floated");
+		const char *plain[] = { "kitty", "kitty", NULL };
+		CHECK(!tile_rules_for_ids(&kr, 1, plain, 3, "~", &km), "plain kitty: not floated");
+		const char *by_class[] = { "", NULL, "kitty-float" };
+		CHECK(tile_rules_for_ids(&kr, 1, by_class, 3, "~", &km), "X11 class kitty-float: floated");
+	}
 	CHECK(!tile_rule_matches(&r, "footclient", "scratch pad"), "rule anchored");
 	CHECK(tile_rule_parse("float, class:^(kitty-float)$", &r, err, sizeof err)
 		&& r.fx == TILE_FX_FLOAT, "Hyprland order");

@@ -1410,6 +1410,7 @@ workspaces_per_screen = yes
 heading_double_click = maximize
 float_snap = corners
 sleep_plugged = never
+rule = app_id:^kitty-float$ , float, size 960x600, center
 TEOF
 cat > "$t_cfg/desk/displays.conf" <<'TEOF'
 
@@ -1487,6 +1488,17 @@ topen 640 400 a1 a2 a3; topen 1760 450 b1 b2; topen 2600 640 c1 c2 c3
 	&& pass "tile2: three screens, one turned, three, two and three sheets" \
 	|| fail "tile2: set out: A $(tord HEADLESS-1) | B $(tord HEADLESS-2) | C $(tord HEADLESS-3)"
 tok "laid out"
+# the preset's rule for kitty --class kitty-float: matched by the window's own
+# app_id (it has no desktop file; rules matched the desktop id alone)
+td pointer 640 400; sleep 0.3
+XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" "$tc" kf ssd app=kitty-float >/dev/null 2>&1 &
+kf_pid=$!; tup kf; sleep 2
+s=$(tj kf)
+[ "$(fld "$s" floating)" = true ] && [ "$(fld "$s" tiled)" = false ] && [ "$(tord HEADLESS-1)" = "a1 a2 a3" ] \
+	&& pass "tile2: rule app_id:^kitty-float\$ floats a window whose app_id is kitty-float" \
+	|| fail "tile2: kitty-float rule: $s"
+tok "a kitty-float window up" kf
+kill $kf_pid 2>/dev/null; wait $kf_pid 2>/dev/null; sleep 1.5
 # 1. by the heading, on its own screen: let go over another, the two change places
 tdrag left $(thead a1) $(tmid a3)
 [ "$(tord HEADLESS-1)" = "a3 a2 a1" ] && pass "tile2: heading (left) onto another: they change places" \

@@ -196,7 +196,13 @@ A rule is `MATCH , EFFECT, EFFECT ...`, the fields split at commas. A comma
 inside a pattern's `{2,3}` or `[,;]` belongs to the pattern; anywhere else
 in a pattern write it `\,` (`title:^Save\, please$`). The match is `app_id:REGEX`
 and/or `title:REGEX` (POSIX extended, matching anywhere unless anchored;
-Hyprland's `class:` and `initialTitle:` are read as the same). Every rule
+Hyprland's `class:` and `initialTitle:` are read as the same). `app_id:`
+matches if any of the window's names does: its Wayland app_id (what
+`kitty --class NAME` or `foot --app-id NAME` sets), an X11 window's class
+and instance, and the id of the desktop file it was found to be
+(`org.gnome.Nautilus`, say). So `app_id:^kitty-float$` matches
+`kitty --class kitty-float`, which has no desktop file of its own (before
+2026-11-28 only the desktop id was tried, and that rule never matched). Every rule
 that matches a window is applied when it comes up, in order, a later one
 winning where they disagree. A rule whose regex does not compile is
 reported in the log and left out.

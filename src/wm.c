@@ -26801,9 +26801,24 @@ static void rules_apply(struct desk_server *server, struct desk_toplevel *v)
 	}
 	char id[128] = "";
 	view_app_id(v, id, sizeof id);
+	/* rr/tile2: app_id: is matched against the window's own app_id (X11: its
+	 * class and instance) as well as its desktop file's id */
+	const char *ids[4] = { id, NULL, NULL, NULL };
+	if (v->xdg_toplevel) {
+		ids[1] = v->xdg_toplevel->app_id;
+	}
+#ifdef DESK_HAVE_XWAYLAND
+	if (v->xsurface) {
+		ids[2] = v->xsurface->class;
+		ids[3] = v->xsurface->instance;
+	}
+#endif
 	struct tile_rule m;
-	if (!tile_rules_for(c->rules, c->n_rules, id, view_title(v), &m)) {
+	if (!tile_rules_for_ids(c->rules, c->n_rules, ids, 4, view_title(v), &m)) {
 		return;
+	}
+	if (!id[0] && ids[1]) {
+		snprintf(id, sizeof id, "%s", ids[1]);   /* (for the log) */
 	}
 	wlr_log(WLR_INFO, "rules for %s \"%s\": %#x", id, view_title(v), m.fx);
 	if (m.fx & TILE_FX_FLOAT) {

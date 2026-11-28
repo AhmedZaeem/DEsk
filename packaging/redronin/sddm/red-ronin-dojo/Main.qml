@@ -47,6 +47,8 @@ Rectangle {
     //   testGiveUp=MS  how long an unanswered login waits (30 s otherwise)
     //   testEscape=MS  press Escape MS ms after the start
     //   testNoSession=1  as if there were no session to start
+    //   testLateNo=MS  the "daemon" says no MS ms after the start, whatever
+    //                  is going on (a late answer, after giving up)
     readonly property bool testMode: Qt.application.arguments.indexOf("--test-mode") >= 0
     function testArg(name, fallback) {
         if (!testMode) return fallback
@@ -690,7 +692,9 @@ Rectangle {
         target: sddm
         function onLoginSucceeded() { root.openDoor() }
         function onLoginFailed() {
-            if (root.state_ === "opening") return
+            // only while a login is out: a "no" that comes after the slot
+            // was given back must not wipe what is being typed now
+            if (root.state_ !== "checking") return
             root.say("違います · That is not it", true)
         }
     }
@@ -744,6 +748,11 @@ Rectangle {
         interval: Number(root.testArg("escape", 0))
         running: interval > 0
         onTriggered: root.escapePressed()
+    }
+    Timer {
+        interval: Number(root.testArg("lateNo", 0))
+        running: interval > 0
+        onTriggered: sddm.loginFailed()
     }
     Timer {
         id: testEnter

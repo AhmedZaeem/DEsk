@@ -15,8 +15,17 @@ Changing stack hides the other stacks' sheets and their folded packets, and
 brings the new stack's back exactly as they were. Sheets put away in the
 drawer belong to every stack, and so does a sheet that is **pinned**.
 
-Stacks are global, not per screen: changing stack changes every screen
-together.
+With `workspaces_per_screen = yes` (the default) each screen shows a stack
+of its own; with `no`, stacks are global and changing stack changes every
+screen together.
+
+A sheet's stack changes only when you move it: sent to a stack
+(`movetoworkspace`), moved to a screen (`movetoscreen`), or dragged onto
+another screen, where it joins the stack that screen shows. A stack brought
+to another screen takes its sheets with it, and a sheet opened out or on the
+whole screen is then all of the screen it has come to; back from the whole
+screen, or closed up, it goes where it was on that screen, not back to the
+screen it came from.
 
 ## Tiling
 

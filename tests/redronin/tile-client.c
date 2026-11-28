@@ -11,7 +11,14 @@
  * decorations asked for -- unless a second word, "ssd", asks the desk for its
  * own frame (xdg-decoration, server side), as foot does: the sheet's heading
  * is then the desk's, to be double clicked; and a third, "dark", fills it as
- * a dark terminal is, to see what is drawn over one. */
+ * a dark terminal is, to see what is drawn over one.
+ *
+ * SIGHUP asks for the whole screen (set_fullscreen), or to leave it when it
+ * was last told it has it; SIGALRM the same with opened out
+ * (set_maximized / unset_maximized) -- as F11 and a browser's maximise
+ * button ask. A word "echo" anywhere after the title asks again, on every
+ * configure that tells it something new, for the states it was told it
+ * has, as Chromium does. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -39,13 +46,16 @@ struct win {
 	struct wl_buffer *buf;
 	int w, h, want_w, want_h;
 	bool configured, mapped, hidden;
+	bool told_max, told_full;   /* what the last configure said it is */
+	int seen_w, seen_h, seen_st;
 };
 
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wm_base;
 static int sigpipe[2] = { -1, -1 };
-static volatile sig_atomic_t got_usr1, got_usr2, got_term;
+static volatile sig_atomic_t got_usr1, got_usr2, got_term, got_hup, got_alrm;
+static bool echo_states;   /* "echo": asks again for what it is told it is */
 
 static void on_signal(int sig)
 {
@@ -53,6 +63,10 @@ static void on_signal(int sig)
 		got_usr1 = 1;
 	} else if (sig == SIGUSR2) {
 		got_usr2 = 1;
+	} else if (sig == SIGHUP) {
+		got_hup = 1;
+	} else if (sig == SIGALRM) {
+		got_alrm = 1;
 	} else {
 		got_term = 1;
 	}
@@ -118,11 +132,31 @@ static const struct xdg_surface_listener xs_listener = { .configure = xs_configu
 static void top_configure(void *data, struct xdg_toplevel *t, int32_t w, int32_t h,
 	struct wl_array *states)
 {
-	(void)t;
-	(void)states;
 	struct win *v = data;
 	v->want_w = w;
 	v->want_h = h;
+	bool max = false, full = false;
+	uint32_t *st;
+	wl_array_for_each(st, states) {
+		max = max || *st == XDG_TOPLEVEL_STATE_MAXIMIZED;
+		full = full || *st == XDG_TOPLEVEL_STATE_FULLSCREEN;
+	}
+	v->told_max = max;
+	v->told_full = full;
+	int key = max + full * 2;
+	if (echo_states && (w != v->seen_w || h != v->seen_h || key != v->seen_st)) {
+		/* as Chromium: what it is told it is, asked for again (once for
+		 * each new thing it is told, or it would ask for ever) */
+		if (max) {
+			xdg_toplevel_set_maximized(t);
+		}
+		if (full) {
+			xdg_toplevel_set_fullscreen(t, NULL);
+		}
+	}
+	v->seen_w = w;
+	v->seen_h = h;
+	v->seen_st = key;
 }
 
 static void top_close(void *data, struct xdg_toplevel *t)
@@ -212,6 +246,9 @@ int main(int argc, char **argv)
 	const char *title = argc > 1 ? argv[1] : "tileclient";
 	want_ssd = argc > 2 && !strcmp(argv[2], "ssd");
 	dark = argc > 3 && !strcmp(argv[3], "dark");
+	for (int i = 2; i < argc; i++) {
+		echo_states = echo_states || !strcmp(argv[i], "echo");
+	}
 	struct wl_display *d = wl_display_connect(NULL);
 	if (!d) {
 		fprintf(stderr, "rr-tile-client: no Wayland display\n");
@@ -224,6 +261,8 @@ int main(int argc, char **argv)
 	sa.sa_handler = on_signal;
 	sigaction(SIGUSR1, &sa, NULL);
 	sigaction(SIGUSR2, &sa, NULL);
+	sigaction(SIGHUP, &sa, NULL);
+	sigaction(SIGALRM, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 	struct wl_registry *reg = wl_display_get_registry(d);
@@ -242,6 +281,22 @@ int main(int argc, char **argv)
 			got_usr1 = 0;
 			if (!dlg.surface) {
 				win_up(&dlg, dlg_title, &main_w);
+			}
+		}
+		if (got_hup) {
+			got_hup = 0;
+			if (main_w.told_full) {
+				xdg_toplevel_unset_fullscreen(main_w.top);
+			} else {
+				xdg_toplevel_set_fullscreen(main_w.top, NULL);
+			}
+		}
+		if (got_alrm) {
+			got_alrm = 0;
+			if (main_w.told_max) {
+				xdg_toplevel_unset_maximized(main_w.top);
+			} else {
+				xdg_toplevel_set_maximized(main_w.top);
 			}
 		}
 		if (got_usr2) {

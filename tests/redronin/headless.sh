@@ -686,6 +686,173 @@ desk-ctl binds | grep -q 'SUPER+CTRL+Left *snap left' && desk-ctl binds | grep -
 	&& desk-ctl binds | grep -q 'SUPER+CTRL+SHIFT+H *moveintogroup left' && pass "the Red Ronin keys for them" \
 	|| fail "binds: $(desk-ctl binds | grep -c .)"
 kill $dcpids 2>/dev/null; wait $dcpids 2>/dev/null
+# ---- rr/tiling, three screens: a stack each, and a sheet's stack and screen
+# kept through dragging, opening out and the whole screen. Three headless
+# screens of two sizes, set out by displays.conf as A (the desk's) | B | C,
+# B smaller and lower; a second desk, its own runtime dir and config ----
+m_rt=/tmp/xdg3; m_cfg=/tmp/cfg3
+rm -rf "$m_rt" "$m_cfg"; mkdir -p "$m_rt" "$m_cfg/desk"; chmod 700 "$m_rt"
+cat > "$m_cfg/desk/shell.conf" <<'MEOF'
+focus_follows_mouse = yes
+lights_at_login = no
+weather = no
+tiling = yes
+tiling_gap = 8
+graphics = low
+ui_style = redronin
+bind_defaults = redronin
+workspaces_per_screen = yes
+MEOF
+cat > "$m_cfg/desk/displays.conf" <<'MEOF'
+
+set = HEADLESS-1 + HEADLESS-2 + HEADLESS-3
+screen = HEADLESS-1
+enabled = yes
+mode = 1280x720@60.000 custom
+position = 0,0
+transform = normal
+screen = HEADLESS-2
+enabled = yes
+mode = 960x540@60.000 custom
+position = 1280,180
+transform = normal
+screen = HEADLESS-3
+enabled = yes
+mode = 1280x720@60.000 custom
+position = 2240,0
+transform = normal
+MEOF
+env -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$m_rt" XDG_CONFIG_HOME="$m_cfg" WLR_BACKENDS=headless \
+	WLR_HEADLESS_OUTPUTS=3 DESK_ALLOW_MULTIPLE=1 desk > /out/desk3.log 2>&1 &
+m_pid=$!
+i=0; while ! ls "$m_rt"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
+m_wd=$(ls "$m_rt"/desk-*.ctl 2>/dev/null | head -n 1); m_wd=${m_wd##*/desk-}; m_wd=${m_wd%.ctl}
+mc() { XDG_RUNTIME_DIR="$m_rt" WAYLAND_DISPLAY="$m_wd" desk-ctl "$@"; }
+md() { mc do "$@" >/dev/null 2>&1; }
+mq() { mc query; }
+mj() { mq | grep -o "{\"title\":\"$1\"[^}]*}"; }
+mbox() { s=$(mj "$1"); echo "$(fld "$s" x),$(fld "$s" y),$(fld "$s" w),$(fld "$s" h)"; }
+mscr() { fld "$(mq | grep -o "{\"name\":\"$1\",\"ws\":[0-9]*}")" ws; }
+mup() { i=0; while ! mj "$1" | grep -q . && [ $i -lt 40 ]; do sleep 0.3; i=$((i + 1)); done; }
+mtc() { XDG_RUNTIME_DIR="$m_rt" WAYLAND_DISPLAY="$m_wd" "$tc" "$@" >/dev/null 2>&1 & }
+on() { mj "$1" | grep -q "\"screen\":\"$2\""; }
+# (where on each screen the pointer goes)
+pA="640 400"; pB="1760 450"; pC="2880 360"
+mgo() { set -- $*; md pointer $1 $2; sleep 0.3; md workspace $3; sleep 1.5; }
+# a loose sheet taken by the hand (Super held) and put down dx, dy away
+mdrag() { s=$(mj "$1"); x0=$(( $(fld "$s" x) + 60 )); y0=$(( $(fld "$s" y) + 60 ))
+	md pointer $x0 $y0; sleep 0.3; md button super+left down
+	for k in 1 2 3 4 5 6 7 8; do md pointer $((x0 + k * $2 / 8)) $((y0 + k * $3 / 8)); sleep 0.05; done
+	md button super+left up; sleep 1.5; }
+sleep 6
+[ "$(mq | grep -o '"name":"HEADLESS-[123]","ws":[123]' | wc -l)" -eq 3 ] \
+	&& pass "three screens, a stack each: $(mq | grep -o '"screens":[^]]*]')" \
+	|| fail "three screens: $(mq | grep -o '"screens":[^]]*]')"
+
+# 1. dragged from B onto A: it is in A's stack now, and B changing stack
+# neither hides it nor takes it back (Chromium, "moved to the first workspace")
+md pointer $pB; sleep 0.3; mtc mdrag; mup mdrag; sleep 2
+md pointer $(( $(fld "$(mj mdrag)" x) + 40 )) $(( $(fld "$(mj mdrag)" y) + 40 )); sleep 0.3
+md float; sleep 1.5
+s=$(mj mdrag)
+[ "$(fld "$s" workspace)" = 2 ] && on mdrag HEADLESS-2 || fail "mdrag did not come up on B, stack 2: $s"
+mdrag mdrag -1200 0
+s=$(mj mdrag)
+on mdrag HEADLESS-1 && [ "$(fld "$s" workspace)" = 1 ] \
+	&& pass "dragged from B onto A: in A's stack (1)" || fail "dragged onto A: $s"
+b0=$(mbox mdrag)
+mgo "$pB" 6; s1=$(mj mdrag); mgo "$pB" 2; s2=$(mj mdrag)
+[ "$(fld "$s1" hidden)" = false ] && [ "$(fld "$s2" hidden)" = false ] && on mdrag HEADLESS-1 \
+	&& [ "$(mbox mdrag)" = "$b0" ] && [ "$(fld "$s2" workspace)" = 1 ] \
+	&& pass "B to stack 6 and back: the sheet dragged to A stays seen, where it was" \
+	|| fail "B changed stack: [$s1] then [$s2] (was $b0)"
+md pointer $pA; sleep 0.3; md close; sleep 1
+
+# 2. asks to be opened out on B (stack 2), then every screen changes stack:
+# still stack 2's, on B, all of B (a client asking again on every configure)
+md pointer $pB; sleep 0.3; mtc mmax echo; mup mmax; sleep 2
+mpid=$!
+md pointer $(( $(fld "$(mj mmax)" x) + 40 )) $(( $(fld "$(mj mmax)" y) + 40 )); sleep 0.3
+md float; sleep 1.5
+kill -ALRM $mpid; sleep 2
+s=$(mj mmax); bmax=$(mbox mmax)
+[ "$(fld "$s" maximized)" = true ] && on mmax HEADLESS-2 && [ "$(fld "$s" w)" = 960 ] \
+	|| fail "mmax not opened out on B: $s"
+ok=1
+for st in "$pA 4" "$pA 1" "$pC 5" "$pC 3" "$pB 6" "$pB 2" "$pA 2" "$pC 1"; do
+	mgo $st
+	s=$(mj mmax)
+	if [ "$(fld "$s" workspace)" != 2 ] || ! on mmax HEADLESS-2 || [ "$(mbox mmax)" != "$bmax" ]; then
+		ok=0; fail "opened out on stack 2, after workspace ($st): $s screens $(mq | grep -o '"screens":[^]]*]')"
+		break
+	fi
+done
+[ $ok = 1 ] && pass "opened out on stack 2 of B: stack 2's on B through every stack change ($bmax)"
+kill -ALRM $mpid; sleep 2
+kill $mpid 2>/dev/null; wait $mpid 2>/dev/null
+
+# 3. the whole screen and back, asked for by the program, on each screen,
+# with the pointer on another: back exactly where it was; a tiled one back
+# into its tile
+for scr in "A $pA $pB HEADLESS-1 1" "B $pB $pC HEADLESS-2 2" "C $pC $pA HEADLESS-3 3"; do
+	set -- $scr
+	md pointer $2 $3; sleep 0.3; mtc "mfs$1"; mup "mfs$1"; sleep 2
+	fpid=$!
+	t0=$(mbox "mfs$1"); tt=$(fld "$(mj "mfs$1")" tiled)
+	md pointer $4 $5; sleep 0.3
+	kill -HUP $fpid; sleep 2; sf=$(mj "mfs$1")
+	kill -HUP $fpid; sleep 2; s=$(mj "mfs$1")
+	[ "$(fld "$sf" fullscreen)" = true ] && [ "$(fld "$s" fullscreen)" = false ] && on "mfs$1" "$6" \
+		&& [ "$(fld "$s" workspace)" = "$7" ] && [ "$(mbox "mfs$1")" = "$t0" ] && [ "$(fld "$s" tiled)" = "$tt" ] \
+		&& pass "whole screen and back on $1, the pointer elsewhere: where it was ($t0, tiled $tt)" \
+		|| fail "whole screen on $1: [$sf] -> [$s], was $t0 tiled $tt"
+	# and loose
+	md pointer $2 $3; sleep 0.3
+	md pointer $(( $(fld "$s" x) + 40 )) $(( $(fld "$s" y) + 40 )); sleep 0.3; md float; sleep 1.5
+	t0=$(mbox "mfs$1")
+	md pointer $4 $5; sleep 0.3
+	kill -HUP $fpid; sleep 2; kill -HUP $fpid; sleep 2; s=$(mj "mfs$1")
+	on "mfs$1" "$6" && [ "$(fld "$s" workspace)" = "$7" ] && [ "$(mbox "mfs$1")" = "$t0" ] \
+		|| fail "loose, whole screen on $1: [$s], was $t0"
+	kill $fpid 2>/dev/null; wait $fpid 2>/dev/null; sleep 1
+done
+
+# 4. on the whole screen of B, its stack taken to A (B to another stack,
+# then stack 2 asked for on A): it covers A, and back from the whole screen
+# it is on A, in stack 2, where it was on B -- not back on B
+md pointer $pB; sleep 0.3; mtc mgone; mup mgone; sleep 2
+gpid=$!
+md pointer $(( $(fld "$(mj mgone)" x) + 40 )) $(( $(fld "$(mj mgone)" y) + 40 )); sleep 0.3; md float; sleep 1.5
+s=$(mj mgone); gx=$(( $(fld "$s" x) - 1280 )); gy=$(( $(fld "$s" y) - 180 )); gw=$(fld "$s" w); gh=$(fld "$s" h)
+kill -HUP $gpid; sleep 2
+mgo "$pB" 6; mgo "$pA" 2
+s=$(mj mgone)
+[ "$(fld "$s" fullscreen)" = true ] && on mgone HEADLESS-1 && [ "$(mbox mgone)" = "0,0,1280,720" ] \
+	&& pass "on the whole screen, its stack taken to A: it covers A" || fail "fullscreen stack to A: $s"
+kill -HUP $gpid; sleep 2
+s=$(mj mgone); ax=$(fld "$s" x); ay=$(fld "$s" y)
+on mgone HEADLESS-1 && [ "$(fld "$s" workspace)" = 2 ] && [ "$(fld "$s" fullscreen)" = false ] \
+	&& [ "$(fld "$s" w)" = "$gw" ] && [ "$(fld "$s" h)" = "$gh" ] && [ "$ax" -ge 0 ] && [ "$ay" -ge 0 ] \
+	&& [ $((ax + gw)) -le 1280 ] && [ $((ay + gh)) -le 720 ] \
+	&& pass "back from the whole screen: on A with its stack, its own size ($ax,$ay ${gw}x$gh)" \
+	|| fail "back from the whole screen after the stack moved: $s (was ${gw}x$gh at $gx,$gy on B)"
+# opened out, then its stack taken back to B: all of B, and closed up there
+kill -ALRM $gpid; sleep 2
+mgo "$pA" 7; mgo "$pB" 2
+s=$(mj mgone)
+[ "$(fld "$s" maximized)" = true ] && on mgone HEADLESS-2 && [ "$(fld "$s" w)" = 960 ] && [ "$(fld "$s" h)" = 540 ] \
+	&& pass "opened out, its stack taken to B: all of B" || fail "maximized stack to B: $s"
+kill -ALRM $gpid; sleep 2
+s=$(mj mgone)
+on mgone HEADLESS-2 && [ "$(fld "$s" workspace)" = 2 ] && [ "$(fld "$s" maximized)" = false ] \
+	&& [ "$(fld "$s" w)" = "$gw" ] \
+	&& pass "closed up again on B, its stack's screen ($(mbox mgone))" || fail "unmaximize after the stack moved: $s"
+kill $gpid 2>/dev/null; wait $gpid 2>/dev/null
+
+kill "$m_pid" 2>/dev/null; wait "$m_pid" 2>/dev/null
+grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk3.log | grep -q '^0$' \
+	&& pass "three screens: no crash in the log" || fail "three screens: crash in desk3.log"
+# ---- end three screens ----
 # ---- end rr/tiling ----
 
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null

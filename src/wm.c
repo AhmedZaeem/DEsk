@@ -16424,6 +16424,26 @@ static void fullscreen_layer_order(struct desk_server *server)
 /* The whole screen: off the desk altogether, over everything on it, with
  * no frame and no shadow -- a film, a game, a slide show. And back to the
  * sheet it was, where it was, after. */
+/* rr/tiling: a box kept to go back to (fs_x / saved_x: outer, in the
+ * paper's coordinates) that is no longer on screen out -- the sheet was
+ * taken to another screen meanwhile, as its stack is (ws_bring) -- moved to
+ * where it was on its own screen, onto out, and kept on it */
+static void box_keep_on(struct desk_server *server, int *x, int *y, int w, int h,
+	struct wlr_output *out)
+{
+	struct wlr_output *at = screen_at(server, *x + w * 0.5 + server->desk_dx,
+		*y + h * 0.5 + server->desk_dy + server->win_dy);
+	if (!out || !at || at == out) {
+		return;
+	}
+	struct wlr_box fb = screen_area(server, at), tb = screen_area(server, out);
+	int nx = tb.x + (*x - fb.x), ny = tb.y + (*y - fb.y);
+	nx = w <= tb.width && nx + w > tb.x + tb.width ? tb.x + tb.width - w : nx;
+	ny = h <= tb.height && ny + h > tb.y + tb.height ? tb.y + tb.height - h : ny;
+	*x = nx < tb.x ? tb.x : nx;
+	*y = ny < tb.y ? tb.y : ny;
+}
+
 static void view_set_fullscreen(struct desk_toplevel *view, bool on)
 {
 	struct desk_server *server = view->server;
@@ -16455,6 +16475,13 @@ static void view_set_fullscreen(struct desk_toplevel *view, bool on)
 		view->fullscreen = false;
 		wlr_scene_node_reparent(&view->scene_tree->node, server->layer_win);
 		int w = view->fs_inner_w, h = view->fs_inner_h;
+		/* rr/tiling: back where it was on the screen it has had, not on
+		 * the one it was on before (taken across with its stack) */
+		{
+			int l, t, r, b;
+			view_insets(view, &l, &t, &r, &b);
+			box_keep_on(server, &view->fs_x, &view->fs_y, w + l + r, h + t + b, out);
+		}
 		if (view->maximized) {
 			/* opened out: to all of its screen's desk again, whatever size
 			 * it had got to on the way (an X window opened out and given
@@ -16532,6 +16559,9 @@ static void view_toggle_max_now(struct desk_toplevel *view)
 		view->maximized = 1;
 	} else {
 		view_set_maximized(view, false);
+		/* rr/tiling: closed up on the screen it is opened out on */
+		box_keep_on(view->server, &view->saved_x, &view->saved_y,
+			view->saved_inner_w + l + r, view->saved_inner_h + t + b, out);
 		wlr_scene_node_set_position(&view->scene_tree->node, view->saved_x,
 			work_clamp_y(view->server, view->saved_x + (view->saved_inner_w + l + r) / 2,
 				view->saved_y));
@@ -18261,6 +18291,14 @@ static void view_toggle_max(struct desk_toplevel *view)
 	if (!view_framed(view) || view->sheet.phase != SHEET_IDLE || !first_output(server)) {
 		view_toggle_max_now(view);
 		return;
+	}
+	/* rr/tiling: closing up, it closes up on the screen it is opened out on
+	 * (its stack may have taken it to another since) */
+	if (view->maximized && !view->ua_on) {
+		int l, t, r, b;
+		view_insets(view, &l, &t, &r, &b);
+		box_keep_on(server, &view->saved_x, &view->saved_y, view->saved_inner_w + l + r,
+			view->saved_inner_h + t + b, view_screen(view));
 	}
 	if (view_toggle_max_turn(view)) {
 		return;   /* rr/tiling */
@@ -21915,6 +21953,12 @@ static void begin_interactive(struct desk_toplevel *toplevel, enum desk_cursor_m
 	server->grabbed = toplevel;
 	server->cursor_mode = mode;
 	if (mode == DESK_CUR_MOVE) {
+		/* rr/tiling: put down on another screen, it is in the stack that
+		 * screen shows (tile_tick, once it is down) -- as Hyprland has a
+		 * window dragged to another monitor -- not left in the stack it
+		 * came from, to vanish when that one's screen shows another and
+		 * be taken back to it when it comes again */
+		toplevel->ws_auto = true;
 		server->grab_x = server->cursor->x - toplevel->scene_tree->node.x;
 		server->grab_y = server->cursor->y - toplevel->scene_tree->node.y;
 		server->move_from_x = server->cursor->x;
@@ -24462,6 +24506,11 @@ static void tile_tick(struct desk_server *server)
 			if (!nv->ws_auto || !nv->scene_tree || nv->outer_w <= 0) {
 				continue;
 			}
+			/* rr/tiling: in the hand still, or on its way to where it was
+			 * thrown or laid: once it is down */
+			if ((server->grabbed == nv && server->cursor_mode == DESK_CUR_MOVE) || nv->sz_glide) {
+				continue;
+			}
 			nv->ws_auto = false;
 			struct wlr_output *at = view_screen(nv);
 			struct desk_output *ao = at ? desk_output_of(server, at) : NULL;
@@ -25174,6 +25223,36 @@ static void ws_bring(struct desk_server *server, int n, struct desk_output *to)
 		wlr_output_layout_get_box(server->output_layout, from, &fl);
 		wlr_output_layout_get_box(server->output_layout, to->wlr_output, &tl);
 		if (v->fullscreen || v->maximized || v->sheet.phase != SHEET_IDLE) {
+			/* rr/tiling: what it goes back to (from the whole screen, or
+			 * opened out) comes with it, where it was on its screen */
+			int l, t, r, bt;
+			view_insets(v, &l, &t, &r, &bt);
+			if (v->fullscreen) {
+				box_keep_on(server, &v->fs_x, &v->fs_y, v->fs_inner_w + l + r,
+					v->fs_inner_h + t + bt, to->wlr_output);
+			}
+			if (v->maximized) {
+				box_keep_on(server, &v->saved_x, &v->saved_y, v->saved_inner_w + l + r,
+					v->saved_inner_h + t + bt, to->wlr_output);
+			}
+			/* rr/tiling: and on the whole screen, or opened out, it is all
+			 * of the screen it has come to, not the size the other was */
+			if (v->sheet.phase == SHEET_IDLE && v->fullscreen && !wlr_box_empty(&tl)) {
+				wlr_scene_node_set_position(&v->scene_tree->node, tl.x, tl.y);
+				view_set_size(v, tl.width, tl.height);
+				view_sync_shadow(v);
+				continue;
+			}
+			if (v->sheet.phase == SHEET_IDLE && v->maximized && !v->fullscreen && !v->ua_on) {
+				struct wlr_box ma = max_area(server, to->wlr_output);
+				view_max_keep_left(v, &ma);
+				view_sizing_stop(v);
+				wlr_scene_node_set_position(&v->scene_tree->node, ma.x, ma.y);
+				view_set_size(v, ma.width - l - r, ma.height - t - bt);
+				view_sync_shadow(v);
+				view_send_position(v);
+				continue;
+			}
 			/* as it is, moved by the screens' offset (a packet with its sheet) */
 			int dx = tl.x - fl.x, dy = tl.y - fl.y;
 			wlr_scene_node_set_position(&v->scene_tree->node, v->scene_tree->node.x + dx,

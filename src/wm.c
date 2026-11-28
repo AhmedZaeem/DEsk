@@ -303,6 +303,7 @@ struct shell_conf {
 	bool take_sheet;            /* ALL APPS: the sheet is carried down for the window */
 	bool fold_drawer;           /* a folded window goes into the drawer */
 	double sound;               /* how loud the desk is: 0 silent */
+	bool sound_few;             /* sound = few: only the sounds that tell something */
 	bool letter_sound;          /* a letter arriving is heard */
 	/* Wood Maintenance (termites_*): whether termites come out, after how
 	 * long left alone (seconds), how many (0 one, 1 a few, 2 a lot), what
@@ -14375,6 +14376,7 @@ static void shell_conf_defaults(struct shell_conf *c)
 	c->take_sheet = true;
 	c->fold_drawer = false;
 	c->sound = 1.0;
+	c->sound_few = true;   /* (sound = few, the default since rr/integrate) */
 	c->letter_sound = true;
 	c->night = 1.0;
 	c->termites = false;
@@ -14396,7 +14398,8 @@ static void shell_conf_defaults(struct shell_conf *c)
 	c->storm = true;
 	c->night_dark = 60;
 	c->rain_volume = 60;
-	c->note_sound = DESK_SND_FURIN;   /* Red Ronin sound */
+	c->note_sound = -1;   /* Red Ronin sound: none unless chosen (rr/integrate: the user finds
+	                       * a sound on every letter too much; notification_sound = furin ...) */
 	c->rain_sound = DESK_RAIN_MIXED;
 #ifdef DESK_HAVE_GPU
 	c->ws_switch = DESK_WSTRANS_SCROLL;   /* the one chosen (2026-11-26) */
@@ -14593,14 +14596,22 @@ static bool conf_other(struct shell_conf *c, const char *path, const char *key, 
 		return true;
 	}
 	if (!strcmp(key, "sound")) {
+		/* few (the default): only what tells something; all (normal, yes: as DEsk had
+		 * it): every sound; quiet: every one, softly; off */
 		if (!strcasecmp(val, "off") || !strcasecmp(val, "no")) {
 			c->sound = 0.0;
+			c->sound_few = false;
 		} else if (!strcasecmp(val, "quiet")) {
 			c->sound = 0.45;
-		} else if (!strcasecmp(val, "normal") || !strcasecmp(val, "yes")) {
+			c->sound_few = false;
+		} else if (!strcasecmp(val, "few")) {
 			c->sound = 1.0;
+			c->sound_few = true;
+		} else if (!strcasecmp(val, "all") || !strcasecmp(val, "normal") || !strcasecmp(val, "yes")) {
+			c->sound = 1.0;
+			c->sound_few = false;
 		} else {
-			wlr_log(WLR_ERROR, "%s: sound is off, quiet or normal, not \"%s\"", path, val);
+			wlr_log(WLR_ERROR, "%s: sound is few, all, quiet or off, not \"%s\"", path, val);
 		}
 		return true;
 	}
@@ -15361,6 +15372,7 @@ static void shell_conf_poll(struct desk_server *server)
 	tile_conf_applied(server, first ? NULL : &tile_was_conf);
 	idle_rearm(server);
 	desk_sound_set_level(c->sound);
+	desk_sound_set_few(c->sound_few);
 	enum desk_lang lang = desk_lang_parse(c->language);
 	g_bounce = c->bounce;
 	/* how much is drawn: before the first room is traced, at the level it
@@ -27660,7 +27672,9 @@ static bool sound_preview(struct desk_server *server, const char *name)
 		wlr_log(WLR_ERROR, "sound: no sound called \"%s\"", name);
 		return false;
 	}
+	desk_sound_telling(true);   /* (asked for by name: heard whatever sound = says) */
 	int h = desk_sound_play((enum desk_sound)k, 0.0, 0.85, 0.0);
+	desk_sound_telling(false);
 	if (h && k >= DESK_SND_RAIN && k <= DESK_SND_RAIN_BAMBOO && k != DESK_SND_THUNDER
 		&& k != DESK_SND_THUNDER_NEAR && k != DESK_SND_THUNDER_FAR) {
 		desk_sound_stop_after(h, 5.0, 1.5);
@@ -32064,8 +32078,10 @@ static void lock_refuse(struct desk_server *server)
 	server->lock_phase = LOCK_SHUT;
 	server->lock_typed = 0;
 	server->lock_caret_on = true;
+	desk_sound_telling(true);   /* (a refusal: heard under sound = few) */
 	desk_sound_play(DESK_SND_TOGGLE, 0.3, 0.8, 0.6);
 	desk_sound_play_in(DESK_SND_KEY_IN, 0.3, 0.5, 0.8, real_secs(0.08));
+	desk_sound_telling(false);
 	if (server->lock_timer) {
 		wl_event_source_timer_update(server->lock_timer, LOCK_CARET_MS);
 	}

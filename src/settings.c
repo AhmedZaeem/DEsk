@@ -292,8 +292,9 @@ static const char *const PREVIEW_VALS[] = { "preview" };
 /* Red Ronin: the dojo's lessons, replayed (wm.c termites_requests) */
 static const char *const LESSONS_WORDS[] = { "Replay \xe2\x80\xba", NULL };
 static const char *const LESSONS_VALS[] = { "lessons" };
-static const char *const SOUND_WORDS[] = { "Off", "Quiet", "Normal", NULL };
-static const char *const SOUND_VALS[] = { "off", "quiet", "normal" };
+static const char *const SOUND_WORDS[] = { "Off", "Quiet", "Few", "All", NULL };
+/* (few, the default: only the sounds that tell something; all: every one, as DEsk had them) */
+static const char *const SOUND_VALS[] = { "off", "quiet", "few", "all" };
 /* Red Ronin sound: what a letter rings, and what of the rain is heard */
 static const char *const CHIME_WORDS[] = { "Furin", "Rin", "Shishi-odoshi", "Koto", "Mokugyo",
 	"Kane", "Shakuhachi", "None", NULL };
@@ -557,8 +558,10 @@ static const struct setting SETTINGS[] = {
 		"A program taken out of ALL APPS has its sheet put down where its window will be, "
 		"and the window comes onto it.", NULL, NULL, 1, NULL },
 	{ S_SECTION, NULL, "SOUND", NULL, NULL, NULL, 0, NULL },
-	{ S_CHOICE, "sound", "Sounds", "Paper, the drawer, the post box, keys and switches: "
-		"what each thing on the desk sounds like.", SOUND_WORDS, SOUND_VALS, 2, NULL },
+	{ S_CHOICE, "sound", "Sounds", "Few: only what tells you something -- a chime, the lock, "
+		"a refusal, the shutter, the storm through the open shoji. All: the paper, the drawer, "
+		"the keys and switches too. Quiet: all of them, softly.", SOUND_WORDS, SOUND_VALS, 2,
+		NULL },
 	{ S_CHECK, "letter_sound", "Hear a letter arrive",
 		"A letter coming through the slot of the post box.", NULL, NULL, 1, NULL },
 	/* Red Ronin sound */
@@ -566,8 +569,8 @@ static const struct setting SETTINGS[] = {
 		"Rung as it lands in the box, when a letter is heard arriving: a wind chime of glass or "
 		"iron, the altar's singing bowl, the bamboo knocker in the garden, a string of the koto, "
 		"the temple's wooden fish, its bell, or a breath through the shakuhachi. Each is heard as "
-		"it is chosen.",
-		CHIME_WORDS, CHIME_VALS, 0, NULL },
+		"it is chosen. None, the default: a letter comes without one.",
+		CHIME_WORDS, CHIME_VALS, 7, NULL },
 	{ S_CHOICE, "rain_sound", "Rain through the open window",
 		"As it comes: harder and softer as the storm goes. Or always a drizzle, steady rain or a "
 		"downpour; or mostly the rain on the roof tiles, or on the bamboo in the garden.",
@@ -827,6 +830,10 @@ static int val_choice(const struct setting *st, const char *v)
 		if (!strcasecmp(v, st->vals[k])) {
 			return k;
 		}
+	}
+	/* sound = normal (or yes), as it was before few: every sound, which is all now */
+	if (!strcmp(st->key, "sound") && (!strcasecmp(v, "normal") || !strcasecmp(v, "yes"))) {
+		return 3;
 	}
 	/* Red Ronin sound: the bamboo knocker by its whole name, as the desk takes it */
 	if (!strcmp(st->key, "notification_sound")
@@ -1343,7 +1350,7 @@ static bool conf_write(const char *path, const char *key, const char *value)
 			"#   drawer_closes = yes | no           the drawer goes back after use\n"
 			"#   fold_into_drawer = yes | no        folded windows go into the drawer\n"
 			"#   take_sheet = yes | no              ALL APPS carries the sheet down\n"
-			"#   sound = off | quiet | normal       the sounds of things on the desk\n"
+			"#   sound = few | all | quiet | off    few: only the sounds that tell something\n"
 			"#   letter_sound = yes | no            a letter heard arriving\n"
 			"#   notification_sound = furin | rin | shishi | koto | mokugyo | kane | shakuhachi | none\n"
 			"#   rain_sound = mixed | drizzle | steady | downpour | roof | bamboo\n"
@@ -2887,6 +2894,7 @@ static double sound_level(const struct app *a)
 	for (int i = 0; i < N_SETTINGS; i++) {
 		if (SETTINGS[i].key && !strcmp(SETTINGS[i].key, "sound")) {
 			int v = a->rows[i].value;
+			desk_sound_set_few(v == 2);   /* (few: as loud, but only what tells) */
 			return v == 0 ? 0.0 : (v == 1 ? 0.45 : 1.0);
 		}
 	}

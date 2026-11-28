@@ -49,9 +49,9 @@ q | grep -q '"notification":"kane","rain":"bamboo"' && pass "sound: changed in s
 	|| fail "sound: after the change $(q)"
 sed -i 's/^notification_sound = .*/notification_sound = gong/' "$conf"
 sleep 3
-# (the file is read afresh from the defaults, as for every key: furin)
-grep -q 'notification_sound is furin, rin' /out/desk-sound.log && q | grep -q '"notification":"furin"' \
-	&& pass "sound: a chime that is not one is reported, and the default (furin) rung instead" \
+# (the file is read afresh from the defaults, as for every key: none since rr/integrate)
+grep -q 'notification_sound is furin, rin' /out/desk-sound.log && q | grep -q '"notification":"none"' \
+	&& pass "sound: a chime that is not one is reported, and the default (none) kept instead" \
 	|| fail "sound: bad notification_sound: $(q)"
 sed -i 's/^notification_sound = .*/notification_sound = none/' "$conf"
 sleep 3
@@ -96,4 +96,42 @@ bytes=$(tail -c +45 /out/sound-heard.wav 2>/dev/null | tr -d '\000' | wc -c)
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-sound.log | grep -q '^0$' \
 	&& pass "sound: no crash in its log" || fail "sound: crash in desk-sound.log"
 mv "$conf.before-sound" "$conf"
+
+# ---- sound = few (the default) against sound = all (rr/integrate) ----
+# The same scripted session twice, on desks of their own: the drawer, the
+# bookcase, the power tray, the shoji, a letter with a chime. DESK_SOUND_LOG
+# says each sound asked for; under few only those that tell something play.
+TELLS=' key-in lock-clunk beep tick tock shutter rec-start rec-stop rain thunder thunder-near thunder-far rain-drizzle rain-downpour rain-roof rain-engawa rain-bamboo rain-drip rain-drip-hard rain-leaf furin rin shishi koto mokugyo kane shakuhachi '
+session() {   # session few|all
+	cp "$conf" "$conf.before-few"
+	printf 'sound = %s\nnotification_sound = koto\n' "$1" >> "$conf"
+	rm -f "/out/sound-$1.log"
+	DESK_ALLOW_MULTIPLE=1 DESK_SOUND=file:/dev/null DESK_SOUND_LOG="/out/sound-$1.log" \
+		desk --headless --size 1280x800 > "/out/desk-sound-$1.log" 2>&1 &
+	spid=$!
+	i=0
+	while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 600 ]; do sleep 0.5; i=$((i + 1)); done
+	ctl=$(ls "$XDG_RUNTIME_DIR"/desk-*.ctl 2>/dev/null | head -n 1)
+	d=${ctl##*/desk-}; export WAYLAND_DISPLAY=${d%.ctl}
+	sleep 6
+	for a in drawer drawer shelf shelf window window; do desk-ctl do $a >/dev/null 2>&1; sleep 1.5; done
+	desk-ctl tool power >/dev/null 2>&1; sleep 1; desk-ctl tool key Escape >/dev/null 2>&1; sleep 1
+	notify 'Counted' >/dev/null 2>&1; sleep 2
+	kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+	mv "$conf.before-few" "$conf"
+}
+session few
+session all
+pf=$(grep -c '^play ' /out/sound-few.log 2>/dev/null); pa=$(grep -c '^play ' /out/sound-all.log 2>/dev/null)
+hf=$(grep -c '^held ' /out/sound-few.log 2>/dev/null); ha=$(grep -c '^held ' /out/sound-all.log 2>/dev/null)
+bad=""
+for n in $(sed -n 's/^play //p' /out/sound-few.log 2>/dev/null | sort -u); do
+	case "$TELLS" in *" $n "*) ;; *) bad="$bad $n" ;; esac
+done
+echo "     sound few: ${pf:-0} played, ${hf:-0} held; all: ${pa:-0} played, ${ha:-0} held"
+[ "${pa:-0}" -gt "${pf:-0}" ] && [ "${ha:-1}" -eq 0 ] && [ "${hf:-0}" -gt 0 ] && [ -z "$bad" ] \
+	&& pass "sound: few plays only what tells (${pf} of ${pa} in the same session; the rest held)" \
+	|| fail "sound: few against all: few ${pf}/${hf} all ${pa}/${ha}, incidental played under few:${bad:- none}"
+grep -q '^play koto' /out/sound-few.log && pass "sound: under few the chosen chime still rings" \
+	|| fail "sound: few held the chime: $(grep koto /out/sound-few.log)"
 exit "$fails"

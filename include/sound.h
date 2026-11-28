@@ -162,6 +162,15 @@ void desk_sound_init(const char *app);
 void desk_sound_shutdown(void);
 /* How loud, against as designed: 0 is silent (and nothing is mixed). */
 void desk_sound_set_level(double level);
+/* sound = few: only what tells something is heard -- a notification's chime, the lock, a
+ * refusal, the shutter and the recorder, the clock's buzzer and metronome, the storm while
+ * the shoji is open; paper, the drawer, levers, keys, hinges and the room are held.
+ * DESK_SOUND_LOG=PATH writes "play NAME", "held NAME" or "silent NAME" for each one asked. */
+void desk_sound_set_few(bool few);
+bool desk_sound_tells(enum desk_sound s);
+/* Around sounds that tell something whatever they are (the lock refusing the key, a sound
+ * asked for by name): true before, false after. Main thread or not, it nests. */
+void desk_sound_telling(bool on);
 /* Play s, at pan -1 (left) .. 1 (right), gain against as designed; rate
  * against its own (a faster flap is a higher swish), 0 for its own. A
  * little different every time. Returns a handle for stopping it, or 0. */

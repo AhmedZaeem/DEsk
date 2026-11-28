@@ -93,6 +93,11 @@ static pthread_mutex_t g_mix = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_wake = PTHREAD_COND_INITIALIZER;
 static int g_next = 1;
 static double g_level = 1.0;
+/* sound = few (the default): only the sounds that tell something play (desk_sound_tells) */
+static atomic_bool g_few;
+static atomic_int g_telling;   /* desk_sound_telling: what is played now tells something */
+static FILE *g_play_log;       /* DESK_SOUND_LOG: each sound asked for, played or held (tests) */
+static bool g_play_log_tried;
 /* how long after it is put in what goes out a sound is heard: the
  * server's and the card's buffers, as the server tells it (or ALSA's) */
 static _Atomic double g_lat;
@@ -1303,6 +1308,39 @@ bool desk_sound_set(int handle, double pan, double gain)
 	return found;
 }
 
+bool desk_sound_tells(enum desk_sound s)
+{
+	switch (s) {
+	/* a notification's chime (one is rung only if notification_sound chose it) */
+	case DESK_SND_FURIN: case DESK_SND_RIN: case DESK_SND_SHISHI: case DESK_SND_KOTO:
+	case DESK_SND_MOKUGYO: case DESK_SND_KANE: case DESK_SND_SHAKUHACHI:
+	/* the lock: the key in, the bolt going over (its refusal: desk_sound_telling) */
+	case DESK_SND_KEY_IN: case DESK_SND_LOCK_CLUNK:
+	/* a picture taken, a film started and stopped */
+	case DESK_SND_SHUTTER: case DESK_SND_REC_START: case DESK_SND_REC_STOP:
+	/* what the days keep: the clock's buzzer, the metronome you started */
+	case DESK_SND_BEEP: case DESK_SND_TICK: case DESK_SND_TOCK:
+	/* the storm -- storm.c plays it only while the shoji is open */
+	case DESK_SND_RAIN: case DESK_SND_THUNDER: case DESK_SND_THUNDER_NEAR:
+	case DESK_SND_THUNDER_FAR: case DESK_SND_RAIN_DRIZZLE: case DESK_SND_RAIN_DOWNPOUR:
+	case DESK_SND_RAIN_ROOF: case DESK_SND_RAIN_ENGAWA: case DESK_SND_RAIN_BAMBOO:
+	case DESK_SND_RAIN_DRIP: case DESK_SND_RAIN_DRIP_HARD: case DESK_SND_RAIN_LEAF:
+		return true;
+	default:
+		return false;   /* paper, the drawer, levers, keys, hinges, the room's small noises */
+	}
+}
+
+void desk_sound_set_few(bool few)
+{
+	atomic_store(&g_few, few);
+}
+
+void desk_sound_telling(bool on)
+{
+	atomic_fetch_add(&g_telling, on ? 1 : -1);
+}
+
 static int play(enum desk_sound s, double pan, double gain, double rate, double in, bool exact,
 	bool loop)
 {
@@ -1310,6 +1348,21 @@ static int play(enum desk_sound s, double pan, double gain, double rate, double 
 		return 0;
 	}
 	pthread_mutex_lock(&g_mix);
+	bool held = atomic_load(&g_few) && !desk_sound_tells(s) && atomic_load(&g_telling) <= 0;
+	if (!g_play_log_tried) {
+		g_play_log_tried = true;
+		const char *lp = getenv("DESK_SOUND_LOG");
+		g_play_log = lp && *lp ? fopen(lp, "ae") : NULL;
+	}
+	if (g_play_log) {
+		fprintf(g_play_log, "%s %s\n", held ? "held" : g_level <= 0.0 ? "silent" : "play",
+			desk_sound_name(s));
+		fflush(g_play_log);
+	}
+	if (held) {
+		pthread_mutex_unlock(&g_mix);
+		return 0;
+	}
 	struct bank *b = &g_bank[s];
 	if (g_level <= 0.0 || b->count == 0) {
 		pthread_mutex_unlock(&g_mix);

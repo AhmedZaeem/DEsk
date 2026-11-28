@@ -133,7 +133,7 @@ static const struct lesson LESSONS[N_LESSONS] = {
 	{ "Open a terminal", "\xe7\xab\xaf\xe6\x9c\xab", "tanmatsu",
 		"Welcome. Every study begins with a blank page; this one has a cursor." },
 	{ "Call the launcher", "\xe5\x91\xbc\xe5\x87\xba", "yobidashi",
-		"Tap Super by itself, like ringing for tea. Name a program and it is brought." },
+		"Press Super and D, like ringing for tea. Name a program and it is brought." },
 	{ "Share the table", "\xe7\x9b\xb8\xe5\xb8\xad", "aiseki",
 		"Windows never sit on one another here. They share the table, as strangers do at a busy counter." },
 	{ "Move your eyes", "\xe7\x9b\xae\xe4\xbb\x98", "metsuke",

@@ -1390,6 +1390,213 @@ kill "$m_pid" 2>/dev/null; wait "$m_pid" 2>/dev/null
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk3.log | grep -q '^0$' \
 	&& pass "three screens: no crash in the log" || fail "three screens: crash in desk3.log"
 # ---- end three screens ----
+# ---- rr/tile2: a window moved every way a hand moves one, and the tiling
+# still whole after each: every tiled sheet in a tile, none over another, no
+# holes, nothing floating that was not floated, the order where it was put.
+# Three screens, A (1280x720) | B (960x540, lower) | C (1280x720 turned a
+# quarter: 720 wide, 1280 tall); a desk of its own ----
+t_rt=/tmp/xdgt2; t_cfg=/tmp/cfgt2
+rm -rf "$t_rt" "$t_cfg"; mkdir -p "$t_rt" "$t_cfg/desk"; chmod 700 "$t_rt"
+cat > "$t_cfg/desk/shell.conf" <<'TEOF'
+focus_follows_mouse = yes
+lights_at_login = no
+weather = no
+tiling = yes
+tiling_gap = 8
+graphics = low
+ui_style = redronin
+bind_defaults = redronin
+workspaces_per_screen = yes
+heading_double_click = maximize
+float_snap = corners
+sleep_plugged = never
+TEOF
+cat > "$t_cfg/desk/displays.conf" <<'TEOF'
+
+set = HEADLESS-1 + HEADLESS-2 + HEADLESS-3
+screen = HEADLESS-1
+enabled = yes
+mode = 1280x720@60.000 custom
+position = 0,0
+transform = normal
+screen = HEADLESS-2
+enabled = yes
+mode = 960x540@60.000 custom
+position = 1280,180
+transform = normal
+screen = HEADLESS-3
+enabled = yes
+mode = 1280x720@60.000 custom
+position = 2240,0
+transform = 90
+TEOF
+env -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$t_rt" XDG_CONFIG_HOME="$t_cfg" WLR_BACKENDS=headless \
+	WLR_HEADLESS_OUTPUTS=3 DESK_ALLOW_MULTIPLE=1 desk > /out/desk-tile2.log 2>&1 &
+t_pid=$!
+i=0; while ! ls "$t_rt"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
+t_wd=$(ls "$t_rt"/desk-*.ctl 2>/dev/null | head -n 1); t_wd=${t_wd##*/desk-}; t_wd=${t_wd%.ctl}
+tq() { XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" desk-ctl query; }
+td() { XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" desk-ctl do "$@" >/dev/null 2>&1; }
+tj() { tq | grep -o "{\"title\":\"$1\"[^}]*}"; }
+tup() { i=0; while ! tj "$1" | grep -q . && [ $i -lt 40 ]; do sleep 0.3; i=$((i + 1)); done; }
+t_pids=""
+topen() { td pointer $1 $2; sleep 0.3; shift 2; for t in "$@"; do
+	XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" "$tc" "$t" ssd >/dev/null 2>&1 &
+	t_pids="$t_pids $!"; tup "$t"; sleep 0.5; done; sleep 1.5; }
+thead() { s=$(tj "$1"); echo "$(( $(fld "$s" x) + $(fld "$s" w) / 2 )) $(( $(fld "$s" y) + 20 ))"; }
+tmid() { s=$(tj "$1"); echo "$(( $(fld "$s" x) + $(fld "$s" w) / 2 )) $(( $(fld "$s" y) + $(fld "$s" h) / 2 ))"; }
+# tdrag BUTTON X0 Y0 X1 Y1: pressed, carried there in ten steps, let go
+tdrag() { td pointer $2 $3; sleep 0.3; td button $1 down
+	for k in 1 2 3 4 5 6 7 8 9 10; do td pointer $(( $2 + k * ($4 - $2) / 10 )) $(( $3 + k * ($5 - $3) / 10 )); sleep 0.05; done
+	sleep 0.2; td button $1 up; sleep 1.8; }
+# the tiled sheets on a screen, in the tiling's order
+tord() { tq | grep -o '{"title":"[a-z0-9]*"[^}]*}' | grep "\"screen\":\"$1\"" | grep '"tiled":true' \
+	| grep '"seen":true' | sed 's/{"title":"\([a-z0-9]*\)".*"seq":\([0-9]*\).*/\2 \1/' | sort -n \
+	| cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//'; }
+tfocus() { td pointer $(tmid "$1"); sleep 0.5; }
+# whole: no tiled sheet off its screen or over another, the tiles covering
+# their box (93%) and that box most of the screen (80%), and nothing seen
+# loose but the sheets named (FLOATING, a comma list)
+twhole() { tq | grep -o '{"title":"[a-z0-9]*"[^}]*}' | grep '"seen":true' | grep '"hidden":false' \
+	| sed 's/{"title":"\([a-z0-9]*\)".*"screen":"\([A-Z0-9-]*\)".*"x":\([-0-9]*\),"y":\([-0-9]*\),"w":\([0-9]*\),"h":\([0-9]*\),"tiled":\([a-z]*\).*"fullscreen":\([a-z]*\),"maximized":\([a-z]*\).*/\1 \2 \3 \4 \5 \6 \7 \8 \9/' \
+	| awk -v fl=",$1," '
+	BEGIN { sx["HEADLESS-1"]=0; sy["HEADLESS-1"]=0; sw["HEADLESS-1"]=1280; sh["HEADLESS-1"]=720
+		sx["HEADLESS-2"]=1280; sy["HEADLESS-2"]=180; sw["HEADLESS-2"]=960; sh["HEADLESS-2"]=540
+		sx["HEADLESS-3"]=2240; sy["HEADLESS-3"]=0; sw["HEADLESS-3"]=720; sh["HEADLESS-3"]=1280 }
+	{ if ($7 != "true") { if (index(fl, "," $1 ",") == 0 && $8 != "true" && $9 != "true") bad = bad " " $1 "-loose"; next }
+	  n++; t[n]=$1; s[n]=$2; x[n]=$3; y[n]=$4; w[n]=$5; h[n]=$6 }
+	END { for (i = 1; i <= n; i++) {
+		if (x[i] < sx[s[i]] - 1 || y[i] < sy[s[i]] - 1 || x[i] + w[i] > sx[s[i]] + sw[s[i]] + 1 \
+			|| y[i] + h[i] > sy[s[i]] + sh[s[i]] + 1) bad = bad " " t[i] "-off-its-screen"
+		for (j = i + 1; j <= n; j++) if (s[i] == s[j]) {
+			ox = (x[i]+w[i] < x[j]+w[j] ? x[i]+w[i] : x[j]+w[j]) - (x[i] > x[j] ? x[i] : x[j])
+			oy = (y[i]+h[i] < y[j]+h[j] ? y[i]+h[i] : y[j]+h[j]) - (y[i] > y[j] ? y[i] : y[j])
+			if (ox > 2 && oy > 2) bad = bad " " t[i] "-over-" t[j] }
+		k = s[i]; a[k] += w[i] * h[i]
+		if (!(k in x0) || x[i] < x0[k]) x0[k] = x[i]; if (!(k in y0) || y[i] < y0[k]) y0[k] = y[i]
+		if (x[i] + w[i] > x1[k]) x1[k] = x[i] + w[i]; if (y[i] + h[i] > y1[k]) y1[k] = y[i] + h[i] }
+	  for (k in a) { bb = (x1[k] - x0[k]) * (y1[k] - y0[k])
+		if (a[k] < 0.93 * bb || bb < 0.8 * sw[k] * sh[k]) bad = bad " " k "-has-holes" }
+	  if (bad != "") { print "not whole:" bad; exit 1 } }'; }
+# tok NAME [FLOATING]: the check after each move, whole and said so
+tok() { why=$(twhole "$2"); [ -z "$why" ] && pass "tile2: $1: whole (A: $(tord HEADLESS-1) | B: $(tord HEADLESS-2) | C: $(tord HEADLESS-3))" \
+	|| fail "tile2: $1: $why (A: $(tord HEADLESS-1) | B: $(tord HEADLESS-2) | C: $(tord HEADLESS-3))"; }
+sleep 5
+topen 640 400 a1 a2 a3; topen 1760 450 b1 b2; topen 2600 640 c1 c2 c3
+[ "$(tord HEADLESS-1)" = "a1 a2 a3" ] && [ "$(tord HEADLESS-2)" = "b1 b2" ] && [ "$(tord HEADLESS-3)" = "c1 c2 c3" ] \
+	&& pass "tile2: three screens, one turned, three, two and three sheets" \
+	|| fail "tile2: set out: A $(tord HEADLESS-1) | B $(tord HEADLESS-2) | C $(tord HEADLESS-3)"
+tok "laid out"
+# 1. by the heading, on its own screen: let go over another, the two change places
+tdrag left $(thead a1) $(tmid a3)
+[ "$(tord HEADLESS-1)" = "a3 a2 a1" ] && pass "tile2: heading (left) onto another: they change places" \
+	|| fail "tile2: heading onto another: A $(tord HEADLESS-1)"
+tok "heading drag (left button)"
+tdrag middle $(thead a2) $(tmid a3)
+[ "$(tord HEADLESS-1)" = "a2 a3 a1" ] && pass "tile2: heading (middle button) onto another: they change places" \
+	|| fail "tile2: middle button: A $(tord HEADLESS-1)"
+tok "heading drag (middle button)"
+tdrag right $(thead a3) $(tmid a2)
+[ "$(tord HEADLESS-1)" = "a3 a2 a1" ] && pass "tile2: heading (right button) onto another: they change places" \
+	|| fail "tile2: right button: A $(tord HEADLESS-1)"
+tok "heading drag (right button)"
+s=$(tj a1); tdrag left $(thead a1) $(( $(fld "$s" x) + 40 )) $(( $(fld "$s" y) + 120 ))
+[ "$(tord HEADLESS-1)" = "a3 a2 a1" ] && pass "tile2: let go in its own tile: back in it" || fail "tile2: own tile: A $(tord HEADLESS-1)"
+tok "dropped in its own tile"
+s=$(tj a2); tdrag left $(thead a1) $(( $(fld "$s" x) - 4 )) $(( $(fld "$s" y) + 100 ))
+[ "$(tord HEADLESS-1)" = "a3 a2 a1" ] && pass "tile2: let go in the gap between tiles: back in its tile" || fail "tile2: gap: A $(tord HEADLESS-1)"
+tok "dropped in a gap"
+tdrag left $(thead a2) 20 300
+tok "dropped at the left edge, over a tile"
+# 2. by the heading onto another screen: into the place of the one let go on, which moves one on
+tdrag left $(thead b1) $(tmid a2)
+case " $(tord HEADLESS-1) " in *" b1 a2 "*) [ "$(tord HEADLESS-2)" = b2 ] \
+	&& pass "tile2: heading drag from B onto a2 on A: b1 in a2's place ($(tord HEADLESS-1)), B closed up" \
+	|| fail "tile2: B after: $(tord HEADLESS-2)";; *) fail "tile2: b1 onto a2: A $(tord HEADLESS-1)";; esac
+[ "$(fld "$(tj b1)" workspace)" = 1 ] && pass "tile2: ... and in A's stack" || fail "tile2: b1 stack: $(tj b1)"
+tok "heading drag B -> A"
+tdrag left $(thead c1) $(tmid b2)
+[ "$(tord HEADLESS-2)" = "c1 b2" ] && [ "$(tord HEADLESS-3)" = "c2 c3" ] \
+	&& pass "tile2: from the turned screen C onto b2 on B: in its place, C closed up" \
+	|| fail "tile2: c1 onto b2: B $(tord HEADLESS-2) C $(tord HEADLESS-3)"
+tok "heading drag C (turned) -> B"
+# 3. Super and the left button: onto another's tile, the same; on its own screen, they change places
+tdrag super+left $(tmid a3) $(tmid c2)
+[ "$(tord HEADLESS-3)" = "a3 c2 c3" ] && pass "tile2: Super drag from A onto c2 on C: in c2's place" \
+	|| fail "tile2: Super drag onto c2: C $(tord HEADLESS-3)"
+tok "Super drag A -> C"
+tdrag super+left $(tmid b2) $(tmid c1)
+[ "$(tord HEADLESS-2)" = "b2 c1" ] && pass "tile2: Super drag on its own screen: they change places" \
+	|| fail "tile2: Super drag swap: B $(tord HEADLESS-2)"
+tok "Super drag on B"
+tdrag left $(thead c3) $(tmid a3)
+[ "$(tord HEADLESS-3)" = "c3 c2 a3" ] && pass "tile2: heading drag on the turned screen: they change places" \
+	|| fail "tile2: turned screen swap: C $(tord HEADLESS-3)"
+tok "heading drag on C (turned)"
+# 4. while another glides: a layout given and a sheet dragged at once
+td layout dwindle; tdrag left $(thead a1) $(tmid b1)
+tok "dragged while the others glide"
+td layout master; sleep 1.5
+# 5. by the keys: across a screen, into the tiling beside the one that way
+A0=$(tord HEADLESS-1)
+tfocus a1; td move left; td move left; sleep 1.5
+tok "move left twice on A"
+tfocus c2; td move right; sleep 0.2
+[ "$(fld "$(tj c2)" kb_mark)" = true ] && pass "tile2: moved by the keys: its tile ringed" || fail "tile2: no ring: $(tj c2)"
+sleep 1.5; tok "move right at the right of C (no screen there)"
+[ "$(fld "$(tj c2)" kb_mark)" = false ] && pass "tile2: ... and the ring gone a moment after (no Super held)" || fail "tile2: ring stays: $(tj c2)"
+s=$(tord HEADLESS-1); last=${s##* }
+tfocus "$last"; td move right; sleep 1.8
+[ "$(tord HEADLESS-2 | cut -d' ' -f1)" = "$last" ] && [ "$(fld "$(tj "$last")" workspace)" = 2 ] \
+	&& pass "tile2: move right from A's right column: first on B, in B's stack" \
+	|| fail "tile2: move right A->B: A $(tord HEADLESS-1) B $(tord HEADLESS-2) $(tj "$last")"
+tok "move right A -> B"
+td move left; sleep 1.8
+[ "$(tord HEADLESS-1 | grep -c "$last")" = 1 ] && pass "tile2: move left from B's master: back on A" \
+	|| fail "tile2: move left B->A: A $(tord HEADLESS-1) B $(tord HEADLESS-2)"
+tok "move left B -> A"
+td movetoscreen right; sleep 1.8
+case " $(tord HEADLESS-2) " in *" $last "*) [ "$(fld "$(tj "$last")" workspace)" = 2 ] \
+	&& pass "tile2: movetoscreen right: tiled on B, in B's stack (it was laid back on A)" \
+	|| fail "tile2: movetoscreen stack: $(tj "$last")";; *) fail "tile2: movetoscreen right: A $(tord HEADLESS-1) B $(tord HEADLESS-2)";; esac
+tok "movetoscreen right"
+s=$(tord HEADLESS-2); tfocus "${s##* }"; td move right; sleep 1.8
+case " $(tord HEADLESS-3) " in *" ${s##* } "*) pass "tile2: move right from B's right: onto the turned screen C";;
+	*) fail "tile2: move right B->C: B $(tord HEADLESS-2) C $(tord HEADLESS-3)";; esac
+tok "move right B -> C (turned)"
+td movetoscreen down; sleep 1; tok "movetoscreen down (no screen there)"
+tfocus c3; td movetoworkspace 5; sleep 1.8; tok "movetoworkspace 5"
+td workspace 3; sleep 1.8; tok "back to stack 3"
+# 6. floating by the keys: stepped, a little, snapped, and back into the tiling with one key
+tfocus a1; td float; sleep 1.5
+s0=$(tj a1); td move right; sleep 0.3; s1=$(tj a1); td move down 8; sleep 0.3; s2=$(tj a1)
+dx=$(( $(fld "$s1" x) - $(fld "$s0" x) )); dy=$(( $(fld "$s2" y) - $(fld "$s1" y) ))
+[ "$dx" -ge 30 ] && [ "$dx" -le 50 ] && [ "$dy" -ge 5 ] && [ "$dy" -le 10 ] && [ "$(fld "$s2" tiled)" = false ] \
+	&& pass "tile2: floating, move right goes 40 pt ($dx px), move down 8 a little ($dy px)" \
+	|| fail "tile2: floating steps: dx $dx dy $dy $s2"
+tok "floating a1 moved by steps" a1
+td snap left; sleep 1.5; [ "$(fld "$(tj a1)" snapped)" = -1 ] && pass "tile2: floating: snap left lays it on the half" || fail "tile2: snap left: $(tj a1)"
+td snap up; sleep 1.5; [ "$(fld "$(tj a1)" maximized)" = true ] && pass "tile2: snap up opens it out" || fail "tile2: snap up: $(tj a1)"
+td float; sleep 1.8
+[ "$(fld "$(tj a1)" tiled)" = true ] && [ "$(fld "$(tj a1)" maximized)" = false ] \
+	&& pass "tile2: float again, opened out: back in the tiling with the one key" || fail "tile2: retile: $(tj a1)"
+tok "float toggled back"
+# 7. sized by the keys: a tiled sheet's Super+Ctrl+arrows size its split, and it stays tiled
+tfocus a1; r0=$(tq | grep -o '"ratio":[0-9.]*' | cut -d: -f2); w0=$(fld "$(tj a1)" w)
+td snap right; sleep 1.5; w1=$(fld "$(tj a1)" w)
+[ "$(fld "$(tj a1)" tiled)" = true ] && [ "$w1" != "$w0" ] \
+	&& pass "tile2: snap right on a tiled sheet sizes its split ($w0 -> $w1 px wide), tiled still" \
+	|| fail "tile2: tiled snap right: $w0 -> $w1, $(tj a1)"
+tok "tiled sheet sized by the keys"
+XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" desk-ctl binds > /out/tile2-binds.txt 2>/dev/null
+[ "$(awk '{print $1}' /out/tile2-binds.txt | sort | uniq -d | wc -l)" = 0 ] && pass "tile2: no key bound twice ($(wc -l < /out/tile2-binds.txt) binds)" \
+	|| fail "tile2: keys bound twice: $(awk '{print $1}' /out/tile2-binds.txt | sort | uniq -d | tr '\n' ' ')"
+tfocus a2; td move right; sleep 0.6; XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" grim /out/tile2-ring.png 2>/dev/null && echo "     picture: tile2-ring.png"
+for p in $t_pids; do kill $p 2>/dev/null; done
+kill "$t_pid" 2>/dev/null; wait "$t_pid" 2>/dev/null
+grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-tile2.log | grep -q '^0$' \
+	&& pass "tile2: no crash in the log" || fail "tile2: crash in desk-tile2.log"
+# ---- end rr/tile2 ----
 # ---- end rr/tiling ----
 # ---- rr/dialogs: a dialog comes up at once, in the middle of its window on
 # its window's screen, with the keys; closed, the keys go straight back; a

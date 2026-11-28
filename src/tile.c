@@ -1022,8 +1022,36 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 		out->num2 = dy;
 		return true;
 	}
+	case TILE_ACT_MOVE: {
+		/* rr/tile2: "move left", or "move left 8": how many points a floating
+		 * sheet goes (40 unless said; a tiled one changes places either way) */
+		char w[16];
+		const char *sp = strpbrk(arg, " \t,");
+		size_t wl = sp ? (size_t)(sp - arg) : strlen(arg);
+		if (sp && wl < sizeof w) {
+			memcpy(w, arg, wl);
+			w[wl] = '\0';
+			while (*sp == ' ' || *sp == '\t' || *sp == ',') {
+				sp++;
+			}
+			char *e = NULL;
+			double st = strtod(sp, &e);
+			if (!tile_dir_parse(w, &out->dir) || e == sp || (e && *e) || !isfinite(st) || st < 1.0
+				|| st > 2000.0) {
+				say(err, errn, "move takes a way and how far, such as left or left 8, not \"%s\"",
+					arg);
+				return false;
+			}
+			out->num = st;
+			return true;
+		}
+		if (!tile_dir_parse(arg, &out->dir)) {
+			say(err, errn, "a way: left, right, up or down, not \"%s\"", arg);
+			return false;
+		}
+		return true;
+	}
 	case TILE_ACT_FOCUS:
-	case TILE_ACT_MOVE:
 	case TILE_ACT_SCREEN:
 	case TILE_ACT_TO_SCREEN:
 		if (!tile_dir_parse(arg, &out->dir)) {
@@ -1573,6 +1601,10 @@ void tile_bind_format(const struct tile_bind *b, char *out, size_t n)
 	case TILE_ACT_SCREEN:
 	case TILE_ACT_TO_SCREEN: {
 		static const char *const W[] = { "left", "right", "up", "down" };
+		if (a->act == TILE_ACT_MOVE && a->num > 0.0) {
+			snprintf(act, sizeof act, "move %s %g", W[a->dir], a->num);   /* rr/tile2 */
+			break;
+		}
 		snprintf(act, sizeof act, "%s %s", tile_act_name(a->act), W[a->dir]);
 		break;
 	}
@@ -1715,10 +1747,15 @@ void tile_binds_redronin(struct tile_conf *c)
 		{ "SUPER+SHIFT+Down", "move down" },
 		{ "SUPER+SHIFT+Up", "move up" },
 		{ "SUPER+SHIFT+Right", "move right" },
-		{ "SUPER+ALT+H", "move left" },
-		{ "SUPER+ALT+J", "move down" },
-		{ "SUPER+ALT+K", "move up" },
-		{ "SUPER+ALT+L", "move right" },
+		/* rr/tile2: with Alt, a floating sheet goes a little (8 pt) at a time */
+		{ "SUPER+ALT+H", "move left 8" },
+		{ "SUPER+ALT+J", "move down 8" },
+		{ "SUPER+ALT+K", "move up 8" },
+		{ "SUPER+ALT+L", "move right 8" },
+		{ "SUPER+ALT+SHIFT+Left", "move left 8" },
+		{ "SUPER+ALT+SHIFT+Down", "move down 8" },
+		{ "SUPER+ALT+SHIFT+Up", "move up 8" },
+		{ "SUPER+ALT+SHIFT+Right", "move right 8" },
 		{ "SUPER+SHIFT+Return", "promote" },
 		{ "SUPER+minus", "resize -60 0" },
 		{ "SUPER+equal", "resize 60 0" },
@@ -1800,9 +1837,11 @@ void tile_binds_redronin(struct tile_conf *c)
 		c->mouse_size_mods = TILE_MOD_LOGO;
 		c->mouse_size_btn = TILE_BTN_RIGHT;
 	}
-	/* Super pressed and let go on its own: the launcher, unless said otherwise */
+	/* Super pressed and let go on its own: nothing, unless said otherwise
+	 * (rr/tile2: the launcher is Super+D; a lone tap opened it on every
+	 * Super chord let go a moment too slowly, as an ex-Hyprland hand does) */
 	if (!c->super_tap_set) {
-		tile_action_parse("launcher", &c->super_tap, NULL, 0);
+		tile_action_parse("none", &c->super_tap, NULL, 0);
 		c->super_tap_set = true;
 	}
 	struct tile_conf have = *c;

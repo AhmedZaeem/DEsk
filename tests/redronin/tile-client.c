@@ -21,7 +21,9 @@
  * has, as Chromium does. SIGTTIN asks the desk to move it by the hand
  * (xdg_toplevel.move), SIGTTOU to pull its bottom right corner
  * (xdg_toplevel.resize), as a program with its own heading and edges does
- * when it is pressed on (Electron's, JetBrains'). */
+ * when it is pressed on (Electron's, JetBrains'). A word "usermax" has a
+ * press of a button on it ask to be opened out (or closed up), as a
+ * program's own maximise button does. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -59,6 +61,9 @@ static struct xdg_wm_base *wm_base;
 static int sigpipe[2] = { -1, -1 };
 static volatile sig_atomic_t got_usr1, got_usr2, got_term, got_hup, got_alrm, got_ttin, got_ttou;
 static struct wl_seat *seat;
+static bool user_max;   /* "usermax": a press on it asks for opened out, or closed up */
+static struct xdg_toplevel *main_top;
+static bool *main_told_max;
 static bool echo_states;   /* "echo": asks again for what it is told it is */
 
 static void on_signal(int sig)
@@ -229,6 +234,44 @@ static void reg_remove(void *data, struct wl_registry *r, uint32_t name)
 	(void)name;
 }
 
+static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s,
+	wl_fixed_t x, wl_fixed_t y)
+{
+	(void)d; (void)p; (void)serial; (void)s; (void)x; (void)y;
+}
+
+static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s)
+{
+	(void)d; (void)p; (void)serial; (void)s;
+}
+
+static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y)
+{
+	(void)d; (void)p; (void)t; (void)x; (void)y;
+}
+
+static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t, uint32_t button,
+	uint32_t state)
+{
+	(void)d; (void)p; (void)serial; (void)t; (void)button;
+	if (user_max && main_top && state == WL_POINTER_BUTTON_STATE_PRESSED) {
+		if (*main_told_max) {
+			xdg_toplevel_unset_maximized(main_top);
+		} else {
+			xdg_toplevel_set_maximized(main_top);
+		}
+	}
+}
+
+static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v)
+{
+	(void)d; (void)p; (void)t; (void)axis; (void)v;
+}
+
+static const struct wl_pointer_listener pointer_listener = {
+	.enter = p_enter, .leave = p_leave, .motion = p_motion, .button = p_button, .axis = p_axis,
+};
+
 static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
 
 static void win_up(struct win *v, const char *title, struct win *parent)
@@ -258,6 +301,7 @@ int main(int argc, char **argv)
 	dark = argc > 3 && !strcmp(argv[3], "dark");
 	for (int i = 2; i < argc; i++) {
 		echo_states = echo_states || !strcmp(argv[i], "echo");
+		user_max = user_max || !strcmp(argv[i], "usermax");
 	}
 	struct wl_display *d = wl_display_connect(NULL);
 	if (!d) {
@@ -286,6 +330,11 @@ int main(int argc, char **argv)
 	}
 	struct win main_w = { 0 }, dlg = { 0 };
 	win_up(&main_w, title, NULL);
+	main_top = main_w.top;
+	main_told_max = &main_w.told_max;
+	if (user_max && seat) {
+		wl_pointer_add_listener(wl_seat_get_pointer(seat), &pointer_listener, NULL);
+	}
 	char dlg_title[128];
 	snprintf(dlg_title, sizeof dlg_title, "%sdlg", title);
 	while (!got_term) {

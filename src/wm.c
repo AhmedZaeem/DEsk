@@ -1746,6 +1746,8 @@ struct desk_server {
 	char cc_vpn_said[96];
 	int cc_vpn_want;
 	double cc_vpn_want_until;
+	unsigned cc_vpn_refused, cc_vpn_refused_then;   /* NetworkManager's refusals: now, at the press */
+	bool cc_nm_present;
 	int cc_settings_opened;         /* for desk-ctl query: the full settings asked for */
 	/* (the tansu) each thing that shows a state by where it is -- the shoji, the block on the
 	 * string, the cord's knot, a seal seated -- where it is, from where, to where, since when
@@ -1757,6 +1759,7 @@ struct desk_server {
 	int cc_bead_from[3], cc_bead_to[3], cc_bead_pend[3];
 	bool cc_bead_moving[3];
 	double cc_meters_at;            /* when the meters were last read for the soroban */
+	bool cc_meters_held;            /* desk-ctl cabinet hold-meters: the soroban not read (tests) */
 	int cc_mute_want;               /* the block laid on or taken off, before the mixer says: -1 */
 	int cc_lock_count, cc_sleep_count;   /* for desk-ctl query: LOCK and SLEEP pressed */
 	/* desk-ctl query's points to press each control at, found once for a layout (cc_query) */
@@ -10918,6 +10921,7 @@ static void console_press(struct desk_server *server, int which)
 			}
 			server->cc_vpn_want = up ? 1 : 0;
 			server->cc_vpn_want_until = monotonic_sec() + 30.0;
+			server->cc_vpn_refused_then = server->cc_vpn_refused;
 			netman_vpn_set(v->uuid, up);
 			snd_at(server, up ? DESK_SND_CC_LEVER_UP : DESK_SND_CC_LEVER_DOWN, server->cursor->x,
 				1.0);
@@ -11140,7 +11144,9 @@ static bool cc_mv_step(struct desk_server *server, double now, bool snap)
 #define CC_BEAD_HOLD_S 2.0
 static bool cc_bead_step(struct desk_server *server, double now, bool snap)
 {
-	if (snap || now - server->cc_meters_at >= 0.5) {
+	/* (held for a test that counts the frames of a cabinet standing still: a machine under load
+	 * moves the CPU row, and each slide is frames that are not a regression) */
+	if (snap || (!server->cc_meters_held && now - server->cc_meters_at >= 0.5)) {
 		double dt = snap ? 0.0 : now - server->cc_meters_at;
 		desk_meters_read(&server->cc_meters);
 		server->cc_meters_at = now;
@@ -11304,7 +11310,7 @@ static void cab_fill(struct desk_server *server)
 	} else if (c->which == DESK_CAB_VPN) {
 		/* rr/console2: the VPN profiles, by name: pressed, one comes up or goes down */
 		c->radio = true;
-		c->present = server->cc_nvpn >= 0;
+		c->present = server->cc_nm_present;
 		snprintf(c->foot, sizeof c->foot, "%s", server->cc_vpn_said[0] ? server->cc_vpn_said
 			: TR("Right-click or 設 for the profiles in full"));
 		for (int i = 0; i < server->cc_nvpn && c->n < DESK_CAB_ROWS; i++) {
@@ -11405,16 +11411,20 @@ static bool cc_vpn_take(struct desk_server *server)
 		|| memcmp(st.vpn, server->cc_vpns, sizeof st.vpn[0] * (size_t)st.nvpn) != 0
 		|| strcmp(st.vpn_said, server->cc_vpn_said) != 0;
 	server->cc_nvpn = st.nvpn;
+	server->cc_nm_present = st.present;
+	server->cc_vpn_refused = st.vpn_refused;
 	memcpy(server->cc_vpns, st.vpn, sizeof st.vpn);
 	snprintf(server->cc_vpn_said, sizeof server->cc_vpn_said, "%s", st.vpn_said);
 	if (server->cc_vpn_want >= 0) {
-		/* the wish lasts until NetworkManager agrees, refuses, or it runs out */
+		/* the wish lasts until NetworkManager agrees, refuses this press (not an old one), or
+		 * it runs out */
 		bool any = false, busy = false;
 		for (int i = 0; i < st.nvpn; i++) {
 			any |= st.vpn[i].active;
 			busy |= st.vpn[i].busy;
 		}
-		if ((!busy && any == (server->cc_vpn_want != 0)) || st.vpn_said[0]
+		if ((!busy && any == (server->cc_vpn_want != 0))
+			|| st.vpn_refused != server->cc_vpn_refused_then
 			|| monotonic_sec() > server->cc_vpn_want_until) {
 			server->cc_vpn_want = -1;
 		}
@@ -11932,6 +11942,7 @@ static void cab_paint(struct desk_server *server, unsigned room)
 /* desk-ctl do cabinet ...: the drawers driven for the tests, as a hand would drive them.
  *   cabinet click X Y [right]   the pointer there, and a button pressed and let go
  *   cabinet wifi | bt | vpn | shut    a drawer pulled out, or put back
+ *   cabinet hold-meters on | off      the soroban's readings held still (idle-frames check)
  *   cabinet type TEXT           typed on the slip, as keys would type it
  *   cabinet enter | escape      those two keys */
 static bool cab_ctl(struct desk_server *server, const char *cmd)
@@ -11963,6 +11974,12 @@ static bool cab_ctl(struct desk_server *server, const char *cmd)
 	}
 	if (!strcmp(verb, "wifi") || !strcmp(verb, "bt")) {
 		cab_pull(server, !strcmp(verb, "wifi") ? DESK_CAB_WIFI : DESK_CAB_BT);
+		return true;
+	}
+	if (!strcmp(verb, "hold-meters")) {
+		/* for the idle-frames check: the soroban's readings stay where they are (on) */
+		server->cc_meters_held = !strcmp(rest, "on");
+		server->cc_meters_at = monotonic_sec();
 		return true;
 	}
 	if (!strcmp(verb, "vpn")) {

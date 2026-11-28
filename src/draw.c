@@ -27315,7 +27315,8 @@ static void cc_nameplate(cairo_t *cr, const struct room_cam *cam,
  * word a step larger. */
 #define CC_EN_SIZE 0.185
 #define CC_JA_SIZE 0.215
-#define CC_SEAL_EN 0.172   /* the row of seals' words, 19 px: five to a row 0.80 apart */
+#define CC_SEAL_EN 0.158   /* the row of seals' words, 17 px: one size for all five, the longest
+                            * ("low power") fitting in its 0.72 of the 0.80 between seals */
 
 /* The cabinet's colours: Ronin Night's own, moved with the theme (desk_theme_shift: its
  * lacquer and brass, and the washi, sumi and shu the panel shares with the sheets). Under
@@ -27801,9 +27802,12 @@ static void cc_knot(cairo_t *cr, const struct cc_view *v, double tie)
 			cairo_stroke(cr);
 		}
 		if (pass) {
-			cc_gold(cr, "\xE6\x9C\x89\xE7\xB7\x9A" /* 有線 */, -0.03, 2.33, CC_JA_SIZE, 1,
+			/* (rr/console2: stacked, as narrow as the cord -- side by side it ran into the
+			 * Bluetooth tag once the VPN's hung beside it) */
+			cc_gold(cr, "\xE6\x9C\x89\xE7\xB7\x9A" /* 有線 */, 0.0, 2.24, CC_JA_SIZE, 0,
 				DESK_FONT_PRINT, lit);
-			cc_gold(cr, TR("wired"), 0.03, 2.33, CC_EN_SIZE, -1, DESK_FONT_ENGRAVE, lit);
+			cc_gold(cr, TR("wired"), 0.0, 2.24 + CC_EN_SIZE * 1.40, CC_EN_SIZE, 0,
+				DESK_FONT_ENGRAVE, lit);
 		}
 		cairo_restore(cr);
 	}
@@ -27847,7 +27851,7 @@ static void cc_seal(cairo_t *cr, const struct cc_view *v, int i, const char *kan
 			/* above it, clear of it: the seal stands towards the eye and covers what is under */
 			/* (rr/console2: one size along the row, and each word short enough to keep a gap
 			 * to the next -- the seals are 0.80 apart) */
-			cc_gold_fit(cr, en, 0, -(R + 0.24), CC_SEAL_EN, 0.70, 0, DESK_FONT_ENGRAVE, lit);
+			cc_gold_fit(cr, en, 0, -(R + 0.24), CC_SEAL_EN, 0.72, 0, DESK_FONT_ENGRAVE, lit);
 		}
 		if (bound) {
 			cc_none_slip(cr, R + 0.15, 0.04, lit);
@@ -29967,16 +29971,23 @@ static void cab_chinkin(cairo_t *cr, const char *s, double x, double y, double s
 }
 
 /* the seal of a thing in use: 接, cut out of a square of cinnabar paste */
-static void cab_hanko(cairo_t *cr, double cx, double cy, double s, uint32_t seed)
+/* off: rr/console2, the VPN drawer's 断 -- the same seal stamped in grey sumi, so a row that is
+ * down says so as plainly as one that is up */
+static void cab_hanko_as(cairo_t *cr, double cx, double cy, double s, uint32_t seed, bool off)
 {
 	double tilt = ((double)(seed % 1000) / 1000.0 - 0.5) * 0.12;
 	cairo_save(cr);
 	cairo_translate(cr, cx, cy);
 	cairo_rotate(cr, tilt);
 	desk_rounded(cr, -s / 2, -s / 2, s, s, s * 0.12);
-	cairo_set_source_rgba(cr, CAB_SHU, 0.88);
+	if (off) {
+		cairo_set_source_rgba(cr, 0.36, 0.33, 0.30, 0.80);
+	} else {
+		cairo_set_source_rgba(cr, CAB_SHU, 0.88);
+	}
 	cairo_fill(cr);
-	show_text_fit_as(cr, DESK_FONT_DISPLAY, "\xE6\x8E\xA5", 0.0, s * 0.31, s * 0.76, true,
+	show_text_fit_as(cr, DESK_FONT_DISPLAY, off ? "\xE6\x96\xAD" /* 断 */ : "\xE6\x8E\xA5" /* 接 */,
+		0.0, s * 0.31, s * 0.76, true,
 		0.95, 0.91, 0.84, 0.96, 0, s * 0.86);
 	cairo_new_path(cr);
 	uint32_t r = seed | 1u;
@@ -29987,6 +29998,11 @@ static void cab_hanko(cairo_t *cr, double cx, double cy, double s, uint32_t seed
 		cairo_fill(cr);
 	}
 	cairo_restore(cr);
+}
+
+static void cab_hanko(cairo_t *cr, double cx, double cy, double s, uint32_t seed)
+{
+	cab_hanko_as(cr, cx, cy, s, seed, false);
 }
 
 /* signal: four upright strokes of the brush, as tall as the network is strong; the ones it
@@ -30541,6 +30557,9 @@ void desk_draw_cab(cairo_t *cr, int w, int h, const struct desk_cab_state *st)
 		if (wifi && row->secured) {
 			name_max -= rh * 0.55;
 		}
+		if (vpn) {
+			name_max -= rh * 2.2;   /* (its kind, before the seal) */
+		}
 		cairo_save(cr);
 		desk_font_select(cr, DESK_FONT_PRINT, row->name, row->on, false);
 		cairo_set_font_size(cr, rh * 0.42);
@@ -30558,7 +30577,12 @@ void desk_draw_cab(cairo_t *cr, int w, int h, const struct desk_cab_state *st)
 		if (!wifi && row->battery >= 0) {
 			cab_battery(cr, after, y0 + rh * 0.48 + sink, rh, row->battery);
 		}
-		if (row->on && !row->busy) {
+		if (vpn && !row->busy) {
+			/* 接 up, 断 down, and its kind before the seal */
+			cab_hanko_as(cr, seal_x, y0 + rh * 0.50 + sink, rh * 0.62, rs, !row->on);
+			show_text_as(cr, DESK_FONT_PRINT, row->note, seal_x - rh * 0.55, base, rh * 0.34,
+				false, CAB_INK, 0.72, 1);
+		} else if (row->on && !row->busy) {
 			cab_hanko(cr, seal_x, y0 + rh * 0.50 + sink, rh * 0.62, rs);
 		} else if (row->note[0]) {
 			if (row->passkey) {

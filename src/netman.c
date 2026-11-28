@@ -80,6 +80,8 @@ struct vpn_known {
 	char conn[128];
 	char active[128];
 	uint32_t state;    /* NM_ACTIVE_CONNECTION_STATE_*, while active[0] */
+	unsigned seen;     /* when it was last seen up, in g.vpn_clock's ticks: the least recent
+	                    * is the one forgotten to make room */
 };
 
 static struct {
@@ -110,6 +112,7 @@ static struct {
 	int nvpn;
 	bool vpn_loaded, vpn_dirty;
 	double vpn_last;
+	unsigned vpn_clock;
 } g = { .mu = PTHREAD_MUTEX_INITIALIZER, .wake_fd = -1, .tell_fd = -1 };
 
 static double now_s(void)
@@ -585,49 +588,87 @@ static void vpn_load(void)
 		if (!uuid_ok(line) || (strcmp(t1 + 1, "vpn") && strcmp(t1 + 1, "wireguard"))) {
 			continue;
 		}
+		bool dup = false;
+		for (int i = 0; i < g.nvpn && !dup; i++) {
+			dup = !strcmp(g.vpn[i].uuid, line);
+		}
+		if (dup) {
+			continue;   /* (a file edited by hand: the first line for a uuid is the one) */
+		}
 		struct vpn_known *v = &g.vpn[g.nvpn++];
 		memset(v, 0, sizeof *v);
 		snprintf(v->uuid, sizeof v->uuid, "%s", line);
 		snprintf(v->id, sizeof v->id, "%s", t2 + 1);
 		clean_name(v->id);
 		v->wireguard = !strcmp(t1 + 1, "wireguard");
+		v->seen = ++g.vpn_clock;   /* (kept least recent first) */
 	}
 	fclose(f);
 }
 
+static int vpn_seen_order(const void *a, const void *b)
+{
+	const struct vpn_known *x = a, *y = b;
+	return x->seen < y->seen ? -1 : x->seen > y->seen;
+}
+
+/* the folder the file goes in: made if it is not there (its parent must be), and used only if
+ * it is a real folder of this user's, not a link, and nobody else may write in it */
+static bool vpn_dir_ok(const char *dir)
+{
+	struct stat sb;
+	if (lstat(dir, &sb) < 0) {
+		if (errno != ENOENT || mkdir(dir, 0700) < 0 || lstat(dir, &sb) < 0) {
+			return false;
+		}
+	}
+	return S_ISDIR(sb.st_mode) && sb.st_uid == getuid() && !(sb.st_mode & 022);
+}
+
 static void vpn_save(void)
 {
-	char path[1024], tmp[1100];
+	char path[1024], tmp[1100], dir[1024];
 	if (!vpn_file(path, sizeof path)) {
 		return;
 	}
-	/* its folder, as the desk's other state is kept */
-	char dir[1024];
 	snprintf(dir, sizeof dir, "%s", path);
-	for (char *p = dir + 1; *p; p++) {
-		if (*p == '/') {
-			*p = '\0';
-			mkdir(dir, 0700);
-			*p = '/';
-		}
+	char *slash = strrchr(dir, '/');
+	if (!slash || slash == dir) {
+		return;
+	}
+	*slash = '\0';
+	if (!vpn_dir_ok(dir)) {
+		wlr_log(WLR_INFO, "netman: the VPN profiles are not kept: no folder of the user's for them");
+		return;
 	}
 	snprintf(tmp, sizeof tmp, "%s.part", path);
-	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	unlink(tmp);   /* (one left by a save that died part way) */
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 	FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
 	if (!f) {
 		if (fd >= 0) {
 			close(fd);
+			unlink(tmp);
 		}
 		return;
 	}
+	/* least recently seen first, as vpn_load reads them back */
+	struct vpn_known by[NM_VPNS_MAX];
+	memcpy(by, g.vpn, sizeof by[0] * (size_t)g.nvpn);
+	qsort(by, (size_t)g.nvpn, sizeof by[0], vpn_seen_order);
 	for (int i = 0; i < g.nvpn; i++) {
-		fprintf(f, "%s\t%s\t%s\n", g.vpn[i].uuid, g.vpn[i].wireguard ? "wireguard" : "vpn",
-			g.vpn[i].id);
+		fprintf(f, "%s\t%s\t%s\n", by[i].uuid, by[i].wireguard ? "wireguard" : "vpn", by[i].id);
 	}
-	if (fclose(f) == 0) {
-		rename(tmp, path);
-	} else {
+	bool ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
+	ok = fclose(f) == 0 && ok;
+	if (!ok || rename(tmp, path) < 0) {
 		unlink(tmp);
+		return;
+	}
+	int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dfd >= 0) {
+		fsync(dfd);
+		close(dfd);
 	}
 }
 
@@ -676,9 +717,18 @@ static void refresh_vpn(void)
 		}
 		if (k == g.nvpn) {
 			if (g.nvpn == NM_VPNS_MAX) {
-				/* full: the oldest remembered goes */
-				memmove(&g.vpn[0], &g.vpn[1], sizeof g.vpn[0] * (NM_VPNS_MAX - 1));
-				k = NM_VPNS_MAX - 1;
+				/* full: the one seen up least lately goes -- never one that is up now (seen
+				 * this time round), and if every one is, this one is not remembered */
+				int old = -1;
+				for (int j = 0; j < g.nvpn; j++) {
+					if (!g.vpn[j].active[0] && (old < 0 || g.vpn[j].seen < g.vpn[old].seen)) {
+						old = j;
+					}
+				}
+				if (old < 0) {
+					continue;
+				}
+				k = old;
 			} else {
 				g.nvpn++;
 			}
@@ -698,6 +748,7 @@ static void refresh_vpn(void)
 		snprintf(v->active, sizeof v->active, "%s", act[i]);
 		snprintf(v->conn, sizeof v->conn, "%s", conn);
 		v->state = state;
+		v->seen = ++g.vpn_clock;
 	}
 	if (learnt) {
 		vpn_save();
@@ -778,6 +829,7 @@ static void do_vpn(const struct cmd *c)
 {
 	const struct vpn_known *v = vpn_of(c->ssid);
 	if (!v || !v->conn[0]) {
+		g.st.vpn_refused++;
 		snprintf(g.st.vpn_said, sizeof g.st.vpn_said, "%s", "that VPN is not there now");
 		return;
 	}
@@ -801,6 +853,7 @@ static void do_vpn(const struct cmd *c)
 		: "could not take the VPN down";
 	if (r < 0) {
 		wlr_log(WLR_ERROR, "netman: %s: %s", what, err.message ? err.message : strerror(-r));
+		g.st.vpn_refused++;
 		snprintf(g.st.vpn_said, sizeof g.st.vpn_said, "%s", c->kind == CMD_VPN_UP
 			? (err.name && strstr(err.name, "NoSecrets") ? "it needs its password: settings"
 				: "could not bring it up") : "could not take it down");
@@ -946,13 +999,40 @@ static void run(struct cmd *c)
 	g.dirty = true;
 }
 
-static int on_signal(sd_bus_message *m, void *data, sd_bus_error *err)
+static bool is_active_conns(sd_bus_message *m, const char *key, const char *sig, void *data)
 {
 	(void)m;
+	(void)sig;
+	if (!strcmp(key, "ActiveConnections")) {
+		*(bool *)data = true;
+	}
+	return false;   /* (passed over, whatever it is) */
+}
+
+/* Anything NetworkManager says makes the networks' picture stale; only what touches the
+ * active connections makes the VPNs' (an access point's strength changes every few seconds,
+ * and the 15 s look round covers the rest) */
+static int on_signal(sd_bus_message *m, void *data, sd_bus_error *err)
+{
 	(void)data;
 	(void)err;
 	g.dirty = true;
-	g.vpn_dirty = true;
+	const char *iface = sd_bus_message_get_interface(m);
+	const char *member = sd_bus_message_get_member(m);
+	if (!iface || !member) {
+		return 0;
+	}
+	if (!strcmp(iface, NM_ACTIVE) && !strcmp(member, "StateChanged")) {
+		g.vpn_dirty = true;
+	} else if (!strcmp(iface, PROPS) && !strcmp(member, "PropertiesChanged")) {
+		const char *path = sd_bus_message_get_path(m), *of = NULL;
+		bool hit = false;
+		if (path && !strcmp(path, NM_PATH) && sd_bus_message_read(m, "s", &of) >= 0 && of
+			&& !strcmp(of, NM)) {
+			walk_asv(m, is_active_conns, &hit);
+		}
+		g.vpn_dirty |= hit;
+	}
 	return 0;
 }
 

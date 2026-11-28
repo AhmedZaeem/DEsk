@@ -1672,7 +1672,11 @@ else
 	# and a stand-in for nm-connection-editor, so the "open settings" way can be seen taken
 	vstate="$XDG_STATE_HOME/desk/vpn-profiles"
 	mkdir -p "$XDG_STATE_HOME/desk"
-	printf 'dd862e7a-7e57-4000-8000-000000000002\twireguard\tKanazawa Lab\n' > "$vstate"
+	# (twice, as a file edited by hand might have it: it is one profile)
+	printf 'dd862e7a-7e57-4000-8000-000000000002\twireguard\tKanazawa Lab\n%s\n' \
+		'dd862e7a-7e57-4000-8000-000000000002	wireguard	Kanazawa Lab' > "$vstate"
+	# and a trap: a stale .part that is a link elsewhere must not be written through
+	rm -f /tmp/rr-vpn-victim; ln -sf /tmp/rr-vpn-victim "$vstate.part"
 	vapps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 	mkdir -p "$vapps"
 	printf '#!/bin/sh\necho "nm-connection-editor $*" >> /out/nmce-stub.log\n' > /tmp/rr-nmce-stub
@@ -1808,6 +1812,10 @@ else
 	grep -q 'Kurosawa Office' "$vstate" && grep -q '^d36a0436-7e57-4000-8000-000000000001	vpn	' "$vstate" \
 		&& pass "rr/console2: a VPN seen up is remembered by uuid, kind and name" \
 		|| fail "rr/console2: remembered: $(cat "$vstate")"
+	[ ! -e /tmp/rr-vpn-victim ] && [ -f "$vstate" ] && [ ! -L "$vstate" ] && [ ! -e "$vstate.part" ] \
+		&& [ "$(stat -c %a "$vstate")" = 600 ] && [ "$(grep -c Kanazawa "$vstate")" -eq 1 ] \
+		&& pass "rr/console2: the profiles file written safely: 0600, not through a linked .part, one line a uuid" \
+		|| fail "rr/console2: vpn-profiles write: $(ls -l "$vstate"* /tmp/rr-vpn-victim 2>&1 | tr '\n' ' ')"
 	shot 29-vpn-tag-1080
 	desk-ctl do "cabinet click $(vpt)" >/dev/null; settle 2
 	grep -q 'NM DeactivateConnection vpn=Kurosawa Office' "$mlog2" && vq | grep -q '"on":false' \
@@ -1982,16 +1990,20 @@ else
 	[ "$(cv key)" = 0.00 ] && [ "$(cv lid)" = 0.00 ] \
 		&& pass "rr/console: after the suspend the box is put back: key out, lid shut" \
 		|| fail "rr/console: key out: $(cv key) $(cv lid)"
-	# nothing ticks per frame while it stands still: three 2 s windows after it has settled.
-	# Measured: 4 a window (the desk's own once-a-second round, two frames a time); the console
-	# adds none standing still. A soroban slide (a reading held 2 s, then at most 13 frames)
-	# can land in one window and push it well over 6 -- taking the median of the three is what
-	# tolerates that one slide; 6 is the limit for the two quiet windows
-	settle 8
-	fr=$(grep 'profile 2' /out/desk-console.log | tail -n 3 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' \
-		| sort -n | sed -n 2p)
-	[ -n "$fr" ] && [ "$fr" -le 6 ] && pass "rr/console: standing still, $fr frames in 2 s (median of 3)" \
-		|| fail "rr/console: idle frames: $(grep 'profile 2' /out/desk-console.log | tail -n 3 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' | tr '\n' ' ')"
+	# nothing ticks per frame while it stands still. Measured: 4 a window (the desk's own
+	# once-a-second round, two frames a time); the console adds none standing still. With
+	# several suites at once (load ~8) the soroban's CPU row moves -- each slide is up to 13
+	# frames, and two slides spread over two windows read as 19 19 or 10 22 -- and that is the
+	# machine, not a regression. So the soroban's readings are held (desk-ctl cabinet
+	# hold-meters on: nothing else changes) while five 2 s windows are counted, and the median
+	# of the five is held to 6: a console that drew every frame would be 120 in every window
+	desk-ctl do cabinet hold-meters on >/dev/null
+	settle 12
+	fr=$(grep 'profile 2' /out/desk-console.log | tail -n 5 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' \
+		| sort -n | sed -n 3p)
+	[ -n "$fr" ] && [ "$fr" -le 6 ] && pass "rr/console: standing still, $fr frames in 2 s (median of 5, soroban held)" \
+		|| fail "rr/console: idle frames: $(grep 'profile 2' /out/desk-console.log | tail -n 5 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' | tr '\n' ' ')"
+	desk-ctl do cabinet hold-meters off >/dev/null
 	shot 28-console-after-1080
 	# and last, SLEEP and LOCK, one straight after the other: each locks the desk (SLEEP locks
 	# the door before the screens go dark), and SLEEP's darkness comes a moment after its stamp

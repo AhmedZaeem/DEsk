@@ -56,6 +56,7 @@ struct nm_state {
 	int nvpn;             /* rr/console2: the VPN profiles there are, by name */
 	struct nm_vpn vpn[NM_VPNS_MAX];
 	char vpn_said[96];    /* the last thing a VPN's coming up or down said back, or "" */
+	unsigned vpn_refused; /* goes up each time NetworkManager refuses a VPN up or down */
 	unsigned serial;      /* goes up with every new picture */
 };
 

@@ -4,14 +4,21 @@
  *
  * Puts up one xdg toplevel (app_id rr-tile-client) filled with plain paper.
  * SIGUSR1 opens a second toplevel, titled TITLE + "dlg", with the first as
- * its parent -- as a file chooser or a Save As dialog comes up. SIGUSR2
+ * its parent -- as a file chooser or a Save As dialog comes up; it is its
+ * own size (420x180) unless told one, and the next SIGUSR1, or the desk's
+ * close, takes it down again as a dialog's OK does (rr/dialogs); SIGWINCH
+ * puts up a dialog of that dialog, TITLE + "sub", and takes it down. SIGURG
+ * puts up a menu (an xdg_popup, 200x150, at 40,40 of the first) and takes
+ * it down on the next. SIGUSR2
  * takes the first one off the screen (a null buffer) and, on the next
  * SIGUSR2, puts the very same xdg_toplevel back up, as tray programs and
  * some clients do on minimise. SIGTERM ends it. Nothing else: no input, no
  * decorations asked for -- unless a second word, "ssd", asks the desk for its
  * own frame (xdg-decoration, server side), as foot does: the sheet's heading
  * is then the desk's, to be double clicked; and a third, "dark", fills it as
- * a dark terminal is, to see what is drawn over one.
+ * a dark terminal is, to see what is drawn over one. A word "dlg=WxH"
+ * anywhere after the title gives the dialog that size of its own, and a word
+ * "modal" makes the dialogs say they are modal (xdg-dialog-v1).
  *
  * SIGHUP asks for the whole screen (set_fullscreen), or to leave it when it
  * was last told it has it; SIGALRM the same with opened out
@@ -39,6 +46,7 @@
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
+#include "xdg-dialog-v1-client-protocol.h"
 
 static struct zxdg_decoration_manager_v1 *deco_mgr;
 static bool want_ssd;
@@ -51,6 +59,10 @@ struct win {
 	struct wl_buffer *buf;
 	int w, h, want_w, want_h;
 	bool configured, mapped, hidden;
+	bool dialog, close_asked;   /* rr/dialogs: its own size; the desk asked it to go */
+	struct xdg_popup *popup;
+	struct zxdg_toplevel_decoration_v1 *deco;
+	struct xdg_dialog_v1 *xdlg;   /* "modal": its dialogs say so (xdg-dialog-v1) */
 	bool told_max, told_full;   /* what the last configure said it is */
 	int seen_w, seen_h, seen_st;
 };
@@ -59,12 +71,16 @@ static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wm_base;
 static int sigpipe[2] = { -1, -1 };
-static volatile sig_atomic_t got_usr1, got_usr2, got_term, got_hup, got_alrm, got_ttin, got_ttou;
+static volatile sig_atomic_t got_usr1, got_usr2, got_term, got_hup, got_alrm, got_urg, got_ttin,
+	got_ttou, got_winch;
 static struct wl_seat *seat;
 static bool user_max;   /* "usermax": a press on it asks for opened out, or closed up */
 static struct xdg_toplevel *main_top;
 static bool *main_told_max;
 static bool echo_states;   /* "echo": asks again for what it is told it is */
+static int dlg_w = 420, dlg_h = 180;   /* "dlg=WxH": the dialog's own size */
+static bool want_modal;                /* "modal": the dialogs are modal (xdg-dialog-v1) */
+static struct xdg_wm_dialog_v1 *dialog_mgr;
 
 static void on_signal(int sig)
 {
@@ -76,6 +92,10 @@ static void on_signal(int sig)
 		got_hup = 1;
 	} else if (sig == SIGALRM) {
 		got_alrm = 1;
+	} else if (sig == SIGURG) {
+		got_urg = 1;
+	} else if (sig == SIGWINCH) {
+		got_winch = 1;
 	} else if (sig == SIGTTIN) {
 		got_ttin = 1;
 	} else if (sig == SIGTTOU) {
@@ -115,7 +135,12 @@ static struct wl_buffer *paper(int w, int h, uint32_t argb)
 
 static void draw(struct win *v)
 {
-	int w = v->want_w > 0 ? v->want_w : 480, h = v->want_h > 0 ? v->want_h : 320;
+	int w = v->want_w > 0 ? v->want_w : v->dialog ? dlg_w : 480;
+	int h = v->want_h > 0 ? v->want_h : v->dialog ? dlg_h : 320;
+	if (v->popup) {
+		w = 200;
+		h = 150;
+	}
 	if (!v->buf || w != v->w || h != v->h) {
 		if (v->buf) {
 			wl_buffer_destroy(v->buf);
@@ -174,9 +199,81 @@ static void top_configure(void *data, struct xdg_toplevel *t, int32_t w, int32_t
 
 static void top_close(void *data, struct xdg_toplevel *t)
 {
-	(void)data;
+	struct win *v = data;
 	(void)t;
-	got_term = 1;
+	if (v->dialog) {
+		v->close_asked = true;   /* only the dialog goes, as OK or Esc does */
+	} else {
+		got_term = 1;
+	}
+}
+
+static void win_down(struct win *v)
+{
+	if (v->popup) {
+		xdg_popup_destroy(v->popup);
+	}
+	if (v->deco) {
+		zxdg_toplevel_decoration_v1_destroy(v->deco);   /* (before its toplevel) */
+	}
+	if (v->xdlg) {
+		xdg_dialog_v1_destroy(v->xdlg);
+	}
+	if (v->top) {
+		xdg_toplevel_destroy(v->top);
+	}
+	xdg_surface_destroy(v->xs);
+	wl_surface_destroy(v->surface);
+	if (v->buf) {
+		wl_buffer_destroy(v->buf);
+	}
+	memset(v, 0, sizeof *v);
+}
+
+static void popup_configure(void *data, struct xdg_popup *p, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+	(void)data;
+	(void)p;
+	(void)x;
+	(void)y;
+	(void)w;
+	(void)h;
+}
+
+static void popup_done(void *data, struct xdg_popup *p)
+{
+	(void)p;
+	struct win *v = data;
+	v->close_asked = true;
+}
+
+static void popup_repositioned(void *data, struct xdg_popup *p, uint32_t token)
+{
+	(void)data;
+	(void)p;
+	(void)token;
+}
+
+static const struct xdg_popup_listener popup_listener = {
+	.configure = popup_configure,
+	.popup_done = popup_done,
+	.repositioned = popup_repositioned,
+};
+
+static void popup_up(struct win *v, struct win *parent)
+{
+	v->surface = wl_compositor_create_surface(compositor);
+	v->xs = xdg_wm_base_get_xdg_surface(wm_base, v->surface);
+	xdg_surface_add_listener(v->xs, &xs_listener, v);
+	struct xdg_positioner *pos = xdg_wm_base_create_positioner(wm_base);
+	xdg_positioner_set_size(pos, 200, 150);
+	xdg_positioner_set_anchor_rect(pos, 40, 40, 1, 1);
+	xdg_positioner_set_anchor(pos, XDG_POSITIONER_ANCHOR_TOP_LEFT);
+	xdg_positioner_set_gravity(pos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+	v->popup = xdg_surface_get_popup(v->xs, parent->xs, pos);
+	xdg_positioner_destroy(pos);
+	xdg_popup_add_listener(v->popup, &popup_listener, v);
+	wl_surface_commit(v->surface);
 }
 
 static void top_bounds(void *data, struct xdg_toplevel *t, int32_t w, int32_t h)
@@ -222,6 +319,8 @@ static void reg_global(void *data, struct wl_registry *r, uint32_t name, const c
 		xdg_wm_base_add_listener(wm_base, &base_listener, NULL);
 	} else if (!strcmp(iface, wl_seat_interface.name) && !seat) {
 		seat = wl_registry_bind(r, name, &wl_seat_interface, 1);
+	} else if (!strcmp(iface, xdg_wm_dialog_v1_interface.name)) {
+		dialog_mgr = wl_registry_bind(r, name, &xdg_wm_dialog_v1_interface, 1);
 	} else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name)) {
 		deco_mgr = wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
 	}
@@ -285,11 +384,14 @@ static void win_up(struct win *v, const char *title, struct win *parent)
 	xdg_toplevel_set_title(v->top, title);
 	if (parent) {
 		xdg_toplevel_set_parent(v->top, parent->top);
+		if (want_modal && dialog_mgr) {
+			v->xdlg = xdg_wm_dialog_v1_get_xdg_dialog(dialog_mgr, v->top);
+			xdg_dialog_v1_set_modal(v->xdlg);
+		}
 	}
 	if (want_ssd && deco_mgr) {
-		struct zxdg_toplevel_decoration_v1 *dd =
-			zxdg_decoration_manager_v1_get_toplevel_decoration(deco_mgr, v->top);
-		zxdg_toplevel_decoration_v1_set_mode(dd, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+		v->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(deco_mgr, v->top);
+		zxdg_toplevel_decoration_v1_set_mode(v->deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 	}
 	wl_surface_commit(v->surface);
 }
@@ -301,7 +403,12 @@ int main(int argc, char **argv)
 	dark = argc > 3 && !strcmp(argv[3], "dark");
 	for (int i = 2; i < argc; i++) {
 		echo_states = echo_states || !strcmp(argv[i], "echo");
+		if (!strncmp(argv[i], "dlg=", 4) && sscanf(argv[i] + 4, "%dx%d", &dlg_w, &dlg_h) != 2) {
+			dlg_w = 420;
+			dlg_h = 180;
+		}
 		user_max = user_max || !strcmp(argv[i], "usermax");
+		want_modal = want_modal || !strcmp(argv[i], "modal");
 	}
 	struct wl_display *d = wl_display_connect(NULL);
 	if (!d) {
@@ -317,6 +424,8 @@ int main(int argc, char **argv)
 	sigaction(SIGUSR2, &sa, NULL);
 	sigaction(SIGHUP, &sa, NULL);
 	sigaction(SIGALRM, &sa, NULL);
+	sigaction(SIGURG, &sa, NULL);
+	sigaction(SIGWINCH, &sa, NULL);
 	sigaction(SIGTTIN, &sa, NULL);
 	sigaction(SIGTTOU, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
@@ -328,7 +437,7 @@ int main(int argc, char **argv)
 		fprintf(stderr, "rr-tile-client: the compositor lacks wl_shm or xdg_wm_base\n");
 		return 1;
 	}
-	struct win main_w = { 0 }, dlg = { 0 };
+	struct win main_w = { 0 }, dlg = { 0 }, menu = { 0 }, sub = { 0 };
 	win_up(&main_w, title, NULL);
 	main_top = main_w.top;
 	main_told_max = &main_w.told_max;
@@ -341,8 +450,45 @@ int main(int argc, char **argv)
 		if (got_usr1) {
 			got_usr1 = 0;
 			if (!dlg.surface) {
+				dlg.dialog = true;
 				win_up(&dlg, dlg_title, &main_w);
+			} else {
+				if (sub.surface) {
+					win_down(&sub);
+				}
+				win_down(&dlg);
 			}
+		}
+		if (got_winch) {
+			got_winch = 0;
+			if (dlg.surface && !sub.surface) {
+				char sub_title[136];
+				snprintf(sub_title, sizeof sub_title, "%ssub", title);
+				sub.dialog = true;
+				win_up(&sub, sub_title, &dlg);
+			} else if (sub.surface) {
+				win_down(&sub);
+			}
+		}
+		if (sub.surface && sub.close_asked) {
+			win_down(&sub);
+		}
+		if (dlg.surface && dlg.close_asked) {
+			if (sub.surface) {
+				win_down(&sub);
+			}
+			win_down(&dlg);
+		}
+		if (got_urg) {
+			got_urg = 0;
+			if (!menu.surface && main_w.mapped) {
+				popup_up(&menu, &main_w);
+			} else if (menu.surface) {
+				win_down(&menu);
+			}
+		}
+		if (menu.surface && menu.close_asked) {
+			win_down(&menu);
 		}
 		if (got_hup) {
 			got_hup = 0;

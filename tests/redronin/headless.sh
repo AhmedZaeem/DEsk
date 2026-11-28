@@ -1391,6 +1391,176 @@ grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk3.log | grep -q '^0$' 
 	&& pass "three screens: no crash in the log" || fail "three screens: crash in desk3.log"
 # ---- end three screens ----
 # ---- end rr/tiling ----
+# ---- rr/dialogs: a dialog comes up at once, in the middle of its window on
+# its window's screen, with the keys; closed, the keys go straight back; a
+# menu is seen on the frame after it commits. Two screens, A (the desk's) and
+# B beside it; the window on B, the pointer on A when the dialog comes. A
+# desk of its own (DESK_PROFILE_MAPS logs when each was seen and ready) ----
+d_rt=/tmp/xdgd; d_cfg=/tmp/cfgd
+rm -rf "$d_rt" "$d_cfg"; mkdir -p "$d_rt" "$d_cfg/desk"; chmod 700 "$d_rt"
+cat > "$d_cfg/desk/shell.conf" <<'DEOF'
+lights_at_login = no
+weather = no
+tiling = yes
+graphics = low
+ui_style = redronin
+bind_defaults = redronin
+motion = swift
+focus_follows_mouse = yes
+rule = title:^tqdlg$ , tile
+DEOF
+cat > "$d_cfg/desk/displays.conf" <<'DEOF'
+
+set = HEADLESS-1 + HEADLESS-2
+screen = HEADLESS-1
+enabled = yes
+mode = 1280x720@60.000 custom
+position = 0,0
+transform = normal
+screen = HEADLESS-2
+enabled = yes
+mode = 1280x720@60.000 custom
+position = 1280,0
+transform = normal
+DEOF
+env -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$d_rt" XDG_CONFIG_HOME="$d_cfg" WLR_BACKENDS=headless \
+	WLR_HEADLESS_OUTPUTS=2 DESK_ALLOW_MULTIPLE=1 DESK_PROFILE_MAPS=1 desk > /out/desk-dialogs.log 2>&1 &
+d_pid=$!
+i=0; while ! ls "$d_rt"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
+d_wd=$(ls "$d_rt"/desk-*.ctl 2>/dev/null | head -n 1); d_wd=${d_wd##*/desk-}; d_wd=${d_wd%.ctl}
+dq() { XDG_RUNTIME_DIR="$d_rt" WAYLAND_DISPLAY="$d_wd" desk-ctl query; }
+dd() { XDG_RUNTIME_DIR="$d_rt" WAYLAND_DISPLAY="$d_wd" desk-ctl do "$@" >/dev/null 2>&1; }
+dj() { dq | grep -o "{\"title\":\"$1\"[^}]*}"; }
+dup() { i=0; while ! dj "$1" | grep -q . && [ $i -lt 40 ]; do sleep 0.3; i=$((i + 1)); done; }
+dclick() { dd pointer $1 $2; sleep 0.3; dd button left down; dd button left up; sleep 1; }
+ddrag() { dd pointer $1 $2; sleep 0.3; dd button super+left down
+	for k in 1 2 3 4 5 6 7 8; do dd pointer $(($1 + k * $3 / 8)) $(($2 + k * $4 / 8)); sleep 0.05; done
+	dd button super+left up; sleep 1.5; }
+dbox() { s=$(dj "$1"); echo "$(fld "$s" x),$(fld "$s" y)"; }
+dtop() { dq | grep -o '"title":"[a-z]*"' | tail -n 1 | sed 's/"title":"\(.*\)"/\1/'; }
+dkeys() { dq | grep -o '"title":"[a-z]*"[^}]*"focused":true' | sed 's/"title":"\([a-z]*\)".*/\1/'; }
+dink() { grep "rr-dialogs: paper for $1," /out/desk-dialogs.log | tail -n 1 | sed 's/.*, //'; }
+i=0; while ! grep -q 'the desk is up' /out/desk-dialogs.log && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
+dd pointer 1900 360; sleep 0.5
+XDG_RUNTIME_DIR="$d_rt" WAYLAND_DISPLAY="$d_wd" "$tc" dpar ssd >/dev/null 2>&1 &
+d_tc=$!
+dup dpar; sleep 2
+dd togglefloating; sleep 1.5   # (a loose sheet, to be dragged below)
+dd pointer 300 300; sleep 0.5
+kill -USR1 $d_tc; dup dpardlg; sleep 1.5
+p=$(dj dpar); c=$(dj dpardlg)
+px=$(fld "$p" x); py=$(fld "$p" y); pw=$(fld "$p" w); ph=$(fld "$p" h)
+cx=$(fld "$c" x); cy=$(fld "$c" y); cw=$(fld "$c" w); ch=$(fld "$c" h)
+dx=$(( (cx + cw / 2) - (px + pw / 2) )); dy=$(( (cy + ch / 2) - (py + ph / 2) ))
+echo "$c" | grep -q '"screen":"HEADLESS-2"' && echo "$p" | grep -q '"screen":"HEADLESS-2"' \
+	&& [ ${dx#-} -le 2 ] && [ ${dy#-} -le 2 ] \
+	&& pass "a dialog in the middle of its window, on its window's screen ($cx,$cy ${cw}x$ch over $px,$py ${pw}x$ph)" \
+	|| fail "dialog placement: dialog $c over $p (off by $dx,$dy)"
+[ "$cw" -lt 500 ] && [ "$ch" -lt 280 ] && pass "the dialog is its own size, not offered one (${cw}x$ch)" \
+	|| fail "dialog offered a size: ${cw}x$ch"
+[ "$(fld "$c" focused)" = true ] && pass "the dialog has the keys" || fail "dialog keys: $c"
+r=$(grep -o 'rr-dialogs: dpardlg ready after [0-9.]* ms, [0-9]* frames, has the keys' /out/desk-dialogs.log | head -n 1)
+n=$(echo "$r" | sed -n 's/.*ms, \([0-9]*\) frames.*/\1/p')
+[ -n "$n" ] && [ "$n" -le 3 ] && pass "seen and ready with the keys within 3 frames: ${r#rr-dialogs: }" \
+	|| fail "dialog not ready within 3 frames: [$r]"
+grep 'rr-dialogs: dpardlg' /out/desk-dialogs.log | head -n 2 | sed 's/^/     /'
+# its window taken by the hand (Super) and moved: the dialog goes with it,
+# and stays over it
+ax=$(( px + 30 )); ay=$(( py + 30 ))
+dd pointer $ax $ay; sleep 0.3; dd button super+left down
+for k in 1 2 3 4 5 6 7 8; do dd pointer $((ax - k * 15)) $((ay + k * 8)); sleep 0.05; done
+dd button super+left up; sleep 1.5
+p1=$(dj dpar); c1=$(dj dpardlg)
+mx=$(( $(fld "$p1" x) - px )); my=$(( $(fld "$p1" y) - py ))
+kx=$(( $(fld "$c1" x) - cx )); ky=$(( $(fld "$c1" y) - cy ))
+[ "$mx" -ne 0 ] && [ "$mx" = "$kx" ] && [ "$my" = "$ky" ] \
+	&& pass "its window moved $mx,$my: the dialog with it ($kx,$ky)" \
+	|| fail "dialog left behind: window moved $mx,$my, dialog $kx,$ky"
+dq | grep -o '"title":"dpar[a-z]*"' | tail -n 1 | grep -q dpardlg \
+	&& pass "the dialog stays over its window" || fail "dialog under its window: $(dq | grep -o '"title":"dpar[a-z]*"' | tr '\n' ' ')"
+# not modal: the pointer going into its window (focus_follows_mouse) moves
+# the keys there, as into any window
+dd pointer 300 300; sleep 0.5
+c=$(dj dpardlg); dclick $(( $(fld "$c" x) + 60 )) $(( $(fld "$c" y) + 60 ))
+p=$(dj dpar); dd pointer $(( $(fld "$p" x) + 30 )) $(( $(fld "$p" y) + 50 )); sleep 1
+[ "$(dkeys)" = dpar ] && pass "a dialog that is not modal: the pointer into its window takes the keys there" \
+	|| fail "focus_follows_mouse into the window of a dialog that is not modal: keys $(dkeys)"
+# moved by the hand itself, it goes its own way: its window moved again, it stays
+c1=$(dj dpardlg); ddrag $(( $(fld "$c1" x) + 20 )) $(( $(fld "$c1" y) + 12 )) 40 30
+c2=$(dbox dpardlg); p1=$(dj dpar)
+ddrag $(( $(fld "$p1" x) + 30 )) $(( $(fld "$p1" y) + 30 )) -60 20
+c3=$(dbox dpardlg); p2=$(dbox dpar)
+[ "$c2" = "$c3" ] && [ "$p2" != "$(fld "$p1" x),$(fld "$p1" y)" ] && pass "a dialog moved by hand stays put as its window moves ($c3)" \
+	|| fail "a dialog moved by hand followed its window: $c2 -> $c3 (window to $p2)"
+# the dialog with the keys, then another window takes them: the dialog's
+# window loses its ink too
+c=$(dj dpardlg); dclick $(( $(fld "$c" x) + 60 )) $(( $(fld "$c" y) + 60 ))
+[ "$(dink dpar)" = inked ] && pass "a dialog with the keys: its window keeps its heading inked" \
+	|| fail "dialog's window not inked: $(dink dpar)"
+XDG_RUNTIME_DIR="$d_rt" WAYLAND_DISPLAY="$d_wd" "$tc" dother ssd >/dev/null 2>&1 &
+d_oc=$!; dup dother; sleep 1.5
+[ "$(dkeys)" = dother ] && [ "$(dink dpar)" = plain ] && pass "keys to another window: the dialog's window is not left inked" \
+	|| fail "ink: keys $(dkeys), dpar's paper $(dink dpar)"
+kill $d_oc 2>/dev/null; wait $d_oc 2>/dev/null; sleep 1
+# a dialog of a dialog; its window clicked: the window has the keys, and
+# its dialogs come up over it, the deepest on top
+c=$(dj dpardlg); dclick $(( $(fld "$c" x) + 60 )) $(( $(fld "$c" y) + 60 ))
+kill -WINCH $d_tc; dup dparsub; sleep 1
+[ "$(dkeys)" = dparsub ] && pass "a dialog's dialog has the keys" || fail "sub dialog keys: $(dkeys)"
+p=$(dj dpar); dclick $(( $(fld "$p" x) + 30 )) $(( $(fld "$p" y) + 50 ))
+[ "$(dtop)" = dparsub ] && [ "$(dkeys)" = dpar ] \
+	&& pass "not modal, its window clicked: the window has the keys, the dialogs stay over it" \
+	|| fail "clicked window: top $(dtop), keys $(dkeys); $(dq | grep -o '"title":"[a-z]*"' | tr '\n' ' ')"
+dq | grep -o '"title":"dpar[a-z]*"' | tr '\n' ' ' | grep -q '"dpar" "title":"dpardlg" "title":"dparsub"' \
+	&& pass "stacked window, dialog, dialog's dialog" || fail "stacking: $(dq | grep -o '"title":"dpar[a-z]*"' | tr '\n' ' ')"
+s=$(dj dparsub); dclick $(( $(fld "$s" x) + 60 )) $(( $(fld "$s" y) + 60 ))
+kill -WINCH $d_tc; sleep 1
+[ "$(dkeys)" = dpardlg ] && pass "the dialog's dialog gone: the keys back to the dialog" || fail "after sub: $(dkeys)"
+# closed: the keys back to its window at once, and no paper thrown
+kill -USR1 $d_tc; sleep 1
+p=$(dj dpar)
+! dj dpardlg | grep -q . && [ "$(fld "$p" focused)" = true ] \
+	&& pass "closed, the keys back to its window" || fail "after the dialog: $p"
+g=$(grep -o 'rr-dialogs: dpardlg went in [0-9.]* ms, the keys to [a-z]*' /out/desk-dialogs.log | head -n 1)
+echo "$g" | grep -q 'the keys to dpar$' && pass "${g#rr-dialogs: }" || fail "dialog going: [$g]"
+# a menu (xdg_popup): seen on the frame after its first buffer
+kill -URG $d_tc; sleep 1
+m=$(grep -o 'rr-dialogs: a menu seen after [0-9.]* ms' /out/desk-dialogs.log | head -n 1)
+ms=$(echo "$m" | sed -n 's/.*after \([0-9]*\).*/\1/p')
+[ -n "$ms" ] && [ "$ms" -lt 50 ] && pass "a menu seen at once: ${m#rr-dialogs: }" || fail "menu: [$m]"
+kill -URG $d_tc; sleep 0.5
+kill $d_tc 2>/dev/null; wait $d_tc 2>/dev/null; sleep 1
+# a modal dialog (xdg-dialog-v1): its window clicked, or the pointer going
+# into it, leaves the keys with the dialog
+dd pointer 300 300; sleep 0.3
+XDG_RUNTIME_DIR="$d_rt" WAYLAND_DISPLAY="$d_wd" "$tc" dmod ssd modal >/dev/null 2>&1 &
+d_md=$!; dup dmod; sleep 1.5
+kill -USR1 $d_md; dup dmoddlg; sleep 1.5
+p=$(dj dmod); dclick $(( $(fld "$p" x) + 30 )) $(( $(fld "$p" y) + 50 ))
+[ "$(dkeys)" = dmoddlg ] && [ "$(dtop)" = dmoddlg ] \
+	&& pass "a modal dialog (xdg-dialog-v1): its window clicked, the dialog keeps the keys" \
+	|| fail "modal: keys $(dkeys), top $(dtop)"
+dd pointer 1900 360; sleep 0.5; dd pointer $(( $(fld "$p" x) + 40 )) $(( $(fld "$p" y) + 60 )); sleep 1
+[ "$(dkeys)" = dmoddlg ] && pass "the pointer into a modal dialog's window leaves it the keys" \
+	|| fail "focus_follows_mouse took the keys from a modal dialog: $(dkeys)"
+kill $d_md 2>/dev/null; wait $d_md 2>/dev/null; sleep 1
+# a transient tiled by a rule is the tiling's: not moved by its window's delta
+dd pointer 300 300; sleep 0.3
+XDG_RUNTIME_DIR="$d_rt" WAYLAND_DISPLAY="$d_wd" "$tc" tq >/dev/null 2>&1 &
+d_tq=$!; dup tq; sleep 1.5
+kill -USR1 $d_tq; dup tqdlg; sleep 2
+dd promote; sleep 2.5
+t=$(dj tqdlg); p=$(dj tq)
+tx=$(fld "$t" x); tw=$(fld "$t" w); qx=$(fld "$p" x); qw=$(fld "$p" w)
+[ "$(fld "$t" tiled)" = true ] && [ "$tx" -ge 0 ] \
+	&& { [ $((tx + tw)) -le "$qx" ] || [ $((qx + qw)) -le "$tx" ]; } \
+	&& pass "a tiled transient stays in its tile as its window's tile moves ($tx+$tw beside $qx+$qw)" \
+	|| fail "tiled transient: $t / $p"
+kill $d_tq 2>/dev/null; wait $d_tq 2>/dev/null
+kill "$d_pid" 2>/dev/null; wait "$d_pid" 2>/dev/null
+grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-dialogs.log | grep -q '^0$' \
+	&& pass "dialogs: no crash in the log" || fail "dialogs: crash in desk-dialogs.log"
+# ---- end rr/dialogs ----
 
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"

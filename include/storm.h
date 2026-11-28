@@ -24,6 +24,7 @@ struct desk_storm_conf {
 	double night;       /* 0 .. 1, how dark the desk is */
 	double rain_gain;   /* the rain's loudness when the window is open, 0 .. 1 */
 	bool test;          /* DESK_STORM_TEST: lightning every few seconds, drops often */
+	int rain_sound;     /* enum desk_rain_sound (sound.h) */
 };
 
 struct desk_storm;
@@ -56,5 +57,7 @@ void desk_storm_pull(struct desk_storm *s, double now);
 bool desk_storm_window_open(const struct desk_storm *s);
 /* lightning, now (desk-ctl, and for trying it) */
 void desk_storm_flash(struct desk_storm *s, double now);
+/* how hard it is raining just now, 0 a drizzle .. 1 a downpour (it wanders) */
+double desk_storm_wet(const struct desk_storm *s);
 
 #endif

@@ -560,6 +560,15 @@ test('tile', executable('tile-test', ['tests/tile-test.c', 'src/tile.c'],
   dependencies: [xkbcommon, math],
   install: false,
 ))
+# Red Ronin sound: and the storm's rain and thunder and the post box's
+# chimes are made clean -- no clipping, no DC, no NaN, loud enough, the
+# rain's loops without a seam (tests/sfx-render.c; tests/redronin/sounds.sh
+# writes them out with their spectrograms)
+test('sounds', executable('sfx-render', ['tests/sfx-render.c', 'src/sfx.c'],
+  include_directories: include_directories('include'),
+  dependencies: math,
+  install: false,
+), timeout: 120)
 # and the calculator works out what it should (tests/calc-test.c)
 test('calc', executable('calc-test', ['tests/calc-test.c', 'src/calc.c'],
   include_directories: include_directories('include'),

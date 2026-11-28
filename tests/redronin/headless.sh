@@ -183,5 +183,14 @@ grep -q 'userdel -r ronin' "$after" && grep -q 'rm -rf /etc/calamares' "$after" 
 	&& pass "the installer removes the live user, Calamares' settings, the local repo; makes the keyring" \
 	|| fail "shellprocess_after misses a live-only piece"
 # --- end ISO ---
+# ---- Red Ronin sound: the chimes and the rain's options, on a desk of their
+# own with a session bus for the post box (sound-post.sh) ----
+if command -v dbus-run-session >/dev/null 2>&1 && command -v busctl >/dev/null 2>&1; then
+	dbus-run-session -- sh "$(dirname "$0")/sound-post.sh"
+	fails=$((fails + $?))
+else
+	fail "sound: no dbus-run-session or busctl to try the post box with"
+fi
+# ---- (end Red Ronin sound) ----
 echo "== $fails failed"
 exit "$fails"

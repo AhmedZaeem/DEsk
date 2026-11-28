@@ -13,6 +13,7 @@
 #include <drm_fourcc.h>
 #include <math.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <string.h>
 #include <time.h>
 #include <wayland-server-core.h>
@@ -64,7 +65,6 @@ struct desk_storm {
 	int ndrops;
 	double next_drop;
 
-	int rain;               /* the loop's handle, while it plays */
 	int thunder;            /* thunder on its way (heard a moment after the flash) */
 	double rain_set;        /* when it was last kept up, real time: a loop not set for a second stops */
 	bool broken;            /* the shader would not build: nothing more is tried */
@@ -75,6 +75,16 @@ struct desk_storm {
 	double drawn_at;        /* when it was last drawn */
 	bool dirty;
 	unsigned rng;
+
+	/* Red Ronin sound: the rain heard in layers (rain_heard) */
+	int layer[6];           /* each layer's loop, while it plays (RL_*) */
+	double wet, wet_to;     /* how hard it rains, 0 .. 1, and where it is going */
+	double wet_next;        /* when it changes its mind, real time */
+	double wet_at;          /* its last step, real time */
+	bool wet_quick;         /* rain_sound was changed: there at once, not over half a minute */
+	double rain_at;         /* the rain's last fade step, real time */
+	double drip_next[3];    /* when each place under the eave next has a drop, real time */
+	double leaf_next;       /* when the bamboo next sheds, real time */
 };
 
 static double real_now(void)
@@ -214,19 +224,217 @@ void desk_storm_flash(struct desk_storm *s, double now)
 	for (int k = 0; k < 4; k++) {
 		s->pulse_a[k] *= 0.6 + 0.4 * (1.0 - dist);
 	}
-	double delay = 0.25 + 3.0 * dist;
-	double gain = 1.0 - 0.6 * dist;
-	double rate = 1.0 - 0.25 * dist;
+	/* Red Ronin sound: heard as far off as it is -- overhead, the crack
+	 * and the clap almost with the flash and then the roll; some way off,
+	 * a muffled crack; beyond the hills only the rumble, seconds later */
+	double delay = 0.12 + 6.5 * pow(dist, 1.4);
+	double gain = 1.0 - 0.4 * dist;
+	double rate = 1.0 - 0.15 * dist;
+	enum desk_sound th = dist < 0.3 ? DESK_SND_THUNDER_NEAR
+		: dist < 0.68 ? DESK_SND_THUNDER : DESK_SND_THUNDER_FAR;
 	/* heard only through the open window: shut, the storm is seen, not heard */
 	if (s->thunder) {
 		desk_sound_cancel(s->thunder);   /* (the last one's, if it has not begun) */
 	}
 	s->thunder = 0;
 	if (s->open) {
-		s->thunder = desk_sound_play_in(DESK_SND_THUNDER, (CORD_X * 2.0 - 1.0) * 0.3 + 0.16, gain,
-			rate, delay);
+		s->thunder = desk_sound_play_in(th, (CORD_X * 2.0 - 1.0) * 0.3 + 0.16, gain, rate, delay);
 	}
 	s->dirty = true;
+}
+
+/* ---- the rain heard (Red Ronin sound) ----
+ *
+ * Not one loop but six, each a different length (sfx.c), so that together
+ * they never come round the same: the beds -- a drizzle, steady rain, a
+ * downpour -- crossfaded by how hard it is raining, and what it falls on --
+ * the kawara overhead, the engawa's boards, the bamboo in the garden --
+ * over them, each where it is. Not looped at all, and played as they fall:
+ * the drops off the eave, three places each with its own, as often as the
+ * rain feeds them, and the bamboo shedding now and then. How hard it rains
+ * wanders by itself: it picks where to go, gets there over half a minute
+ * or so, and stays a while. All of it only through the open window, faded
+ * in and out with it (rain_gain). */
+
+enum { RL_DRIZZLE, RL_STEADY, RL_DOWNPOUR, RL_ROOF, RL_ENGAWA, RL_BAMBOO, RL_N };
+#define DRIPS 3
+_Static_assert(RL_N == sizeof ((struct desk_storm *)0)->layer / sizeof(int), "a handle a layer");
+_Static_assert(DRIPS == sizeof ((struct desk_storm *)0)->drip_next / sizeof(double), "a time a drip");
+
+static const enum desk_sound RL_SOUND[RL_N] = { DESK_SND_RAIN_DRIZZLE, DESK_SND_RAIN,
+	DESK_SND_RAIN_DOWNPOUR, DESK_SND_RAIN_ROOF, DESK_SND_RAIN_ENGAWA, DESK_SND_RAIN_BAMBOO };
+/* the beds through the window, the roof over all of it, the boards off to
+ * one side of the window and the grove to the other */
+static const double RL_PAN[RL_N] = { 0.16, 0.16, 0.16, 0.0, 0.34, -0.14 };
+
+double desk_storm_wet(const struct desk_storm *s)
+{
+	return s ? s->wet : 0.0;
+}
+
+/* how loud each layer is, against the rain as a whole, wet as it is */
+static void rain_weights(int mode, double wet, double g[RL_N])
+{
+	/* the beds each strongest at its own wetness, two at a time, their
+	 * powers summing to one (two noises crossfaded) */
+	static const double at_[3] = { 0.0, 0.5, 1.0 };
+	for (int k = 0; k < 3; k++) {
+		g[k] = sqrt(fmax(0.0, 1.0 - fabs(wet - at_[k]) / 0.5));
+	}
+	g[RL_ROOF] = 0.45 + 0.4 * wet;
+	g[RL_ENGAWA] = 0.15 + 0.7 * wet;   /* blown in under the eave only when it is heavy */
+	g[RL_BAMBOO] = 0.5 + 0.25 * wet;
+	if (mode == DESK_RAIN_ROOF || mode == DESK_RAIN_BAMBOO) {
+		for (int k = 0; k < 3; k++) {
+			g[k] *= 0.45;
+		}
+		bool roof = mode == DESK_RAIN_ROOF;
+		g[RL_ROOF] *= roof ? 1.6 : 0.25;
+		g[RL_BAMBOO] *= roof ? 0.25 : 1.7;
+		g[RL_ENGAWA] *= roof ? 0.5 : 0.4;
+	}
+}
+
+/* where the wetness goes next, and for how long it stays there */
+static void wet_pick(struct desk_storm *s, double rt)
+{
+	double to, hold;
+	switch (s->conf.rain_sound) {
+	case DESK_RAIN_DRIZZLE:
+		to = 0.04 + 0.12 * frand(s);
+		hold = 20.0 + 30.0 * frand(s);
+		break;
+	case DESK_RAIN_STEADY:
+		to = 0.42 + 0.16 * frand(s);
+		hold = 20.0 + 30.0 * frand(s);
+		break;
+	case DESK_RAIN_DOWNPOUR:
+		to = 0.86 + 0.12 * frand(s);
+		hold = 20.0 + 30.0 * frand(s);
+		break;
+	default: {
+		/* a storm: steady mostly, easing off to a drizzle now and then,
+		 * and now and then coming down hard */
+		double u = frand(s);
+		to = u < 0.25 ? 0.03 + 0.2 * frand(s) : u < 0.7 ? 0.35 + 0.3 * frand(s) : 0.7 + 0.3 * frand(s);
+		hold = 40.0 + 90.0 * frand(s);
+		break;
+	}
+	}
+	s->wet_to = to;
+	s->wet_next = rt + (s->conf.test ? hold / 8.0 : hold);
+}
+
+static void wet_step(struct desk_storm *s, double rt)
+{
+	static const char *force;   /* DESK_RAIN_WET, for trying it: 0 drizzle .. 1 downpour */
+	static bool looked;
+	if (!looked) {
+		looked = true;
+		force = getenv("DESK_RAIN_WET");
+	}
+	if (force && *force) {
+		s->wet = s->wet_to = fmin(fmax(atof(force), 0.0), 1.0);
+		s->wet_at = rt;
+		return;
+	}
+	if (s->wet_at <= 0.0) {
+		s->wet = 0.45;
+		s->wet_at = rt;
+		wet_pick(s, rt);
+	}
+	if (rt >= s->wet_next) {
+		wet_pick(s, rt);
+	}
+	double dt = fmin(fmax(rt - s->wet_at, 0.0), 600.0);
+	double tau = s->wet_quick ? 1.5 : s->conf.test ? 3.0 : 25.0;
+	s->wet += (s->wet_to - s->wet) * (1.0 - exp(-dt / tau));
+	s->wet_quick = s->wet_quick && fabs(s->wet_to - s->wet) > 0.02;
+	s->wet_at = rt;
+}
+
+/* the loops kept going at their loudness, started and stopped as they come
+ * and go; the drops off the eave and the bamboo's let fall. True while any
+ * of it plays. */
+static bool rain_heard(struct desk_storm *s, double rt, bool falling)
+{
+	wet_step(s, rt);
+	double g[RL_N];
+	rain_weights(s->conf.rain_sound, s->wet, g);
+	/* not kept up for a second (the screen was dark, the loop stalled):
+	 * they have stopped by themselves, so they are started again */
+	bool stalled = rt - s->rain_set > 0.9;
+	bool any = false;
+	for (int k = 0; k < RL_N; k++) {
+		double gain = s->rain_gain * g[k];
+		if (s->layer[k] && stalled) {
+			desk_sound_stop(s->layer[k], 0.0);
+			s->layer[k] = 0;
+		}
+		if (gain > (s->layer[k] ? 0.003 : 0.006)) {
+			if (!s->layer[k]) {
+				s->layer[k] = desk_sound_loop(RL_SOUND[k], RL_PAN[k], gain);
+			} else {
+				/* (a loop not set for a second stops; one whose voice was
+				 * taken for another sound is started again) */
+				if (!desk_sound_set(s->layer[k], RL_PAN[k], gain)) {
+					s->layer[k] = desk_sound_loop(RL_SOUND[k], RL_PAN[k], gain);
+				}
+			}
+		} else if (s->layer[k]) {
+			desk_sound_stop(s->layer[k], 0.3);
+			s->layer[k] = 0;
+		}
+		any = any || s->layer[k];
+	}
+	if (any) {
+		s->rain_set = rt;
+	}
+	/* off the eave: into the puddle by the step, into the stone basin, and
+	 * onto the stepping stone, each as often as the gutter feeds it */
+	static const double base[DRIPS] = { 1.3, 1.9, 2.7 };
+	static const double pan[DRIPS] = { -0.3, 0.06, 0.42 };
+	static const double rate[DRIPS] = { 1.0, 0.86, 1.04 };
+	for (int k = 0; k < DRIPS; k++) {
+		if (!falling) {
+			s->drip_next[k] = 0.0;
+		} else if (s->drip_next[k] <= 0.0) {
+			s->drip_next[k] = rt + base[k] * (0.5 + frand(s));
+		} else if (rt >= s->drip_next[k]) {
+			enum desk_sound d = k == 2 ? DESK_SND_RAIN_DRIP_HARD : DESK_SND_RAIN_DRIP;
+			desk_sound_play(d, pan[k], s->rain_gain * (0.55 + 0.45 * s->wet) * (k == 2 ? 0.8 : 1.0),
+				rate[k]);
+			/* now and then a second hard on the first, as a drop splits */
+			s->drip_next[k] = rt + (frand(s) < 0.12 ? 0.12 + 0.2 * frand(s)
+				: base[k] * (1.6 - s->wet) * (0.7 + 0.6 * frand(s)));
+		}
+	}
+	/* the bamboo, shedding what its leaves held */
+	if (!falling) {
+		s->leaf_next = 0.0;
+	} else if (s->leaf_next <= 0.0) {
+		s->leaf_next = rt + (4.0 + 8.0 * frand(s)) / fmax(g[RL_BAMBOO], 0.2);
+	} else if (rt >= s->leaf_next) {
+		desk_sound_play(DESK_SND_RAIN_LEAF, RL_PAN[RL_BAMBOO] - 0.1 + 0.2 * frand(s),
+			s->rain_gain * g[RL_BAMBOO], 0.0);
+		s->leaf_next = 0.0;
+	}
+	return any;
+}
+
+/* the soonest the rain wants to be seen to (a drop due), on the clock of now */
+static double rain_next(const struct desk_storm *s, double now, double rt)
+{
+	double next = now + 3600.0;
+	for (int k = 0; k < DRIPS; k++) {
+		if (s->drip_next[k] > 0.0) {
+			next = fmin(next, now + fmax(s->drip_next[k] - rt, 0.0));
+		}
+	}
+	if (s->leaf_next > 0.0) {
+		next = fmin(next, now + fmax(s->leaf_next - rt, 0.0));
+	}
+	return next;
 }
 
 /* ---- drops ---- */
@@ -428,8 +636,10 @@ void desk_storm_destroy(struct desk_storm *s)
 	if (!s) {
 		return;
 	}
-	if (s->rain) {
-		desk_sound_stop(s->rain, 0.4);
+	for (int k = 0; k < RL_N; k++) {
+		if (s->layer[k]) {
+			desk_sound_stop(s->layer[k], 0.4);
+		}
 	}
 	if (s->thunder) {
 		desk_sound_cancel(s->thunder);
@@ -464,6 +674,10 @@ void desk_storm_configure(struct desk_storm *s, const struct desk_storm_conf *co
 		return;
 	}
 	if (memcmp(&s->conf, conf, sizeof *conf) != 0) {
+		if (conf->rain_sound != s->conf.rain_sound) {
+			s->wet_next = 0.0;   /* Red Ronin sound: chosen afresh, and gone to quickly */
+			s->wet_quick = s->wet_at > 0.0;
+		}
 		s->conf = *conf;
 		s->next_flash = 0.0;   /* chosen again */
 		s->dirty = true;
@@ -514,7 +728,11 @@ void desk_storm_pull(struct desk_storm *s, double now)
 	s->pull_v = 2.6;
 	s->swing_v += (frand(s) - 0.5) * 1.4;
 	desk_sound_play(DESK_SND_KEY_PRESS, CORD_X * 2.0 - 1.0, 0.5, 0.8);
-	desk_sound_play_in(DESK_SND_SLIDE_WOOD_QUICK, 0.16, 0.7, 1.15, 0.12);
+	/* the shoji on its runners for as long as it slides (two thirds of a
+	 * second), let go of softly: the take is longer than that, and was
+	 * heard to its end, stopping short (Red Ronin sound) */
+	int slide = desk_sound_play_in(DESK_SND_SLIDE_WOOD_QUICK, 0.16, 0.7, 1.15, 0.12);
+	desk_sound_stop_after(slide, 0.12 + 0.62, 0.2);
 	s->next_drop = s->open ? now + 1.0 + 2.0 * frand(s) : 0.0;
 	s->dirty = true;
 	if (s->wake) {
@@ -586,27 +804,15 @@ bool desk_storm_tick(struct desk_storm *s, double now, bool paused)
 		drying = true;
 	}
 
-	/* the rain heard through the open window, faded in and out */
+	/* the rain heard through the open window, faded in and out -- by the
+	 * real clock, as the window shut is not drawn often (Red Ronin sound) */
 	double want = !paused && s->open ? s->conf.rain_gain * s->open_t : 0.0;
-	s->rain_gain += (want - s->rain_gain) * fmin(dt * 2.5, 1.0);
 	double rt = real_now();
-	if (s->rain && rt - s->rain_set > 0.9) {
-		/* not kept up for a second (the screen was dark, the loop stalled):
-		 * it has stopped by itself, so start it again */
-		desk_sound_stop(s->rain, 0.0);
-		s->rain = 0;
-	}
-	if (s->rain_gain > 0.01) {
-		s->rain_set = rt;
-		if (!s->rain) {
-			s->rain = desk_sound_loop(DESK_SND_RAIN, 0.16, s->rain_gain);
-		} else {
-			desk_sound_set(s->rain, 0.16, s->rain_gain);   /* (a loop not set for a second stops) */
-		}
-	} else if (s->rain) {
-		desk_sound_stop(s->rain, 0.3);
-		s->rain = 0;
-	}
+	double rdt = s->rain_at > 0.0 ? fmin(fmax(rt - s->rain_at, 0.0), 0.25) : dt;
+	s->rain_at = rt;
+	s->rain_gain += (want - s->rain_gain) * (1.0 - exp(-rdt * 2.5));
+	bool rain_on = rain_heard(s, rt, s->open && s->open_t > 0.5 && !paused && s->rain_gain > 0.02);
+	bool rain_fading = rain_on && fabs(want - s->rain_gain) > 0.002;
 
 	/* drawn: every frame while something moves or flashes, thirty times a
 	 * second for the rain through the window, once a second while a spot dries */
@@ -626,9 +832,10 @@ bool desk_storm_tick(struct desk_storm *s, double now, bool paused)
 	if (s->next_drop > 0.0 && s->next_drop < next) {
 		next = s->next_drop;
 	}
-	if (s->rain && now + 0.5 < next) {
-		next = now + 0.5;   /* the loop kept up */
+	if (rain_on && now + (rain_fading ? 0.04 : 0.5) < next) {
+		next = now + (rain_fading ? 0.04 : 0.5);   /* the loops kept up, and faded smoothly */
 	}
+	next = fmin(next, rain_next(s, now, rt));
 	if (drying && now + 1.0 < next) {
 		next = now + 1.0;
 	}

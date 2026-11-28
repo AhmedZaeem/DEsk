@@ -128,8 +128,30 @@ enum desk_sound {
 	DESK_SND_TYPE_BELL,        /* the margin's bell */
 	DESK_SND_TYPE_RETURN,      /* the lever, the platen's ratchet, the carriage going home */
 	/* Red Ronin: the storm (storm.c) */
-	DESK_SND_RAIN,             /* rain on the roof and the garden, a loop with no seam (desk_sound_loop) */
-	DESK_SND_THUNDER,          /* a strike, near or far: the crack, the roll coming back off the hills */
+	DESK_SND_RAIN,             /* steady rain on the garden, a loop with no seam (desk_sound_loop) */
+	DESK_SND_THUNDER,          /* a strike some way off: a muffled crack, the roll coming back off the hills */
+	/* -- Red Ronin sound: the rain in layers, the thunder by distance, the post box's chimes -- */
+	DESK_SND_THUNDER_NEAR,     /* overhead: the air tearing, the clap, then the roll */
+	DESK_SND_THUNDER_FAR,      /* beyond the hills: only the rumble, slow to come */
+	/* the rain's beds and what it falls on, each a loop of its own length so that
+	 * together they never come round the same (storm.c mixes them by how hard
+	 * it is raining) */
+	DESK_SND_RAIN_DRIZZLE,     /* kosame: a fine hiss, a few near drops */
+	DESK_SND_RAIN_DOWNPOUR,    /* doshaburi: the roar, the gutters running over */
+	DESK_SND_RAIN_ROOF,        /* on the kawara tiles overhead, and down their channels */
+	DESK_SND_RAIN_ENGAWA,      /* splashing on the boards of the veranda */
+	DESK_SND_RAIN_BAMBOO,      /* on the bamboo leaves in the garden, shed from leaf to leaf */
+	DESK_SND_RAIN_DRIP,        /* one drop off the eave: into a puddle, the stone basin */
+	DESK_SND_RAIN_DRIP_HARD,   /* and onto the stepping stone, the boards' edge, the rain chain */
+	DESK_SND_RAIN_LEAF,        /* a bamboo leaf shedding what it held, now and then onto a culm */
+	/* notification_sound: what a letter arriving rings */
+	DESK_SND_FURIN,            /* a wind chime: Edo glass, or Nanbu iron */
+	DESK_SND_RIN,              /* the small singing bowl of the house altar */
+	DESK_SND_SHISHI,           /* shishi-odoshi: the water poured out, the bamboo knocking on its stone */
+	DESK_SND_KOTO,             /* a string or two of the koto, plucked */
+	DESK_SND_MOKUGYO,          /* the wooden fish of the temple, knocked */
+	DESK_SND_KANE,             /* a temple bell, once, its hum wavering away */
+	DESK_SND_SHAKUHACHI,       /* a breath through the bamboo flute */
 	DESK_SND_COUNT
 };
 
@@ -168,7 +190,9 @@ int desk_sound_play_exact(enum desk_sound s, double pan, double gain, double rat
  * as it does. Nothing varied. It stops by itself a second after it was
  * last set, as anything let go of does. A handle, or 0. */
 int desk_sound_loop(enum desk_sound s, double pan, double gain);
-void desk_sound_set(int handle, double pan, double gain);
+/* (false when that sound is no longer playing: finished, stopped, or its
+ * voice given to another) */
+bool desk_sound_set(int handle, double pan, double gain);
 /* Stop one, fading over fade seconds; one not yet begun is never heard; a
  * handle that has finished is fine. */
 void desk_sound_stop(int handle, double fade);
@@ -189,5 +213,29 @@ bool desk_sound_write_wav(enum desk_sound s, int variant, const char *path);
  * caller frees it). */
 float *desk_sfx_make(enum desk_sound s, int variant, int *frames);
 #define DESK_SFX_RATE 48000
+/* Red Ronin sound: one that takes long to make (the rain's loops): made
+ * after the rest, so that the desk is heard at once (sound.c) */
+bool desk_sfx_slow(enum desk_sound s);
+/* a sound by its name (desk_sound_name, in any case), or -1 */
+int desk_sound_find(const char *name);
+/* notification_sound: the chime by its name (furin, rin, shishi, koto,
+ * mokugyo, kane, shakuhachi), -1 for none, -2 for no such chime */
+int desk_sound_chime(const char *name);
+/* Red Ronin sound: what of the rain is heard (shell.conf rain_sound): all of
+ * it, mixed as hard as it happens to be raining (mixed); always one
+ * weight of rain; or mostly what it falls on */
+enum desk_rain_sound {
+	DESK_RAIN_MIXED,
+	DESK_RAIN_DRIZZLE,
+	DESK_RAIN_STEADY,
+	DESK_RAIN_DOWNPOUR,
+	DESK_RAIN_ROOF,
+	DESK_RAIN_BAMBOO,
+	DESK_RAIN_SOUND_COUNT,
+};
+/* by its name in shell.conf, or -1; and its name */
+int desk_rain_sound_parse(const char *name);
+const char *desk_rain_sound_name(int k);
+
 
 #endif

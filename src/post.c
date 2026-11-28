@@ -84,9 +84,10 @@ static void emit_closed(unsigned id, unsigned reason)
 /* ---- the hints ---------------------------------------------------
  *
  * a{sv}, and the values are of whatever type the sender felt like. Only
- * three of them matter to a letter: how urgent it is, which application
+ * a few of them matter to a letter: how urgent it is, which application
  * it came from -- which is how the letter gets that application's icon
- * printed on it -- and an image path when there is one. */
+ * printed on it -- an image path when there is one, and whether it asks
+ * to arrive without a sound. */
 static int read_hints(sd_bus_message *m, struct desk_note *note)
 {
 	int r = sd_bus_message_enter_container(m, SD_BUS_TYPE_ARRAY, "{sv}");
@@ -119,6 +120,13 @@ static int read_hints(sd_bus_message *m, struct desk_note *note)
 			int b = 0;
 			sd_bus_message_read(m, "v", "b", &b);
 			note->resident = b != 0;
+		} else if (key && strcmp(key, "suppress-sound") == 0
+			&& contents && contents[0] == 'b') {
+			/* (Red Ronin sound: an application that rings its own bell
+			 * is not rung for twice) */
+			int b = 0;
+			sd_bus_message_read(m, "v", "b", &b);
+			note->quiet = b != 0;
 		} else if (key && strcmp(key, "image-path") == 0
 			&& contents && contents[0] == 's' && !note->icon[0]) {
 			const char *s = NULL;

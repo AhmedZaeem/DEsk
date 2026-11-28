@@ -1248,6 +1248,15 @@ struct desk_lock_look {
 void desk_draw_lock(cairo_t *cr, int w, int h, const struct desk_lock_look *look);
 /* Red Ronin: the password slot's box at rest, for a login screen made from the door */
 bool desk_lock_slot_box(int w, int h, double box[4]);
+/* and its door at rest, for a login that slides the leaf itself */
+struct desk_lock_door {
+	double leaf[4];   /* the leaf's face, shut: x, y, w, h */
+	double wall_x;    /* the opening's left edge at its depth, into the wall */
+	double slide;     /* how far left it goes, all the way open */
+	double key[2];    /* the key, in the lock over the knob */
+	double noren_y;   /* the curtain's hem at its lowest: above it, it hangs in front */
+};
+bool desk_lock_door_box(int w, int h, struct desk_lock_door *d);
 
 /* How the door's moves go, in seconds from when each begins: the walk up
  * to it; Return, leaning in to the key and trying it (DESK_LOCK_TRY of a

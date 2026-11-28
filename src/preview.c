@@ -561,6 +561,185 @@ static int write_boot(const char *path, int w, int h, const char *list)
 	return 0;
 }
 
+/* One frame of the door, as fine as it goes: away from rest a frame is
+ * traced coarsely until it has stood still twice, then finely. */
+static cairo_surface_t *lock_still(int w, int h, const struct desk_lock_look *lk, bool fx)
+{
+	cairo_surface_t *f = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+	cairo_t *cr = cairo_create(f);
+	for (int i = 0; i < 3; i++) {
+		desk_draw_lock(cr, w, h, lk);
+	}
+	if (desk_lock_settling()) {
+		desk_lock_settle();
+		desk_draw_lock(cr, w, h, lk);
+	}
+	if (fx) {
+		desk_draw_lock_fx(cr, w, h, lk);
+	}
+	cairo_destroy(cr);
+	cairo_surface_flush(f);
+	return f;
+}
+
+/* the part x, y, w, h of s, as a picture of its own */
+static cairo_surface_t *lock_crop(cairo_surface_t *s, int x, int y, int w, int h)
+{
+	cairo_surface_t *c = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+	cairo_t *cr = cairo_create(c);
+	cairo_set_source_surface(cr, s, -x, -y);
+	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+	cairo_paint(cr);
+	cairo_destroy(cr);
+	cairo_surface_flush(c);
+	return c;
+}
+
+static int lock_px(double v, int lo, int hi)
+{
+	int i = (int)lround(v);
+	return i < lo ? lo : i > hi ? hi : i;
+}
+
+/* Red Ronin's login (DESK_LOCK_LAYERS=<dir>): the door at rest as path
+ * (without the weather), and
+ * in dir the parts the login slides itself, all at the same size, the same
+ * hour and weather: room.png, the room through the opening with the door
+ * all the way in the wall and the key round; leaf.png, the door's leaf with
+ * the board and the slot on it, and front.png what hangs in front of it
+ * (the noren), both cut from the door at rest so that together they are
+ * it exactly; and key.png, the key in the lock going round in KEY_N steps,
+ * side by side; weather.png, the rain or the snow over all of it, so that
+ * it stays where it falls. What goes where is printed for theme.conf. */
+#define LOCK_KEY_N 11
+static int write_lock_layers(const char *dir, const char *path, int w, int h,
+	const struct desk_lock_look *given)
+{
+	/* the slot empty and no caret in it: the login lights its own */
+	struct desk_lock_look rested = *given;
+	rested.caret = false;
+	rested.typed = 0;
+	const struct desk_lock_look *base = &rested;
+	struct desk_lock_door dr;
+	double sb[4];
+	if (!desk_lock_door_box(w, h, &dr) || !desk_lock_slot_box(w, h, sb)) {
+		fprintf(stderr, "desk-preview: the door is not where it can be seen\n");
+		return 1;
+	}
+	char p[4096];
+	/* the door at rest (path) is without its weather: that goes over all
+	 * of it on its own */
+	cairo_surface_t *rest = lock_still(w, h, base, false);
+	cairo_surface_write_to_png(rest, path);
+	/* the weather, on its own over all of it, so that the rain stays where
+	 * it falls while the door goes */
+	cairo_surface_t *wx = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+	cairo_t *wc = cairo_create(wx);
+	desk_draw_lock_fx(wc, w, h, base);
+	cairo_destroy(wc);
+	snprintf(p, sizeof p, "%s/weather.png", dir);
+	cairo_surface_write_to_png(wx, p);
+	cairo_surface_destroy(wx);
+	struct desk_lock_look lk = *base;
+	lk.caret = false;
+	lk.typed = 0;
+	lk.turn = 1.0;
+	lk.open = 1.0;
+	cairo_surface_t *open = lock_still(w, h, &lk, false);
+	int x0 = lock_px(floor(dr.leaf[0]) - 1, 0, w), y0 = lock_px(floor(dr.leaf[1]) - 1, 0, h);
+	int x1 = lock_px(ceil(dr.leaf[0] + dr.leaf[2]) + 1, 0, w);
+	int y1 = lock_px(ceil(dr.leaf[1] + dr.leaf[3]) + 1, 0, h);
+	int lw = x1 - x0, lh = y1 - y0;
+	cairo_surface_t *room = lock_crop(open, x0, y0, lw, lh);
+	snprintf(p, sizeof p, "%s/room.png", dir);
+	cairo_surface_write_to_png(room, p);
+	/* the leaf, and in front of it what is the same open as shut from the
+	 * top down: the noren and the lintel. Its hem is the lowest row of them
+	 * still a tenth the same; above it, down each column for as long as it
+	 * is the same, give or take a cord across it (which goes with the
+	 * leaf, the room's own noren behind it) */
+	cairo_surface_t *leaf = lock_crop(rest, x0, y0, lw, lh);
+	cairo_surface_t *front = lock_crop(rest, x0, y0, lw, lh);
+	int ls = cairo_image_surface_get_stride(leaf), os = cairo_image_surface_get_stride(open);
+	unsigned char *ld = cairo_image_surface_get_data(leaf), *fd = cairo_image_surface_get_data(front);
+	unsigned char *od = cairo_image_surface_get_data(open);
+	unsigned char *same = calloc((size_t)lw * lh, 1);
+	for (int y = 0; y < lh; y++) {
+		for (int x = 0; x < lw; x++) {
+			uint32_t l = *((uint32_t *)(ld + y * ls) + x);
+			uint32_t o = *((uint32_t *)(od + (y + y0) * os) + x + x0);
+			int d = 0;
+			for (int c = 0; c < 24; c += 8) {
+				d += abs((int)((l >> c) & 255) - (int)((o >> c) & 255));
+			}
+			same[y * lw + x] = d < 48;
+		}
+	}
+	int hem = 0;
+	for (int y = 0; y < lh; y++) {
+		int n = 0;
+		for (int x = 0; x < lw; x++) {
+			n += same[y * lw + x];
+		}
+		if (n * 10 < lw) {
+			break;
+		}
+		hem = y + 1;
+	}
+	for (int x = 0; x < lw; x++) {
+		int last = -1;
+		for (int y = 0; y < lh; y++) {
+			uint32_t *l = (uint32_t *)(ld + y * ls) + x, *f = (uint32_t *)(fd + y * ls) + x;
+			bool run = y < hem && y - last <= 6;
+			if (run && same[y * lw + x]) {
+				last = y;
+				*l = 0;
+			} else {
+				*f = 0;
+			}
+		}
+	}
+	free(same);
+	cairo_surface_mark_dirty(leaf);
+	cairo_surface_mark_dirty(front);
+	snprintf(p, sizeof p, "%s/leaf.png", dir);
+	cairo_surface_write_to_png(leaf, p);
+	snprintf(p, sizeof p, "%s/front.png", dir);
+	cairo_surface_write_to_png(front, p);
+	/* the key going round, from as it is to all the way */
+	int ts = (int)lround(h * 0.11);
+	int kx = lock_px(dr.key[0] - ts * 0.40, 0, w - ts), ky = lock_px(dr.key[1] - ts * 0.40, 0, h - ts);
+	cairo_surface_t *keys = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ts * LOCK_KEY_N, ts);
+	cairo_t *kc = cairo_create(keys);
+	for (int i = 0; i < LOCK_KEY_N; i++) {
+		lk = *base;
+		lk.turn = i / (double)(LOCK_KEY_N - 1);
+		cairo_surface_t *f = i ? lock_still(w, h, &lk, false) : cairo_surface_reference(rest);
+		cairo_save(kc);
+		cairo_rectangle(kc, i * ts, 0, ts, ts);
+		cairo_clip(kc);
+		cairo_set_source_surface(kc, f, i * ts - kx, -ky);
+		cairo_set_operator(kc, CAIRO_OPERATOR_SOURCE);
+		cairo_paint(kc);
+		cairo_restore(kc);
+		cairo_surface_destroy(f);
+	}
+	cairo_destroy(kc);
+	snprintf(p, sizeof p, "%s/key.png", dir);
+	cairo_surface_write_to_png(keys, p);
+	printf("slot %.1f %.1f %.1f %.1f\n", sb[0], sb[1], sb[2], sb[3]);
+	printf("layers %d %d %d %d wall %.1f slide %.1f key %d %d %d %d\n", x0, y0, lw, lh,
+		dr.wall_x, dr.slide, kx, ky, ts, LOCK_KEY_N);
+	cairo_surface_destroy(keys);
+	cairo_surface_destroy(leaf);
+	cairo_surface_destroy(front);
+	cairo_surface_destroy(room);
+	cairo_surface_destroy(open);
+	cairo_surface_destroy(rest);
+	printf("wrote %s and %s/{room,leaf,front,key,weather}.png\n", path, dir);
+	return 0;
+}
+
 /* The screen lock, as a contact sheet: walking up to it, waiting, letters
  * in, leaning in to the key while it is checked, told no, the key turned,
  * the door going in on the room, and through it -- the last frame the view
@@ -700,7 +879,27 @@ static int write_lock(const char *path, int w, int h)
 			what[i] = M[i].what;
 		}
 	}
+	if (getenv("DESK_LOCK_OPEN")) {
+		/* Red Ronin's login: the same frames with the key round and the
+		 * door slid that far open (0 to 1), for the room behind it */
+		double o = atof(getenv("DESK_LOCK_OPEN"));
+		for (int i = 0; i < N; i++) {
+			looks[i].turn = getenv("DESK_LOCK_TURN") ? atof(getenv("DESK_LOCK_TURN")) : 1.0;
+			looks[i].open = o;
+			looks[i].caret = false;
+		}
+	}
 	const char *only = getenv("DESK_LOCK_FRAME");
+	if (getenv("DESK_LOCK_LAYERS")) {
+		int fi = only ? atoi(only) : 9;
+		int r = write_lock_layers(getenv("DESK_LOCK_LAYERS"), path, w, h,
+			&looks[fi < 0 || fi >= N ? 9 : fi]);
+		cairo_surface_destroy(inside);
+		if (pic) {
+			cairo_surface_destroy(pic);
+		}
+		return r;
+	}
 	int cols = 4, rows = 3, tw = w / 2, th = h / 2;
 	cairo_surface_t *sheet = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw * cols, th * rows);
 	cairo_t *sc = cairo_create(sheet);
@@ -710,6 +909,12 @@ static int write_lock(const char *path, int w, int h)
 		struct timespec t0, t1;
 		clock_gettime(CLOCK_MONOTONIC, &t0);
 		desk_draw_lock(cr, w, h, &looks[i]);
+		if (getenv("DESK_LOCK_OPEN")) {
+			/* away from rest a frame is traced coarsely until it has
+			 * stood still twice; then it is traced finely */
+			desk_draw_lock(cr, w, h, &looks[i]);
+			desk_draw_lock(cr, w, h, &looks[i]);
+		}
 		clock_gettime(CLOCK_MONOTONIC, &t1);
 		double fine = 0.0;
 		if (desk_lock_settling()) {
@@ -729,6 +934,12 @@ static int write_lock(const char *path, int w, int h)
 			double sb[4];
 			if (desk_lock_slot_box(w, h, sb)) {
 				printf("slot %.1f %.1f %.1f %.1f\n", sb[0], sb[1], sb[2], sb[3]);
+			}
+			struct desk_lock_door dr;
+			if (desk_lock_door_box(w, h, &dr)) {
+				printf("leaf %.1f %.1f %.1f %.1f wall %.1f slide %.1f key %.1f %.1f noren %.1f\n",
+					dr.leaf[0], dr.leaf[1], dr.leaf[2], dr.leaf[3], dr.wall_x, dr.slide,
+					dr.key[0], dr.key[1], dr.noren_y);
 			}
 			cairo_surface_write_to_png(f, path);
 			cairo_surface_destroy(f);

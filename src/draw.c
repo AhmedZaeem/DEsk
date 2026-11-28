@@ -48119,6 +48119,47 @@ bool desk_lock_slot_box(int w, int h, double box[4])
 	return true;
 }
 
+/* Red Ronin: the door at rest on a screen w by h, for a login that slides
+ * its leaf itself (struct desk_lock_door): the leaf's face, shut; the
+ * opening's left edge at the leaf's depth, where it goes into the wall; how
+ * far left it goes all the way open (lk_scene_for's slide); the key; and
+ * the noren's hem. */
+bool desk_lock_door_box(int w, int h, struct desk_lock_door *d)
+{
+	struct desk_lock_look rest;
+	memset(&rest, 0, sizeof rest);
+	struct lk_cam cam;
+	lk_camera(w, h, &rest, &cam);
+	double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+	for (int k = 0; k < 4; k++) {
+		vec3 p = v3(k & 1 ? LK_HX + LK_DW : LK_HX, k & 2 ? LK_DY + LK_DH : LK_DY, LK_DZ);
+		double x, y;
+		if (!lk_project(&cam, p, &x, &y)) {
+			return false;
+		}
+		x0 = fmin(x0, x);
+		y0 = fmin(y0, y);
+		x1 = fmax(x1, x);
+		y1 = fmax(y1, y);
+	}
+	d->leaf[0] = x0;
+	d->leaf[1] = y0;
+	d->leaf[2] = x1 - x0;
+	d->leaf[3] = y1 - y0;
+	double ax, ay, bx, by, ny = 0.0, ny2;
+	if (!lk_project(&cam, v3(-LK_OW, LK_WIN_Y0, LK_DZ), &d->wall_x, &ay)
+		|| !lk_project(&cam, v3(LK_HX + LK_DW, LK_WIN_Y0, LK_DZ), &ax, &ay)
+		|| !lk_project(&cam, v3(LK_HX + 0.03, LK_WIN_Y0, LK_DZ), &bx, &by)
+		|| !lk_project(&cam, v3(LK_HX + LK_KNOB_X, LK_KEY_Y, LK_DZ), &d->key[0], &d->key[1])
+		|| !lk_project(&cam, v3(-LK_NOREN_X, LK_NOREN_Y0 - 0.04, LK_NOREN_Z), &ny, &d->noren_y)
+		|| !lk_project(&cam, v3(LK_NOREN_X, LK_NOREN_Y0 - 0.04, LK_NOREN_Z), &ny, &ny2)) {
+		return false;
+	}
+	d->slide = ax - bx;
+	d->noren_y = fmax(d->noren_y, ny2);
+	return true;
+}
+
 static void lk_scene_for(struct lk_scene *sc, int w, int h, const struct desk_lock_look *lk)
 {
 	memset(sc, 0, sizeof *sc);

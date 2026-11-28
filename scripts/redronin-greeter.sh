@@ -1,8 +1,13 @@
 #!/bin/bash
 # redronin-greeter.sh -- make the dojo login (SDDM theme red-ronin-dojo) from
 # DEsk's own lock screen: the door at rest on a rainy night, rendered by
-# desk-preview at the size given, and where its password slot lands, written
-# into the theme's theme.conf as fractions of the picture.
+# desk-preview at the size given, and the parts the login moves itself, at
+# the same size, hour and weather (assets/room.png, the room through the
+# opening with the door in the wall; leaf.png, the door's leaf with the board
+# and its slot; front.png, the noren hanging in front of it; key.png, the key
+# going round; weather.png, the rain over all of it); and where the slot, the
+# leaf, the wall and the key land, written into the theme's theme.conf as
+# fractions of the picture.
 #
 #   scripts/redronin-greeter.sh [THEME_DIR] [WxH] [DESK_THEME]
 #
@@ -59,7 +64,8 @@ mkdir -p "$dir/assets"
 # (desk-preview looks for it where it was found)
 tdir=""
 [ -n "$ini" ] && tdir="$(dirname "$(dirname "$ini")")"
-out=$(DESK_THEME="${ini:+$id}" DESK_THEME_PATH="$tdir${DESK_THEME_PATH:+:$DESK_THEME_PATH}" DESK_LOCK_MOODS=1 DESK_LOCK_FRAME=9 "$preview" --lock -s "$size" -o "$dir/assets/door.png")
+out=$(DESK_THEME="${ini:+$id}" DESK_THEME_PATH="$tdir${DESK_THEME_PATH:+:$DESK_THEME_PATH}" DESK_LOCK_MOODS=1 DESK_LOCK_FRAME=9 \
+	DESK_LOCK_LAYERS="$dir/assets" "$preview" --lock -s "$size" -o "$dir/assets/door.png")
 slot=$(printf '%s\n' "$out" | awk '/^slot /{print $2, $3, $4, $5}')
 if [ -z "$slot" ]; then
 	echo "redronin-greeter: desk-preview gave no slot" >&2
@@ -70,9 +76,27 @@ fx=$(awk -v a="$1" -v w="$w" 'BEGIN{printf "%.5f", a / w}')
 fy=$(awk -v a="$2" -v h="$h" 'BEGIN{printf "%.5f", a / h}')
 fw=$(awk -v a="$3" -v w="$w" 'BEGIN{printf "%.5f", a / w}')
 fh=$(awk -v a="$4" -v h="$h" 'BEGIN{printf "%.5f", a / h}')
+# the leaf, where it goes into the wall, how far it slides, and the key
+layers=$(printf '%s\n' "$out" | awk '/^layers /{print $2, $3, $4, $5, $7, $9, $11, $12, $13, $14}')
+if [ -z "$layers" ]; then
+	echo "redronin-greeter: desk-preview gave no layers (an older desk-preview?)" >&2
+	exit 1
+fi
+set -- $layers
+frac() { awk -v a="$1" -v d="$2" 'BEGIN{printf "%.5f", a / d}'; }
+lx=$(frac "$1" "$w"); ly=$(frac "$2" "$h"); lw=$(frac "$3" "$w"); lh=$(frac "$4" "$h")
+wx=$(frac "$5" "$w"); sl=$(frac "$6" "$w")
+kx=$(frac "$7" "$w"); ky=$(frac "$8" "$h"); ks=$(frac "$9" "$h"); kn="${10}"
 conf="$dir/theme.conf"
+# (a theme.conf from before the door slid has none of these keys yet)
+for k in leafX leafY leafW leafH wallX slide keyX keyY keyS keyN; do
+	grep -q "^$k=" "$conf" || printf '%s=\n' "$k" >> "$conf"
+done
 sed -i -e "s/^slotX=.*/slotX=$fx/" -e "s/^slotY=.*/slotY=$fy/" \
 	-e "s/^slotW=.*/slotW=$fw/" -e "s/^slotH=.*/slotH=$fh/" \
+	-e "s/^leafX=.*/leafX=$lx/" -e "s/^leafY=.*/leafY=$ly/" -e "s/^leafW=.*/leafW=$lw/" -e "s/^leafH=.*/leafH=$lh/" \
+	-e "s/^wallX=.*/wallX=$wx/" -e "s/^slide=.*/slide=$sl/" \
+	-e "s/^keyX=.*/keyX=$kx/" -e "s/^keyY=.*/keyY=$ky/" -e "s/^keyS=.*/keyS=$ks/" -e "s/^keyN=.*/keyN=$kn/" \
 	-e "s/^light=.*/light=$light/" -e "s/^paper=.*/paper=$paper/" -e "s/^alert=.*/alert=$alert/" "$conf"
 named="${ini:+$id}"
 echo "redronin-greeter: $dir/assets/door.png (${named:-ronin-night}), slot $fx $fy $fw $fh"

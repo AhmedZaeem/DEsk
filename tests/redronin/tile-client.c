@@ -1,0 +1,370 @@
+/* rr/tiling: a bare test window for tests/redronin/headless.sh.
+ *
+ *   rr-tile-client TITLE
+ *
+ * Puts up one xdg toplevel (app_id rr-tile-client) filled with plain paper.
+ * SIGUSR1 opens a second toplevel, titled TITLE + "dlg", with the first as
+ * its parent -- as a file chooser or a Save As dialog comes up. SIGUSR2
+ * takes the first one off the screen (a null buffer) and, on the next
+ * SIGUSR2, puts the very same xdg_toplevel back up, as tray programs and
+ * some clients do on minimise. SIGTERM ends it. Nothing else: no input, no
+ * decorations asked for -- unless a second word, "ssd", asks the desk for its
+ * own frame (xdg-decoration, server side), as foot does: the sheet's heading
+ * is then the desk's, to be double clicked; and a third, "dark", fills it as
+ * a dark terminal is, to see what is drawn over one.
+ *
+ * SIGHUP asks for the whole screen (set_fullscreen), or to leave it when it
+ * was last told it has it; SIGALRM the same with opened out
+ * (set_maximized / unset_maximized) -- as F11 and a browser's maximise
+ * button ask. A word "echo" anywhere after the title asks again, on every
+ * configure that tells it something new, for the states it was told it
+ * has, as Chromium does. SIGTTIN asks the desk to move it by the hand
+ * (xdg_toplevel.move), SIGTTOU to pull its bottom right corner
+ * (xdg_toplevel.resize), as a program with its own heading and edges does
+ * when it is pressed on (Electron's, JetBrains'). */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include "xdg-shell-client-protocol.h"
+#include "xdg-decoration-unstable-v1-client-protocol.h"
+
+static struct zxdg_decoration_manager_v1 *deco_mgr;
+static bool want_ssd;
+static bool dark;   /* "dark" after "ssd": filled as a dark terminal is, not paper */
+
+struct win {
+	struct wl_surface *surface;
+	struct xdg_surface *xs;
+	struct xdg_toplevel *top;
+	struct wl_buffer *buf;
+	int w, h, want_w, want_h;
+	bool configured, mapped, hidden;
+	bool told_max, told_full;   /* what the last configure said it is */
+	int seen_w, seen_h, seen_st;
+};
+
+static struct wl_compositor *compositor;
+static struct wl_shm *shm;
+static struct xdg_wm_base *wm_base;
+static int sigpipe[2] = { -1, -1 };
+static volatile sig_atomic_t got_usr1, got_usr2, got_term, got_hup, got_alrm, got_ttin, got_ttou;
+static struct wl_seat *seat;
+static bool echo_states;   /* "echo": asks again for what it is told it is */
+
+static void on_signal(int sig)
+{
+	if (sig == SIGUSR1) {
+		got_usr1 = 1;
+	} else if (sig == SIGUSR2) {
+		got_usr2 = 1;
+	} else if (sig == SIGHUP) {
+		got_hup = 1;
+	} else if (sig == SIGALRM) {
+		got_alrm = 1;
+	} else if (sig == SIGTTIN) {
+		got_ttin = 1;
+	} else if (sig == SIGTTOU) {
+		got_ttou = 1;
+	} else {
+		got_term = 1;
+	}
+	int e = errno;
+	if (write(sigpipe[1], "x", 1) < 0) {
+		/* (the loop wakes on its next event anyway) */
+	}
+	errno = e;
+}
+
+static struct wl_buffer *paper(int w, int h, uint32_t argb)
+{
+	int stride = w * 4, size = stride * h;
+	int fd = memfd_create("rr-tile-client", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, size) < 0) {
+		return NULL;
+	}
+	uint32_t *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (px == MAP_FAILED) {
+		close(fd);
+		return NULL;
+	}
+	for (int i = 0; i < w * h; i++) {
+		px[i] = argb;
+	}
+	munmap(px, size);
+	struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
+	struct wl_buffer *b = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_XRGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	return b;
+}
+
+static void draw(struct win *v)
+{
+	int w = v->want_w > 0 ? v->want_w : 480, h = v->want_h > 0 ? v->want_h : 320;
+	if (!v->buf || w != v->w || h != v->h) {
+		if (v->buf) {
+			wl_buffer_destroy(v->buf);
+		}
+		v->buf = paper(w, h, dark ? 0xff16161cu : 0xffeee6d3u);
+		v->w = w;
+		v->h = h;
+	}
+	wl_surface_attach(v->surface, v->buf, 0, 0);
+	wl_surface_damage_buffer(v->surface, 0, 0, w, h);
+	wl_surface_commit(v->surface);
+	v->mapped = true;
+}
+
+static void xs_configure(void *data, struct xdg_surface *xs, uint32_t serial)
+{
+	struct win *v = data;
+	xdg_surface_ack_configure(xs, serial);
+	v->configured = true;
+	if (!v->hidden) {
+		draw(v);
+	}
+}
+
+static const struct xdg_surface_listener xs_listener = { .configure = xs_configure };
+
+static void top_configure(void *data, struct xdg_toplevel *t, int32_t w, int32_t h,
+	struct wl_array *states)
+{
+	struct win *v = data;
+	v->want_w = w;
+	v->want_h = h;
+	bool max = false, full = false;
+	uint32_t *st;
+	wl_array_for_each(st, states) {
+		max = max || *st == XDG_TOPLEVEL_STATE_MAXIMIZED;
+		full = full || *st == XDG_TOPLEVEL_STATE_FULLSCREEN;
+	}
+	v->told_max = max;
+	v->told_full = full;
+	int key = max + full * 2;
+	if (echo_states && (w != v->seen_w || h != v->seen_h || key != v->seen_st)) {
+		/* as Chromium: what it is told it is, asked for again (once for
+		 * each new thing it is told, or it would ask for ever) */
+		if (max) {
+			xdg_toplevel_set_maximized(t);
+		}
+		if (full) {
+			xdg_toplevel_set_fullscreen(t, NULL);
+		}
+	}
+	v->seen_w = w;
+	v->seen_h = h;
+	v->seen_st = key;
+}
+
+static void top_close(void *data, struct xdg_toplevel *t)
+{
+	(void)data;
+	(void)t;
+	got_term = 1;
+}
+
+static void top_bounds(void *data, struct xdg_toplevel *t, int32_t w, int32_t h)
+{
+	(void)data;
+	(void)t;
+	(void)w;
+	(void)h;
+}
+
+static void top_caps(void *data, struct xdg_toplevel *t, struct wl_array *caps)
+{
+	(void)data;
+	(void)t;
+	(void)caps;
+}
+
+static const struct xdg_toplevel_listener top_listener = {
+	.configure = top_configure,
+	.close = top_close,
+	.configure_bounds = top_bounds,
+	.wm_capabilities = top_caps,
+};
+
+static void ping(void *data, struct xdg_wm_base *b, uint32_t serial)
+{
+	(void)data;
+	xdg_wm_base_pong(b, serial);
+}
+
+static const struct xdg_wm_base_listener base_listener = { .ping = ping };
+
+static void reg_global(void *data, struct wl_registry *r, uint32_t name, const char *iface,
+	uint32_t version)
+{
+	(void)data;
+	if (!strcmp(iface, wl_compositor_interface.name)) {
+		compositor = wl_registry_bind(r, name, &wl_compositor_interface, 4);
+	} else if (!strcmp(iface, wl_shm_interface.name)) {
+		shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
+	} else if (!strcmp(iface, xdg_wm_base_interface.name)) {
+		wm_base = wl_registry_bind(r, name, &xdg_wm_base_interface, version < 5 ? version : 5);
+		xdg_wm_base_add_listener(wm_base, &base_listener, NULL);
+	} else if (!strcmp(iface, wl_seat_interface.name) && !seat) {
+		seat = wl_registry_bind(r, name, &wl_seat_interface, 1);
+	} else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name)) {
+		deco_mgr = wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
+	}
+}
+
+static void reg_remove(void *data, struct wl_registry *r, uint32_t name)
+{
+	(void)data;
+	(void)r;
+	(void)name;
+}
+
+static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
+
+static void win_up(struct win *v, const char *title, struct win *parent)
+{
+	v->surface = wl_compositor_create_surface(compositor);
+	v->xs = xdg_wm_base_get_xdg_surface(wm_base, v->surface);
+	xdg_surface_add_listener(v->xs, &xs_listener, v);
+	v->top = xdg_surface_get_toplevel(v->xs);
+	xdg_toplevel_add_listener(v->top, &top_listener, v);
+	xdg_toplevel_set_app_id(v->top, "rr-tile-client");
+	xdg_toplevel_set_title(v->top, title);
+	if (parent) {
+		xdg_toplevel_set_parent(v->top, parent->top);
+	}
+	if (want_ssd && deco_mgr) {
+		struct zxdg_toplevel_decoration_v1 *dd =
+			zxdg_decoration_manager_v1_get_toplevel_decoration(deco_mgr, v->top);
+		zxdg_toplevel_decoration_v1_set_mode(dd, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+	}
+	wl_surface_commit(v->surface);
+}
+
+int main(int argc, char **argv)
+{
+	const char *title = argc > 1 ? argv[1] : "tileclient";
+	want_ssd = argc > 2 && !strcmp(argv[2], "ssd");
+	dark = argc > 3 && !strcmp(argv[3], "dark");
+	for (int i = 2; i < argc; i++) {
+		echo_states = echo_states || !strcmp(argv[i], "echo");
+	}
+	struct wl_display *d = wl_display_connect(NULL);
+	if (!d) {
+		fprintf(stderr, "rr-tile-client: no Wayland display\n");
+		return 1;
+	}
+	if (pipe2(sigpipe, O_CLOEXEC | O_NONBLOCK) < 0) {
+		return 1;
+	}
+	struct sigaction sa = { 0 };
+	sa.sa_handler = on_signal;
+	sigaction(SIGUSR1, &sa, NULL);
+	sigaction(SIGUSR2, &sa, NULL);
+	sigaction(SIGHUP, &sa, NULL);
+	sigaction(SIGALRM, &sa, NULL);
+	sigaction(SIGTTIN, &sa, NULL);
+	sigaction(SIGTTOU, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGINT, &sa, NULL);
+	struct wl_registry *reg = wl_display_get_registry(d);
+	wl_registry_add_listener(reg, &reg_listener, NULL);
+	wl_display_roundtrip(d);
+	if (!compositor || !shm || !wm_base) {
+		fprintf(stderr, "rr-tile-client: the compositor lacks wl_shm or xdg_wm_base\n");
+		return 1;
+	}
+	struct win main_w = { 0 }, dlg = { 0 };
+	win_up(&main_w, title, NULL);
+	char dlg_title[128];
+	snprintf(dlg_title, sizeof dlg_title, "%sdlg", title);
+	while (!got_term) {
+		if (got_usr1) {
+			got_usr1 = 0;
+			if (!dlg.surface) {
+				win_up(&dlg, dlg_title, &main_w);
+			}
+		}
+		if (got_hup) {
+			got_hup = 0;
+			if (main_w.told_full) {
+				xdg_toplevel_unset_fullscreen(main_w.top);
+			} else {
+				xdg_toplevel_set_fullscreen(main_w.top, NULL);
+			}
+		}
+		if (got_ttin && seat) {
+			xdg_toplevel_move(main_w.top, seat, 0);
+		}
+		if (got_ttou && seat) {
+			xdg_toplevel_resize(main_w.top, seat, 0, XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT);
+		}
+		got_ttin = got_ttou = 0;
+		if (got_alrm) {
+			got_alrm = 0;
+			if (main_w.told_max) {
+				xdg_toplevel_unset_maximized(main_w.top);
+			} else {
+				xdg_toplevel_set_maximized(main_w.top);
+			}
+		}
+		if (got_usr2) {
+			got_usr2 = 0;
+			if (!main_w.hidden) {
+				/* off the screen: a null buffer, the toplevel kept */
+				main_w.hidden = true;
+				main_w.mapped = false;
+				wl_surface_attach(main_w.surface, NULL, 0, 0);
+				wl_surface_commit(main_w.surface);
+			} else {
+				/* back: the first commit again, then a buffer on the configure */
+				main_w.hidden = false;
+				main_w.configured = false;
+				/* (the unmap reset the toplevel's title and app_id) */
+				xdg_toplevel_set_app_id(main_w.top, "rr-tile-client");
+				xdg_toplevel_set_title(main_w.top, title);
+				wl_surface_commit(main_w.surface);
+			}
+		}
+		wl_display_flush(d);
+		struct pollfd p[2] = {
+			{ wl_display_get_fd(d), POLLIN, 0 },
+			{ sigpipe[0], POLLIN, 0 },
+		};
+		if (wl_display_prepare_read(d) != 0) {
+			wl_display_dispatch_pending(d);
+			continue;
+		}
+		if (poll(p, 2, -1) < 0 && errno != EINTR) {
+			wl_display_cancel_read(d);
+			break;
+		}
+		if (p[0].revents & POLLIN) {
+			if (wl_display_read_events(d) < 0) {
+				break;
+			}
+		} else {
+			wl_display_cancel_read(d);
+		}
+		if (p[1].revents & POLLIN) {
+			char c[16];
+			while (read(sigpipe[0], c, sizeof c) > 0) {
+			}
+		}
+		if (wl_display_dispatch_pending(d) < 0) {
+			break;
+		}
+	}
+	wl_display_disconnect(d);
+	return 0;
+}

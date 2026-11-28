@@ -15,13 +15,34 @@ Changing stack hides the other stacks' sheets and their folded packets, and
 brings the new stack's back exactly as they were. Sheets put away in the
 drawer belong to every stack, and so does a sheet that is **pinned**.
 
-Stacks are global, not per screen: changing stack changes every screen
-together.
+With `workspaces_per_screen = yes` (the default) each screen shows a stack
+of its own; with `no`, stacks are global and changing stack changes every
+screen together.
+
+Each stack with sheets in it has a **home screen**: the one it was last
+shown on (or the one `workspace_screen` gives it). `workspace N` (Super+N)
+shows a hidden stack with sheets in it on its home screen, in place of what
+that screen showed, and takes the keys and the pointer there; it never
+brings it to the screen you are on. An empty stack opens on the screen you
+are on, and is at home there. `bringworkspace N` (Super+Ctrl+N; Hyprland's
+`focusworkspaceoncurrentmonitor` too) takes stack N to the screen you are
+on -- from the screen showing it, which is given yours in its place -- and
+makes it at home there. With its home screen unplugged, a stack opens on
+the screen you are on, and goes home again once that screen is back (by
+its connector's name).
+
+A sheet's stack changes only when you move it: sent to a stack
+(`movetoworkspace`), moved to a screen (`movetoscreen`), or dragged onto
+another screen, where it joins the stack that screen shows. A stack brought
+to another screen takes its sheets with it, and a sheet opened out or on the
+whole screen is then all of the screen it has come to; back from the whole
+screen, or closed up, it goes where it was on that screen, not back to the
+screen it came from.
 
 ## Tiling
 
 With `tiling = yes`, the open sheets of the current stack are laid out on
-each screen in the order they arrived, and glide into place. Four layouts:
+each screen in the order they arrived, and glide into place. Five layouts:
 
 | layout | |
 | --- | --- |
@@ -29,6 +50,27 @@ each screen in the order they arrived, and glide into place. Four layouts:
 | `dwindle` | each sheet takes half of what is left, the split turning as it goes (as Hyprland's dwindle) |
 | `columns` | side by side, all the same width |
 | `monocle` | every sheet over the whole area, the front one seen |
+| `centered` | the master in the middle (the ratio is its width), the rest in a column either side of it: the next to the right, the one after to the left (Hyprland's master with `orientation center`). With two sheets it is `master`. |
+
+Each stack keeps its own layout and ratio: `layout` and `ratio` (and the
+keys for them) change the stack you are on, and the others keep theirs.
+`tiling_layout` and `tiling_ratio` in shell.conf are what a stack starts
+with; changing either in the file gives it to every stack again.
+
+A sheet already gliding that is given somewhere new on the way (another
+layout, another ratio, a sheet opening or closing) is turned there from
+where it has got to and as fast as it was going, rather than jumping to the
+end of its first glide and starting again. It never overshoots: its speed
+toward the new place is held to what the glide would have started with.
+
+**Pseudotiling** (`pseudo`): the sheet keeps its own size (what it was
+before it was tiled) in the middle of its tile, as Hyprland's pseudotile;
+`pseudo` again and it fills the tile.
+
+**Gaps.** `tiling_gap_inner` is between sheets, `tiling_gap_outer` round the
+edge of the screen; `tiling_gap` sets both. With `smart_gaps = yes` a sheet
+alone in the tiling (or `monocle`'s) has no gap round it. The paper's own
+margin stays: on this desk it is the sheet, not a border.
 
 These stay out of the tiling and float:
 - dialogs and fixed-size windows;
@@ -37,8 +79,196 @@ These stay out of the tiling and float:
 - folded, fullscreen and opened-out (maximised) sheets;
 - sheets you float yourself.
 
-A program that asks for its own window maximised (kitty does, when the size it remembers is too big) is tiled instead; the maximise key still opens a sheet out. A tiled sheet floats if you drag it away or pull one of its edges. A plain click on its heading leaves it tiled. In `monocle`, focus left/up and right/down go through the sheets in order. A window that asks for attention (a link opening in the browser) takes the desk to its stack.
+A program that asks for its own window maximised (kitty does, when the size it remembers is too big) is tiled instead; the maximise key still opens a sheet out. A tiled sheet floats only when you ask: `float`, a Super drag let go away from the other sheets, or one of its edges really pulled (more than 12 pixels; a click on an edge, or a hand's jitter, leaves it tiled). Dragged by its heading (the desk's, or the program's own), it goes back into the tiling where you let it go -- over another tiled sheet, the two change places -- unless you lay it at an edge. A program asking to be moved, pulled to a size or opened out does not take a tiled sheet out of the tiling, and an X11 program asking for another size is kept to its tile. Whenever a sheet leaves the tiling the log says why ("... leaves the tiling: floated (float)"). In `monocle`, focus left/up and right/down go through the sheets in order. A window that asks for attention (a link opening in the browser) takes the desk to its stack.
 `tiling off` puts every sheet back where it was before tiling took it.
+
+## A double click on a heading
+
+With `heading_double_click = maximize` (the Red Ronin preset), a double
+click on a sheet's heading opens it out over the work area, and another puts
+it back: the same as the maximise key, with the same motion. A tiled sheet
+leaves the tiling while it is open, the rest closing up, and goes back into
+its tile after. `fold` folds the sheet into a packet instead; `none` (the
+desk as made) leaves a second click what it always was, taking the sheet up.
+
+A tap on a touchpad is a click (libinput's tap-to-click), so two taps are a
+double click; so are two taps of a finger on a heading on a touchscreen,
+which may land a little further apart. The second click counts within
+`double_click_ms` of the first (unset, GTK's `gtk-double-click-time` from
+`gtk-3.0/settings.ini`, else 400 ms) and within `double_click_distance`
+pixels of it (6; 24 points for a finger). Asked again while it is still
+opening out or folding back (four quick clicks), it goes the other way once
+it is there; asked while it glides somewhere (a tile, a half), it is turned
+there on its way, as every glide is. While it opens out or folds back, a
+press on it is its own: on its heading (where it was, or where it is going)
+it counts toward a double click; anywhere else, Super held or not, nothing is
+begun on it until it is there. It must be the left button on the
+heading itself: not the corner, an edge, or with Super held (Super and the
+mouse move and size the sheet), and a program that draws its own heading
+does its own double click.
+
+## The mouse with Super
+
+With `bind_defaults = redronin`, or a `bindm` line:
+
+| | |
+| --- | --- |
+| Super + left button | takes any sheet wherever the hand is on it. A tiled one is lifted out of the tiling once it moves; let go over another tiled sheet, the two **change places**; let go anywhere else, it floats there. |
+| Super + right button | sizes it. A loose sheet from the corner nearest the hand; a tiled one by its split, which follows the hand (in `centered`, the split on the hand's side). |
+
+While a tiled sheet is carried over another, the one it would change
+places with sinks a hair into the felt (its heading shaded, its top edge
+darker) and is ringed along its margin by a line of sumi, four brush
+strokes, each pressed down where it starts and dry where it ends, laid on a
+pale halo of paper -- so it reads over a dark terminal as over a page. It is
+there or not: nothing glows, pulses or fades.
+
+`bindm = SUPER, mouse:272, movewindow` and `bindm = SUPER, mouse:273,
+resizewindow` (Hyprland's form; `SUPER+left move` works too) choose the
+modifiers and buttons; `none` as the action turns one off. Once a `bindm`
+line is given, the Red Ronin set leaves the mouse to it.
+
+## A loose sheet at an edge (snapping)
+
+`float_snap = corners` (the Red Ronin preset): a loose sheet carried to the
+left or right edge of a screen is laid on that half when let go, near a
+corner on that quarter, and at the top edge it is opened out; while the hand
+is there the place is drawn under the sheet, over the others: a veil of
+washi (lighter over a dark program) ringed by the same brush line on its
+pale halo. `halves` is the desk as made (the two halves, nothing
+drawn); `none` lays it nowhere. Picking it up again puts it back at the size
+it was.
+
+By the keys, `snap left|right|up|down` (Super+Ctrl+arrows) does the same to
+the sheet in front, a tiled one floated first: Left lays it on the left
+half, again on the left third, again on two thirds, then the half again;
+Right the same on the right; Up opens it out; Down puts it back as it was
+before, or into the middle of the screen.
+
+## Window rules
+
+    rule = app_id:^kitty-float$ , float, size 900x560, center
+    rule = title:^Picture-in-Picture$ , float, pin
+    rule = app_id:^org.telegram , workspace 9 silent
+    rule = app_id:^(chromium|firefox)$ title:YouTube , screen 2
+    rule = app_id:^foot$ title:^scratch$ , workspace special
+    windowrulev2 = float, class:^(pavucontrol)$     # Hyprland's order works too
+
+A rule is `MATCH , EFFECT, EFFECT ...`, the fields split at commas. A comma
+inside a pattern's `{2,3}` or `[,;]` belongs to the pattern; anywhere else
+in a pattern write it `\,` (`title:^Save\, please$`). The match is `app_id:REGEX`
+and/or `title:REGEX` (POSIX extended, matching anywhere unless anchored;
+Hyprland's `class:` and `initialTitle:` are read as the same). Every rule
+that matches a window is applied when it comes up, in order, a later one
+winning where they disagree. A rule whose regex does not compile is
+reported in the log and left out.
+
+| effect | |
+| --- | --- |
+| `float` / `tile` | kept out of the tiling, or tiled even if it looks like a dialog |
+| `workspace N` | on stack N (1–10, or `special` for the scratchpad), and the desk goes there |
+| `silent` (or `workspace N silent`) | the desk stays where it is |
+| `screen N` | on the Nth screen from the left (or one named by connector, make or model) |
+| `size WxH` | that size (`size W H` too), in the layout's pixels; for a floating sheet |
+| `center` | in the middle of its screen |
+| `pin` | on every stack |
+| `pseudo` | pseudotiled (with `size`, at that size) |
+| `maximize` | opened out as it comes up |
+| `fullscreen` | given the whole screen as it comes up (a later `maximize` or `fullscreen` wins) |
+
+`opacity` is not done on the desk: it is reported and the rest of the rule
+kept.
+
+## Masters, the master's side, the ratio
+
+Each stack keeps these of its own, as it keeps its layout:
+- `addmaster` / `removemaster` (Super+I, Super+Shift+I; `layoutmsg
+  addmaster` too): more masters share the master's side of `master`, and
+  the middle of `centered`, one over the other. At least one; with as many
+  masters as sheets, they share the whole screen.
+- `orientation left|top|right|bottom|center|next|prev` (Super+O,
+  Super+Shift+O; `layoutmsg orientationnext`, `orientationright` ...): the
+  master's side in `master`; `center` is the `centered` layout, and next
+  from it is `left` again.
+- `ratio cycle` (Super+Ctrl+R): the ratio 1/3, 1/2, 2/3 in turn.
+- `balance` (Super+Shift+B): even again: dwindle's splits halves, the
+  master half the screen, the centred master a third (columns are even
+  already).
+- `rotate next|prev` (Super+comma, Super+Shift+comma; `layoutmsg rollnext`,
+  `rollprev`): every tiled sheet one place on, the next one the master.
+- `layoutmsg swapnext` / `swapprev`: the sheet in front and the next (or
+  the one before) in the order change places, the rest staying.
+- `layoutmsg swapwithmaster` (Super+Ctrl+Return): the sheet in front and
+  the master change places (`promote`).
+
+## The whole screen, and the last sheet
+
+`fullscreen` gives a sheet the whole screen, over the clock. `fullscreen 1`
+opens it out instead (as Hyprland's `fullscreen 1`): the work area, the
+clock and any bar still seen. `fakefullscreen` (Super+Ctrl+F) tells the
+program it has the whole screen (a browser hides its tabs, a player its
+controls) while the sheet keeps its tile; what the program then asks for is
+only what it is told (Wayland and X11 programs alike).
+
+`focuscurrentorlast` (Super+backslash) gives the keys back to the sheet that
+had them before, going to its stack; again, and they come back.
+`focusurgentorlast` (Super+Shift+backslash) goes first to a sheet that asked
+for the keys and could not be given them (while a launcher held them).
+`bringactivetotop` (Super+Shift+T, or `alterzorder top`) puts the sheet in
+front over the others. `cycleprev` is `cycle prev`.
+
+`minimize` (Super+Z) puts the sheet in front by in the scratchpad, out of
+sight (the scratchpad, if it is let down, drawn up with it), remembering its
+stack; `restorelast` (Super+Shift+Z) brings the last one put by back there,
+with the keys, as it was: opened out (gliding down to the work area), on the
+whole screen, pinned, tiled, or loose where it lay. A sheet taken out of the
+scratchpad another way (`movetoworkspace`) is no longer put by. (`fold` is
+the desk's own
+way to put a sheet aside, as a packet.)
+
+## The scratchpad
+
+A stack of its own, beside the ten. `movetoworkspace special` (Super+Alt+S)
+puts the sheet in front into it; `togglespecial` (Super+S, Hyprland's
+`togglespecialworkspace`) lets it down over the screen the keys are on from
+that screen's top edge, as a hanging scroll is let down, its sheets laid out
+across the upper part of the screen over everything else, with the keys.
+The same key draws it up again the way it came. Each is one motion, eased
+out, and nothing fades. `movetoworkspace N` from it takes a sheet back to a
+stack. The scratchpad keeps its own layout, as a stack does.
+
+## Groups
+
+`togglegroup` (Super+G) makes the tiled sheet in front a group. While a
+group's sheet has the keys, a window that comes up joins the group and is
+the one seen: the group's sheets share one tile, one on top of the other.
+Under the one seen the rest show as a pile, a little down and to the right,
+and a small washi index tab for each peeks out over its top edge, the one
+seen dyed vermilion and standing a little taller, each with the first
+letter of its sheet's title written on it. `changegroupactive f|b`
+(Super+] and Super+[) puts the next or the one before on top, in the same
+place, with the keys. `togglegroup` again undoes the group. A sheet of a
+group that is floated, opened out, folded or sent to another stack leaves
+it, as does one that goes off the screen (its tabs go with it; the next
+sheet of the group takes its tile).
+
+`moveintogroup left|right|up|down` (Super+Ctrl+Shift+H J K L) takes the
+sheet in front into the group whose tile is that way: it glides there over
+the group's sheet and is the one seen when it lands. There is nothing to do
+when the sheet that way is not a group's. `moveoutofgroup` (Super+Ctrl+G)
+takes it out again, to a tile of its own just after the group's
+(`moveoutofgroup left` or `up`: just before), the next of the group seen in
+the group's tile at once. `lockactivegroup lock|unlock|toggle`
+(Super+Shift+G, as in the Hyprland session) stops the group in front taking
+any more sheets, by either way; `lockgroups` (Super+Ctrl+Shift+G) stops every
+group.
+
+A window joins only once its rules have been read, so one a rule floats or
+sends to another stack stays out. Dialogs never join: a file chooser or a
+Save As (a window with a parent, an X11 transient or modal, or one of a
+fixed size) floats over the group's sheet, which keeps its tile. `desk-ctl
+query` gives each window's `group`, `group_front`, `seen` (on screen) and
+`tabs` (its tabs and pile drawn).
 
 ## Keys
 
@@ -68,13 +298,32 @@ yours always win. The set matches `~/.config/hypr/ronin-binds.lua`:
 | Super+Shift+Return | promote to master |
 | Super+Shift+V, Super+W, Super+V | float / tile this sheet; tiling on / off; next layout |
 | Super+minus / equal, Super+Shift+minus / equal | master ratio −/+ 0.05, gaps −/+ 2 pt |
-| Super+1…0, Super+Shift+1…0, Super+Alt+1…0 | go to a stack; send a sheet there and follow; send it there and stay |
-| Super+grave, Super+Ctrl+Left / Right (H / L) | the previous stack; the stack before / after |
+| Super+1…0, Super+Shift+1…0, Super+Alt+1…0 | go to a stack (on its home screen); send a sheet there and follow; send it there and stay |
+| Super+Ctrl+1…0 | bring a stack to the screen you are on (`bringworkspace N`), its home now |
+| Super+grave, Super+Ctrl+H / L | the previous stack; the stack before / after |
 | Super+Tab, Super+Shift+Tab | next / previous sheet in tiling order |
 | Super+P, Super+Alt+C, Super+M | pin to every stack, centre, fold |
 | Super+Alt+V, Super+N, Super+C | clipboard, post box, Control Panel |
 | Super+Shift+S, Super+Ctrl+Escape, Super+Escape | snip, lock, log out |
 | Super+Shift+R | read shell.conf again |
+| Super+S, Super+Alt+S | let the scratchpad down / draw it up; send a sheet to it |
+| Super+G, Super+] / Super+[ | make a group / undo it; the next / previous sheet of the group |
+| Super+Shift+P (or Super+U, as in Hyprland), Super+Ctrl+C | pseudotile; the centred master layout |
+| Super+Ctrl+Left / Right / Up / Down | snap: left or right half, third, two thirds; opened out; back |
+| Super+Ctrl+Shift+H J K L | into the group that way |
+| Super+Ctrl+G, Super+Shift+G, Super+Ctrl+Shift+G | out of the group; lock the group in front; lock every group |
+| Super+Ctrl+Return | swap with the master |
+| Super+I, Super+Shift+I | a master more, fewer |
+| Super+O, Super+Shift+O | the master's side: next, previous |
+| Super+Ctrl+R, Super+Shift+B | ratio 1/3, 1/2, 2/3 in turn; even the sheets |
+| Super+comma, Super+Shift+comma | rotate the tiling: next, previous |
+| Super+Ctrl+F | fakefullscreen |
+| Super+backslash, Super+Shift+backslash | the sheet before; one that asked first |
+| Super+Shift+T | over the others |
+| Super+Z, Super+Shift+Z | minimize into the scratchpad; bring the last back |
+
+Super+Ctrl+Left and Right were the stack before and after; they snap now,
+and Super+Ctrl+H and L still go between stacks.
 
 ### Actions
 
@@ -82,17 +331,36 @@ yours always win. The set matches `~/.config/hypr/ronin-binds.lua`:
 `pin`, `center`, `promote`, `tiling on|off|toggle`,
 `layout master|dwindle|columns|monocle|next`, `ratio +0.05|0.6`,
 `gap +2|8`, `focus left|right|up|down`, `move left|right|up|down`,
-`cycle next|prev`, `workspace 1-10|next|prev|previous`,
-`movetoworkspace N`, `movetoworkspacesilent N`, `terminal`, `browser`,
+`cycle next|prev`, `workspace 1-10|next|prev|previous|special`,
+`movetoworkspace N|special`, `movetoworkspacesilent N|special`, `bringworkspace N`, `terminal`, `browser`,
 `files`, `editor`, `drawer`, `shelf`, `console`, `post`, `lock`,
 `logout`, `snip`, `clipboard`, `switcher`, `reload`, `window` (the shoji
 window behind the desk, open or shut), `lightning`, `sound NAME` (a sound
 heard by its name: a chime such as `furin` or `kane`, `notification` for the
-one chosen, or one of the storm's, such as `rain-roof` or `thunder-near`).
+one chosen, or one of the storm's, such as `rain-roof` or `thunder-near`),
+`pseudo`,
+`togglespecial`, `togglegroup`, `changegroupactive f|b`,
+`layout centered`, `button [super+]left|right|middle [down|up|click|click N]`
+(a mouse button, pressed as if those keys were held: for scripts and tests;
+`click 2` is a double click, `click 3` and `click 4` more, each 90 ms after
+the one before by the events' times),
+`moveintogroup DIR`, `moveoutofgroup [DIR]`, `lockgroups|lockactivegroup
+lock|unlock|toggle`, `snap DIR`, `addmaster`, `removemaster`,
+`orientation left|top|right|bottom|center|next|prev`, `ratio cycle`,
+`balance`, `rotate next|prev`, `fakefullscreen`, `fullscreen 1`,
+`focuscurrentorlast`, `focusurgentorlast`, `bringactivetotop`, `minimize`,
+`restorelast`.
 
 Hyprland's names are accepted where they mean the same thing:
 `killactive`, `togglefloating`, `movefocus`, `movewindow`, `swapwindow`,
-`togglesplit`, `splitratio`, `exit`, `cyclenext`, `swapmaster`, and others.
+`togglesplit`, `splitratio`, `exit`, `cyclenext`, `cycleprev`, `swapmaster`,
+`togglespecialworkspace`, `pseudotile`, `alterzorder top`, `unminimize`,
+and others. `layoutmsg` takes `mfact N`, `mfact exact N`, `mfact cycle`,
+`swapwithmaster`, `togglesplit`, `cyclenext`, `cycleprev`, `addmaster`,
+`removemaster`, `rollnext`, `rollprev`, `swapnext`, `swapprev`,
+`orientationleft|top|right|bottom|center`,
+`orientationnext|prev`, or a layout. (`minimize` was an old name for `fold`;
+it is the scratchpad's now.)
 
 ## desk-ctl
 
@@ -112,11 +380,20 @@ running. A bad action prints why on stderr.
 | key | values | default |
 | --- | --- | --- |
 | `tiling` | `yes`, `no` | `no` |
-| `tiling_layout` | `master`, `dwindle`, `columns`, `monocle` | `master` |
+| `tiling_layout` | `master`, `dwindle`, `columns`, `monocle`, `centered` | `master` |
 | `tiling_ratio` | `0.1` … `0.9` | `0.55` |
-| `tiling_gap` | points, `0` … `64` | `6` |
+| `tiling_gap` | points, `0` … `64`: both gaps | `6` |
+| `tiling_gap_inner` | points between sheets | `6` |
+| `tiling_gap_outer` | points round the edge of the screen | `6` |
+| `smart_gaps` | `yes`, `no`: no gap round a sheet alone | `no` |
+| `rule` (`windowrule`, `windowrulev2`) | `MATCH , EFFECTS` (repeatable, at most 48) | |
+| `bindm` | `MODS, mouse:272\|273, movewindow\|resizewindow\|none` | Super+left, Super+right with `bind_defaults = redronin` |
 | `workspaces_wrap` | `yes`, `no` (whether next from 10 goes to 1) | `yes` |
 | `bind_defaults` | `desk`, `redronin` | `desk` |
+| `heading_double_click` | `maximize`, `fold`, `none` | `none` (preset: `maximize`) |
+| `double_click_ms` | `100` … `2000`, or `system` | `system` (GTK's, else 400) |
+| `double_click_distance` | pixels, `0` … `64` | `6` |
+| `float_snap` | `corners`, `halves`, `none` | `halves` (preset: `corners`) |
 | `bind` | `KEYS ACTION` (repeatable) | |
 
 ## The Red Ronin look
@@ -184,11 +461,23 @@ brown or dark stain.
   action and bind parsing, and the keys.
 - `tests/redronin/run.sh` builds this tree in Docker, starts a headless desk
   with real `foot` windows, drives it with `desk-ctl`, checks the JSON and
-  takes screenshots into `out/redronin/`. `run.sh layershell` does the
+  takes screenshots into `out/redronin/`. The tiling checks also use
+  `rr-tile-client` (tests/redronin/tile-client.c, built, never installed):
+  a bare xdg window that opens a parented dialog on SIGUSR1 and goes off
+  the screen and back (the same xdg_toplevel) on SIGUSR2; `rr-tile-client
+  TITLE ssd` asks for the desk's own frame, so its heading can be double
+  clicked. `run.sh layershell` does the
   same with waybar and fuzzel installed from Debian.
 
 ## Known limits
 
+- The scratchpad comes down from above its screen's top edge: on a screen
+  laid out under another, its sheets pass over the lower edge of the one
+  above on the way.
+- `smart_gaps` takes away the gap only; the sheet's paper margin stays.
+- A double tap on a touchscreen is checked by hand, not by the headless
+  tests (they have no fingers); it goes the same way as a click.
+- Orientation counts in `master` only; `dwindle` and `columns` have none.
 - Stacks are global across screens.
 - There is no on-screen stack indicator yet; use `desk-ctl query`.
 - The traced room is cached per wood, not per wood colour: after changing a

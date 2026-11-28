@@ -2780,7 +2780,12 @@ static void shadow_sync_body(struct desk_shadow *sh, struct wlr_scene_tree *tree
 			wlr_scene_node_set_position(&sh->node->node, 0, 0);
 			sh->node->node.data = NULL;
 		} else {
-			double k = sh->slip ? 0.5 : 1.0;
+			/* rr/glitch: and a large sheet's, all blur too, as a dialog's:
+			 * drawn whole for every sheet the tiling moved, a window opening
+			 * or closing among three others stood the desk still 40 to
+			 * 117 ms (2026-11-28, 2560x1440); the scene stretches it, and
+			 * the corner's look under it (paint_scene_buffer) does too */
+			double k = sh->slip || (long)w * h > 640L * 480L ? 0.5 : 1.0;
 			struct desk_buf *buffer = buf_create((int)ceil((w + pad * 2) * k),
 				(int)ceil((h + pad * 2) * k));
 			cairo_scale(buffer->cr, k, k);

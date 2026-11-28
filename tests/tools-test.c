@@ -132,8 +132,27 @@ int main(int argc, char **argv)
 	CHECK(tools_power_key(&pw, XKB_KEY_r, 0.5, &chosen) == TOOLS_STAMPED
 		&& chosen == TOOLS_PW_REBOOT, "R again stamps it");
 	tools_power_init(&pw);
-	CHECK(tools_power_key(&pw, XKB_KEY_s, 0.0, &chosen) == TOOLS_CHOSEN
-		&& chosen == TOOLS_PW_SUSPEND, "S suspends at once");
+	chosen = -1;
+	CHECK(tools_power_key(&pw, XKB_KEY_s, 0.0, &chosen) == TOOLS_REDRAW && chosen == -1
+		&& pw.armed == TOOLS_PW_SUSPEND, "S arms suspend: it waits for a second press too");
+	CHECK(tools_power_key(&pw, XKB_KEY_s, 0.6, &chosen) == TOOLS_STAMPED
+		&& chosen == TOOLS_PW_SUSPEND, "S again suspends");
+	CHECK(tools_power_confirmed(TOOLS_PW_SUSPEND) && !tools_power_confirmed(TOOLS_PW_LOCK),
+		"suspend is confirmed, lock is not");
+	/* a double click, or a bouncing key, is one press, not two */
+	tools_power_init(&pw);
+	chosen = -1;
+	tools_power_press(&pw, TOOLS_PW_POWEROFF, 5.0, &chosen);
+	CHECK(tools_power_press(&pw, TOOLS_PW_POWEROFF, 5.08, &chosen) == TOOLS_KEEP && chosen == -1
+		&& pw.armed == TOOLS_PW_POWEROFF && pw.stamped == -1,
+		"two clicks 80 ms apart do not fire (still armed)");
+	tools_power_init(&pw);
+	pw.sel = TOOLS_PW_REBOOT;
+	tools_power_key(&pw, XKB_KEY_Return, 7.0, &chosen);
+	CHECK(tools_power_key(&pw, XKB_KEY_Return, 7.0 + TOOLS_ARM_GAP_S - 0.01, &chosen) == TOOLS_KEEP
+		&& pw.stamped == -1, "Enter bouncing inside the gap does not fire");
+	CHECK(tools_power_key(&pw, XKB_KEY_Return, 7.6, &chosen) == TOOLS_STAMPED
+		&& chosen == TOOLS_PW_REBOOT, "a second Enter 0.6 s on fires");
 	/* the pointer: on each slip, between them, and off the tray */
 	for (double pt = 1.0; pt <= 2.0; pt += 1.0) {
 		int w, h;
@@ -158,7 +177,7 @@ int main(int argc, char **argv)
 	CHECK(tools_power_press(&pw, TOOLS_PW_LOGOUT, 0.0, &chosen) == TOOLS_REDRAW,
 		"a click on log out arms it");
 	CHECK(pw.armed_by == TOOLS_BY_POINTER, "a click arms by the pointer");
-	CHECK(tools_power_press(&pw, TOOLS_PW_LOGOUT, 0.3, &chosen) == TOOLS_STAMPED,
+	CHECK(tools_power_press(&pw, TOOLS_PW_LOGOUT, 0.6, &chosen) == TOOLS_STAMPED,
 		"a second click stamps it");
 
 	/* ---- the key scroll ---- */

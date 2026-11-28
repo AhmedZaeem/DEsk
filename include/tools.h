@@ -54,8 +54,13 @@ double desk_contrast(const double a[3], const double b[3]);
 #define TOOLS_OSD_HOLD_S 1.40      /* the slip stays this long after the last key */
 #define TOOLS_NOTICE_HOLD_S 3.20   /* ... and a result (where a picture went) this long: it is read */
 #define TOOLS_ARM_S 4.0            /* a destructive choice waits this long for its second press */
+#define TOOLS_ARM_GAP_S 0.4        /* ... but not one sooner: a double click or a bouncing key is one press */
 #define TOOLS_FIRE_S 0.26          /* the stamp seen, then it is done */
 double tools_ease_out(double t);   /* exponential out, 0..1 -> 0..1 */
+
+/* The power tray, the slips' holds and the arming are timed by the clock
+ * on the wall (wm.c: real_sec), not the desk's motion clock, which runs a
+ * hundred times fast in 2D: they measure reading time, not motion. */
 
 /* What a key or a press came to. */
 enum tools_res {
@@ -81,6 +86,8 @@ struct tools_power_state {
 	double stamped_at;
 };
 bool tools_power_destructive(int choice);
+/* whether it waits for a second press: the destructive ones, and Suspend */
+bool tools_power_confirmed(int choice);
 const char *tools_power_name(int choice);      /* "lock", "logout", ... (desk-ctl) */
 void tools_power_init(struct tools_power_state *s);
 enum tools_res tools_power_key(struct tools_power_state *s, uint32_t keysym, double now,

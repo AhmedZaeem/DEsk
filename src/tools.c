@@ -86,6 +86,13 @@ double tools_ease_out(double t)
 #define T_LEAD 16.5
 #define T_TITLE 20.5
 #define T_GLYPH 30.0
+/* the hint size in pixels: never under 11.5 px, where a point is about a
+ * pixel (1366x768) and 10.5 px of a mincho's hairlines would be lost */
+#define T_HINT_MIN_PX 11.5
+static double hint_px(double pt)
+{
+	return fmax(T_HINT * pt, T_HINT_MIN_PX);
+}
 
 /* ---- drawing helpers -------------------------------------------------- */
 
@@ -307,6 +314,11 @@ bool tools_power_destructive(int c)
 	return c == TOOLS_PW_LOGOUT || c == TOOLS_PW_REBOOT || c == TOOLS_PW_POWEROFF;
 }
 
+bool tools_power_confirmed(int c)
+{
+	return tools_power_destructive(c) || c == TOOLS_PW_SUSPEND;
+}
+
 const char *tools_power_name(int c)
 {
 	return c >= 0 && c < TOOLS_PW_N ? PW[c].name : "?";
@@ -326,9 +338,12 @@ enum tools_res tools_power_press(struct tools_power_state *s, int idx, double no
 		return TOOLS_KEEP;
 	}
 	s->sel = idx;
-	if (!tools_power_destructive(idx)) {
+	if (!tools_power_confirmed(idx)) {
 		*chosen = idx;
 		return TOOLS_CHOSEN;
+	}
+	if (s->armed == idx && now - s->armed_at < TOOLS_ARM_GAP_S) {
+		return TOOLS_KEEP;   /* a double click or a key's bounce: the same press */
 	}
 	if (s->armed == idx && now - s->armed_at < TOOLS_ARM_S) {
 		s->stamped = idx;
@@ -481,7 +496,7 @@ void tools_power_draw(cairo_t *cr, double pt, const struct tools_power_state *s)
 			cairo_stroke(cr);
 		}
 		/* its key, in brass ink, in the corner */
-		text_at(cr, PW[i].key, tx + tw - 12.0 * pt, ty + 22.0 * pt, T_HINT * pt, true,
+		text_at(cr, PW[i].key, tx + tw - 12.0 * pt, ty + 22.0 * pt, hint_px(pt), true,
 			p->brass_ink, 1.0, 1, 0);
 		if (armed) {
 			/* waiting for the second press: the seal's outline, ready */
@@ -499,7 +514,7 @@ void tools_power_draw(cairo_t *cr, double pt, const struct tools_power_state *s)
 		text_at(cr, PW[i].label, cx, ty + 96.0 * pt, T_BODY * pt, i == s->sel, p->sumi, 1.0, 0,
 			tw - 12.0 * pt);
 		if (armed) {
-			text_at(cr, "press again", cx, ty + 114.0 * pt, T_HINT * pt, false, p->vermilion, 1.0,
+			text_at(cr, "press again", cx, ty + 114.0 * pt, hint_px(pt), false, p->vermilion, 1.0,
 				0, tw - 10.0 * pt);
 		}
 	}
@@ -524,7 +539,7 @@ void tools_power_draw(cairo_t *cr, double pt, const struct tools_power_state *s)
 		snprintf(hint, sizeof hint,
 			"\xE2\x86\x90 \xE2\x86\x92  choose        Enter  select        Esc  cancel");
 	}
-	text_at(cr, hint, w * 0.5, h - 14.0 * pt, T_HINT * pt, false, p->brass, 1.0, 0,
+	text_at(cr, hint, w * 0.5, h - 14.0 * pt, hint_px(pt), false, p->brass, 1.0, 0,
 		w - 2 * PW_PAD * pt);
 }
 
@@ -1132,7 +1147,7 @@ void tools_keys_draw(cairo_t *cr, double pt, int w, int h, struct tools_keys_sta
 	int m = tools_keys_matching(s);
 	char count[64];
 	snprintf(count, sizeof count, "%d %s", m, m == 1 ? "bind" : "binds");
-	double cw = text_at(cr, count, x1, top + 18.0 * pt, T_HINT * pt, false, p->sumi_soft, 1.0, 1, 0);
+	double cw = text_at(cr, count, x1, top + 18.0 * pt, hint_px(pt), false, p->sumi_soft, 1.0, 1, 0);
 	/* the search line: what is typed, on a ruled line */
 	double sx1 = x1 - cw - 20.0 * pt, sx0 = fmax(x0 + tw + 48.0 * pt, sx1 - 300.0 * pt);
 	cairo_move_to(cr, sx0, top + 23.0 * pt);
@@ -1220,12 +1235,12 @@ void tools_keys_draw(cairo_t *cr, double pt, int w, int h, struct tools_keys_sta
 	text_at(cr, s->query[0]
 		? "Backspace  edit        \xE2\x86\x90 \xE2\x86\x92  unroll        Esc  clear the search"
 		: "Type to search        \xE2\x86\x90 \xE2\x86\x92  unroll        Esc  close",
-		x0, fy, T_HINT * pt, false, p->brass_ink, 1.0, -1, 0);
+		x0, fy, hint_px(pt), false, p->brass_ink, 1.0, -1, 0);
 	if (cols > shown) {
 		char pos[64];
 		snprintf(pos, sizeof pos, "columns %d\xE2\x80\x93%d of %d", s->col + 1,
 			s->col + shown < cols ? s->col + shown : cols, cols);
-		text_at(cr, pos, x1, fy, T_HINT * pt, false, p->brass_ink, 1.0, 1, 0);
+		text_at(cr, pos, x1, fy, hint_px(pt), false, p->brass_ink, 1.0, 1, 0);
 	}
 }
 
@@ -1267,7 +1282,7 @@ void tools_osd_draw(cairo_t *cr, double pt, const struct tools_osd *o)
 	}
 	if (o->none) {
 		text_at(cr, k == TOOLS_OSD_VOLUME ? "No sound device to turn" : "No backlight to turn",
-			lx, y + 49.0 * pt, T_HINT * pt + 1.0 * pt, false, p->sumi_soft, 1.0, -1, rx - lx);
+			lx, y + 49.0 * pt, hint_px(pt) + 1.0 * pt, false, p->sumi_soft, 1.0, -1, rx - lx);
 		return;
 	}
 	char val[32];
@@ -1328,7 +1343,7 @@ void tools_rec_draw(cairo_t *cr, double pt, int secs)
 	} else {
 		snprintf(t, sizeof t, "%d:%02d", secs / 60, secs % 60);
 	}
-	text_at(cr, "Recording", x + 48.0 * pt, y + 18.0 * pt, T_HINT * pt, false, p->sumi_soft, 1.0,
+	text_at(cr, "Recording", x + 48.0 * pt, y + 18.0 * pt, hint_px(pt), false, p->sumi_soft, 1.0,
 		-1, 0);
 	text_at(cr, t, x + 48.0 * pt, y + 36.0 * pt, T_LEAD * pt, true, p->sumi, 1.0, -1, 0);
 	cairo_move_to(cr, x + 118.5 * pt, y + 9.0 * pt);
@@ -1337,7 +1352,7 @@ void tools_rec_draw(cairo_t *cr, double pt, int secs)
 	cairo_set_line_width(cr, 1.0);
 	cairo_stroke(cr);
 	text_at(cr, "Stop", x + 149.0 * pt, y + 22.0 * pt, T_BODY * pt, true, p->sumi, 1.0, 0, 0);
-	text_at(cr, "Print", x + 149.0 * pt, y + 36.0 * pt, T_HINT * pt - 0.5 * pt, false,
+	text_at(cr, "Print", x + 149.0 * pt, y + 36.0 * pt, hint_px(pt) - 0.5 * pt, false,
 		p->brass_ink, 1.0, 0, 0);
 }
 
@@ -1348,9 +1363,10 @@ void tools_rec_draw(cairo_t *cr, double pt, int secs)
 static void tag_lay(cairo_t *cr, const char *title, const char *app, double pt, double max_w,
 	bool current, double *w)
 {
-	double lead = (current ? 34.0 : 14.0) * pt;
+	(void)current;
+	double lead = 40.0 * pt;   /* the seal's column, or the program's letter */
 	double tw = fmax(text_w(cr, title && *title ? title : app, T_BODY * pt, true),
-		text_w(cr, app, T_HINT * pt, false));
+		text_w(cr, app, hint_px(pt), false));
 	*w = fmin(max_w, lead + tw + 16.0 * pt);
 	*w = fmax(*w, fmin(max_w, 120.0 * pt));
 }
@@ -1369,6 +1385,10 @@ void tools_tag_size(const char *title, const char *app, double pt, double max_w,
 	*h = (int)ceil(TAG_H * pt) + *pad * 2;
 }
 
+/* A name slip in the tools' dress, like the quiet slip: a column at the
+ * left for the 今 hanko (the window you were on) or, on the others, the
+ * program's letter in ink; a hairline; then the title in bold sumi and the
+ * program in thinner ink, on a ruled line. */
 void tools_tag_draw(cairo_t *cr, const char *title, const char *app, double pt, double max_w,
 	bool current)
 {
@@ -1376,19 +1396,57 @@ void tools_tag_draw(cairo_t *cr, const char *title, const char *app, double pt, 
 	double tw;
 	tag_lay(cr, title, app, pt, max_w, true, &tw);
 	double pad = ceil(10.0 * pt), h = TAG_H * pt;
-	shadow(cr, pad, pad, tw, h, 1.5 * pt, 2.0 * pt, 8.0 * pt, 0.45);
+	shadow(cr, pad, pad, tw, h, 1.5 * pt, 2.0 * pt, 8.0 * pt, 0.5);
 	washi(cr, pad, pad, tw, h, 1.5 * pt, pt, 0x7A6u);
-	double lx = pad + (current ? 34.0 : 14.0) * pt;
+	double col = 40.0 * pt, cx = pad + col * 0.5, cy = pad + h * 0.5;
 	if (current) {
 		/* the window you were on: 今, "now" */
-		seal(cr, pad + 18.0 * pt, pad + h * 0.5, 18.0 * pt, "\xE4\xBB\x8A", -0.05, false, pt);
+		seal(cr, cx, cy, 22.0 * pt, "\xE4\xBB\x8A", -0.05, false, pt);
+	} else {
+		/* the program's letter, brushed in sumi */
+		const char *src = app && *app ? app : title && *title ? title : "?";
+		char letter[8] = "";
+		unsigned char c0 = (unsigned char)src[0];
+		int n = c0 >= 0xF0 ? 4 : c0 >= 0xE0 ? 3 : c0 >= 0xC0 ? 2 : 1;
+		snprintf(letter, sizeof letter, "%.*s", n, src);
+		if (n == 1) {
+			letter[0] = (char)toupper(c0);
+		}
+		face(cr, letter, T_LEAD * pt + 2.0 * pt, true);
+		cairo_text_extents_t e;
+		cairo_text_extents(cr, letter, &e);
+		ink(cr, p->sumi, 1.0);
+		cairo_move_to(cr, round(cx - e.x_bearing - e.width * 0.5),
+			round(cy - e.y_bearing - e.height * 0.5));
+		cairo_show_text(cr, letter);
 	}
+	/* a hairline between the column and the words */
+	cairo_move_to(cr, round(pad + col) + 0.5, pad + 9.0 * pt);
+	cairo_line_to(cr, round(pad + col) + 0.5, pad + h - 9.0 * pt);
+	ink(cr, p->sumi, 0.22);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
+	double lx = pad + col + 10.0 * pt, rx = pad + tw - 10.0 * pt;
 	const char *t = title && *title ? title : app;
-	text_at(cr, t, lx, pad + 21.0 * pt, T_BODY * pt, true, p->sumi, 1.0, -1,
-		pad + tw - lx - 10.0 * pt);
-	if (title && *title && app && *app && strcmp(title, app)) {
-		text_at(cr, app, lx, pad + 37.0 * pt, T_HINT * pt, false, p->sumi_soft, 1.0, -1,
-			pad + tw - lx - 10.0 * pt);
+	bool two = title && *title && app && *app && strcmp(title, app);
+	text_at(cr, t, lx, pad + (two ? 21.0 : 28.0) * pt, T_BODY * pt, true, p->sumi, 1.0, -1,
+		rx - lx);
+	if (two) {
+		/* ruled under the title, as a line of a ledger */
+		cairo_move_to(cr, lx, round(pad + 26.0 * pt) + 0.5);
+		cairo_line_to(cr, rx, round(pad + 26.0 * pt) + 0.5);
+		ink(cr, p->sumi, 0.12);
+		cairo_set_line_width(cr, 1.0);
+		cairo_stroke(cr);
+		text_at(cr, app, lx, pad + 39.0 * pt, hint_px(pt), false, p->sumi_soft, 1.0, -1,
+			rx - lx);
+	}
+	if (current) {
+		/* and framed in ink, as the tray's chosen slip is */
+		rrect(cr, pad + 3.0 * pt, pad + 3.0 * pt, tw - 6.0 * pt, h - 6.0 * pt, 1.0 * pt);
+		ink(cr, p->sumi, 0.9);
+		cairo_set_line_width(cr, 1.25 * pt);
+		cairo_stroke(cr);
 	}
 }
 
@@ -1453,7 +1511,7 @@ void tools_snip_bar_draw(cairo_t *cr, double pt, int mode, bool ready, bool can_
 		bool on = i == mode;
 		text_at(cr, MODE[i], bx + bw * 0.5, y + 25.0 * pt, T_BODY * pt, on,
 			on ? p->sumi : p->sumi_soft, 1.0, 0, bw - 8.0 * pt);
-		text_at(cr, KEY[i], bx + bw * 0.5, y + 42.0 * pt, T_HINT * pt, false, p->brass_ink, 1.0, 0,
+		text_at(cr, KEY[i], bx + bw * 0.5, y + 42.0 * pt, hint_px(pt), false, p->brass_ink, 1.0, 0,
 			0);
 		if (on) {
 			cairo_rectangle(cr, bx + 14.0 * pt, y + h - 4.0 * pt, bw - 28.0 * pt, 2.0 * pt);
@@ -1482,7 +1540,7 @@ void tools_snip_bar_draw(cairo_t *cr, double pt, int mode, bool ready, bool can_
 	}
 	text_at(cr, "Take", bx + bw * 0.5, y + 26.0 * pt, T_BODY * pt, true,
 		ready ? p->washi : p->sumi_soft, 1.0, 0, 0);
-	text_at(cr, "Enter", bx + bw * 0.5, y + 40.0 * pt, T_HINT * pt - 1.0 * pt, false,
+	text_at(cr, "Enter", bx + bw * 0.5, y + 40.0 * pt, hint_px(pt) - 1.0 * pt, false,
 		ready ? p->washi : p->brass_ink, 1.0, 0, 0);
 	sb_box(4, pt, &bx, &bw);
 	rrect(cr, bx + 4.0 * pt, y + 8.0 * pt, bw - 8.0 * pt, h - 16.0 * pt, 1.5 * pt);
@@ -1491,7 +1549,7 @@ void tools_snip_bar_draw(cairo_t *cr, double pt, int mode, bool ready, bool can_
 	cairo_stroke(cr);
 	text_at(cr, "Record", bx + bw * 0.5, y + 26.0 * pt, T_BODY * pt, true,
 		can_record && ready ? p->vermilion : p->sumi_soft, 1.0, 0, 0);
-	text_at(cr, "Shift Enter", bx + bw * 0.5, y + 40.0 * pt, T_HINT * pt - 1.0 * pt, false,
+	text_at(cr, "Shift Enter", bx + bw * 0.5, y + 40.0 * pt, hint_px(pt) - 1.0 * pt, false,
 		p->brass_ink, 1.0, 0, 0);
 }
 

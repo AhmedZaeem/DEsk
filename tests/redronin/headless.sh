@@ -10,6 +10,8 @@ fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 
 export XDG_RUNTIME_DIR=/tmp/xdg XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/desk-cache
 export WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland LANG=C.UTF-8
+# never the machine's power: every request only a line in the log (src/power.c)
+export DESK_TEST_NO_POWER=1
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/desk" "$XDG_CACHE_HOME" /out
 chmod 700 "$XDG_RUNTIME_DIR"
 cat > "$XDG_CONFIG_HOME/desk/shell.conf" <<'EOF'
@@ -231,5 +233,9 @@ fi
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk.log | grep -q '^0$' && pass "no crash in the log" || fail "crash in log"
+# the study's tools again in 2D graphics, where the motion clock runs fast:
+# the arming and the slips' holds are reading time (tools-2d.sh)
+sh /work/tests/redronin/tools-2d.sh /out
+fails=$((fails + $?))
 echo "== $fails failed"
 exit "$fails"

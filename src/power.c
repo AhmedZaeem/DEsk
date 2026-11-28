@@ -26,14 +26,31 @@
 
 static const char *const POWER_VERB[] = { "PowerOff", "Reboot", "Suspend" };
 
+/* A desk being tried asks for nothing: DESK_POWER_DRY, or DESK_TEST_NO_POWER
+ * (the test harnesses'), which a real desktop session (DESK_SESSION=1)
+ * ignores, as it ignores every test variable. The one set, or NULL. */
+static const char *power_dry_why(void)
+{
+	const char *dry = getenv("DESK_POWER_DRY"), *test = getenv("DESK_TEST_NO_POWER");
+	const char *session = getenv("DESK_SESSION");
+	bool desktop_session = session && !strcmp(session, "1");
+	if (dry && *dry) {
+		return "DESK_POWER_DRY";
+	}
+	if (test && *test && !desktop_session) {
+		return "DESK_TEST_NO_POWER";
+	}
+	return NULL;
+}
+
 /* a desk being tried: what it would ask for, said */
 static bool power_dry(enum desk_power what)
 {
-	const char *dry = getenv("DESK_POWER_DRY");
-	if (!dry || !*dry) {
+	const char *why = power_dry_why();
+	if (!why) {
 		return false;
 	}
-	fprintf(stderr, "power: would ask logind to %s (DESK_POWER_DRY)\n", POWER_VERB[what]);
+	fprintf(stderr, "power: would ask logind to %s (%s)\n", POWER_VERB[what], why);
 	return true;
 }
 
@@ -100,12 +117,12 @@ int desk_power_saver(void)
 /* (a desk being tried says what it would have set the profile to, and sets nothing) */
 static bool power_dry_profile(bool on)
 {
-	const char *dry = getenv("DESK_POWER_DRY");
-	if (!dry || !*dry) {
+	const char *why = power_dry_why();
+	if (!why) {
 		return false;
 	}
-	fprintf(stderr, "power: would set the power profile to %s (DESK_POWER_DRY)\n",
-		on ? "power-saver" : "balanced");
+	fprintf(stderr, "power: would set the power profile to %s (%s)\n",
+		on ? "power-saver" : "balanced", why);
 	return true;
 }
 

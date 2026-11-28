@@ -9,9 +9,12 @@ desk for a moment and taken away again. None of them is a generic dialog.
 The code is `src/tools.c` (drawing and state, no wlroots) and the block
 marked `the study's tools` in `src/wm.c` (scene, keys, pointer,
 `desk-ctl tool`). `tests/tools-test.c` checks contrast, the power tray's
-two-press rule and the key scroll's search. `tests/tools-help.sh` checks
-that `desk-ctl help` describes every action. `tests/redronin/headless.sh`
-drives the tools on a running desk.
+two-press rule (with its 0.4 s gap) and the key scroll's search.
+`tests/tools-help.sh` checks that `desk-ctl help` describes every action.
+`tests/redronin/headless.sh` drives the tools on a running desk, and then
+runs `tests/redronin/tools-2d.sh`, which does it again in 2D graphics
+(see Motion). `tests/redronin/film-host.sh` makes the checks the Docker
+image cannot: a film and pictures on the host's GPU (GLES).
 
 They draw only in Red Ronin's look (`ui_style = redronin`). In DEsk's own
 look the camera snip and `desk-power-menu` are unchanged. `desk-ctl tool`
@@ -72,7 +75,9 @@ the tools redraw. `tests/tools-test.c` holds every text pairing to WCAG AA
 
 There is one face: the desk's print mincho (`DESK_FONT_PRINT`, Noto Serif
 and Noto Serif CJK JP). The scale steps by 1.25: hint 10.5 pt, body 13,
-lead 16.5, title 20.5. The power slips' characters are 30. Weight carries
+lead 16.5, title 20.5. The power slips' characters are 30. A hint is never
+drawn under 11.5 px: at 1366×768, where a point is about a pixel, 10.5 px of
+a mincho's hairlines would break up. Weight carries
 the hierarchy and size changes rarely. Spacing sits on a 4-point grid,
 groups are tight, and there is more space above a heading than below it.
 Every size is in points, so a tool is the same physical size at 1366×768
@@ -89,6 +94,15 @@ Each element gets one motion, takes 150–250 ms, and never bounces.
 | Recording seal | opacity, 180 ms | opacity, 140 ms |
 | Quiet slip | opacity, 180 ms, once | 1.4 s after the last key, by opacity. A repeat key only changes its words |
 | Result slip (the snip's *Saved to …*) | the quiet slip's | 3.2 s after it came, by opacity: a folder name is read, not glanced at |
+
+Holding and arming are not motion. A slip's hold (1.4 s, 3.2 s) and the
+power tray's arming (4 s, and the 0.4 s gap) are reading time, so they run
+on the wall's clock. Only the comings and goings above run on the desk's
+motion clock, which in 2D graphics runs a hundred times fast so that every
+animation is as good as off. A slip in 2D still stays for 1.4 s, and the
+tray in 2D still waits 4 s for the second press. `tools-2d.sh` checks both.
+While a slip is held or a choice armed, nothing is drawn: one timer asks for
+a frame when the hold or the arming ends.
 
 Nothing moves and fades on the same curve, and no two animations drive one
 property. Nothing pulses: the recording seal is lit, not blinking. A
@@ -108,14 +122,17 @@ Restart, 終 Power off. Each slip shows its letter (L O S R P) in brass.
 Space, a letter or a click chooses a slip. Escape or a click off the tray
 cancels.
 
-Lock and Suspend happen at once. Log out, Restart and Power off are
-destructive. The first press arms the slip: its border goes vermilion,
+Lock happens at once. Log out, Restart and Power off are destructive, and
+Suspend leaves the work where it lies, so these four wait for a second
+press. The first press arms the slip: its border goes vermilion,
 "press again" appears under it, and the tray asks for the second press
 the way the first was made: *Enter again to restart*, *R or Enter again
 to restart* after the letter, *Click again to restart* after a click,
-each followed by *· Esc keeps you here*. A second press of the same slip within
-4 s stamps the hanko on it, and the action runs about 260 ms later, once
-the stamp has been seen. Moving away disarms the slip. Once the stamp is
+each followed by *· Esc keeps you here*. A second press of the same slip from
+0.4 s to 4 s after the first stamps the hanko on it, and the action runs
+about 260 ms later, once the stamp has been seen. A press sooner than 0.4 s
+is the same press (a double click, or a key that bounced): it does nothing,
+and the slip stays armed. Moving away disarms the slip. Once the stamp is
 down, nothing can take it back.
 
 ### Snip (Print, Super+Shift+S, `desk-ctl do snip`)
@@ -159,7 +176,9 @@ is used as before.
 `tests/redronin/film-clean.sh FILM X Y W H` checks this: it counts the
 seal's vermilion in the seal's box of the film's last frame. `desk-ctl
 tool state` gives the box while recording (`rec_seal_at`, `rec_box`).
-headless.sh runs it wherever recording works. Checked live at 1920×1080
+headless.sh runs it wherever recording works: `tests/redronin/run.sh` adds
+ffmpeg to the runtime image in a small image of its own
+(`desk:baseline-film`, made once). `film-host.sh` runs it on the host's GPU. Checked live at 1920×1080
 and 1366×768: 0 vermilion pixels in the film, 663 on the screen. The
 desk's own clock display still shows its red dot and counter in the film,
 as it always has; that is part of the room, not a tool.
@@ -176,10 +195,12 @@ pointer.
 
 ### Switcher (Alt+Tab)
 
-The sheets spread out as before. Each sheet carries a washi name slip with
-the window's own title (in bold, shortened with an ellipsis) and the
-program under it in thinner ink. The window you were on carries a small
-今 ("now") hanko. The slips are sized in points, at least the
+The sheets spread out as before. Each sheet carries a washi name slip in
+the quiet slip's dress: a column at the left, a hairline, then the window's
+own title in bold sumi (shortened with an ellipsis), ruled under like a
+ledger line, and the program under it in thinner ink. The column holds the
+program's letter brushed in sumi, or, on the window you were on, a 今
+("now") hanko, and that slip is framed in ink as the tray's chosen slip is. The slips are sized in points, at least the
 desk's UI scale, and may grow to about 240 pt (or 30% of the screen) before
 the title is shortened, so they stay readable on a crowded screen.
 
@@ -188,7 +209,10 @@ the title is shortened, so they stay readable on a crowded screen.
 A hanging scroll on two dark rollers, laid out in columns. The title reads
 *Keys* with a 鍵 seal, and a ruled search line has a count of binds. The
 binds come from the same source as `desk-ctl binds`, the binds in force
-from shell.conf and the defaults, plus the desk's own Alt+Tab and Print.
+from shell.conf and the defaults, plus the desk's own keys as they are in
+force: Alt+Tab where no bind has it, Print (which the desk takes before any
+bind, so a bind of Print is left out: it never runs), and Super+/ itself.
+In Red Ronin's look Super+/ opens the scroll wherever no bind has the key.
 Each bind is described in words (*Move window right*, *Super + Shift +
 L*) under its group's kanji: 窓 Windows, 並 Tiling, 段 Workspaces, 面
 Screens, 具 Programs, 系 System. Super+1…0 collapse to one row. Binds
@@ -217,7 +241,15 @@ opens and drives the tools: `power`, `keys`, `snip`, `switcher`,
 `key NAME`, `type TEXT`, `taken LINE` (desk-screenshot's report, for the
 snip's slip) and `state` (JSON: what is open, the power tray's choice and
 arming, the key scroll's groups and matches, the snip's area, whether the
-slip and the seal are up, and the last notice).
+slip and the seal are up, and the notice on the slip while it is up).
+
+Closing a tool gives the pointer back to the window under it at once, so a
+scroll straight after works there.
+
+A desk under test never reaches the machine's power. `DESK_POWER_DRY=1`, or
+`DESK_TEST_NO_POWER=1` (set by the test harnesses), turns every power
+request into a line in the log. A real desktop session (`DESK_SESSION=1`)
+ignores `DESK_TEST_NO_POWER`.
 
 ## Not redrawn
 

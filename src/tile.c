@@ -442,6 +442,7 @@ static const char *const ACT_NAMES[TILE_ACT_COUNT] = {
 	[TILE_ACT_MINIMIZE] = "minimize",
 	[TILE_ACT_RESTORE_LAST] = "restorelast",
 	[TILE_ACT_SWAP_NEXT] = "swapnext",
+	[TILE_ACT_BRING_WS] = "bringworkspace",
 };
 
 /* rr/tiling: the master's side by name (orientation, layoutmsg orientationX) */
@@ -754,6 +755,7 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 			/* rr/tiling */
 			{ "togglespecialworkspace", TILE_ACT_SPECIAL }, { "scratchpad", TILE_ACT_SPECIAL },
 			{ "special", TILE_ACT_SPECIAL }, { "pseudotile", TILE_ACT_PSEUDO },
+			{ "focusworkspaceoncurrentmonitor", TILE_ACT_BRING_WS },
 			{ "group", TILE_ACT_GROUP }, { "groupnext", TILE_ACT_GROUP_ACTIVE },
 			{ "snapwindow", TILE_ACT_SNAP }, { "unminimise", TILE_ACT_RESTORE_LAST },
 			{ "minimise", TILE_ACT_MINIMIZE }, { "lockgroup", TILE_ACT_LOCK_GROUP },
@@ -1014,6 +1016,7 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 	case TILE_ACT_WORKSPACE:
 	case TILE_ACT_TO_WORKSPACE:
 	case TILE_ACT_TO_WORKSPACE_SILENT:
+	case TILE_ACT_BRING_WS:
 		if (!ws_arg(arg, &out->arg)) {
 			say(err, errn, "a workspace: 1 to 10, next, prev, previous or special, not \"%s\"",
 				arg);
@@ -1489,6 +1492,7 @@ void tile_bind_format(const struct tile_bind *b, char *out, size_t n)
 	case TILE_ACT_WORKSPACE:
 	case TILE_ACT_TO_WORKSPACE:
 	case TILE_ACT_TO_WORKSPACE_SILENT:
+	case TILE_ACT_BRING_WS:
 		if (a->arg == TILE_WS_SPECIAL) {
 			snprintf(act, sizeof act, "%s special", tile_act_name(a->act));
 		} else if (a->arg > 0) {
@@ -1728,6 +1732,7 @@ void tile_binds_redronin(struct tile_conf *c)
 			{ "SUPER+", "workspace" },
 			{ "SUPER+SHIFT+", "movetoworkspace" },
 			{ "SUPER+ALT+", "movetoworkspacesilent" },
+			{ "SUPER+CTRL+", "bringworkspace" },   /* rr/tiling */
 		};
 		for (size_t r = 0; r < sizeof ROW / sizeof ROW[0]; r++) {
 			snprintf(keys, sizeof keys, "%s%s", ROW[r].mod, k);

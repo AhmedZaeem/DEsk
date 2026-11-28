@@ -537,6 +537,10 @@ struct desk_toplevel {
 	 * before, to be as they were when the stack comes back */
 	bool ws_hidden, ws_had_tree, ws_had_sheet;
 	bool ws_auto;   /* new: its stack is the one of the screen it turns up on */
+	/* rr/tiling: taken in hand from this screen: put down on another, it is
+	 * in that one's stack (only compared, never looked into) */
+	bool ws_follow;
+	const struct wlr_output *ws_follow_from;
 	struct wlr_scene_tree *ws_sheet_tree;
 	/* ---- rr/tiling ---- */
 	bool rules_pending;       /* come up: shell.conf's rules not yet looked at */
@@ -1974,6 +1978,9 @@ struct desk_server {
 	bool tile_flip;              /* the tiling turned a quarter (split) */
 	/* ---- rr/tiling ---- */
 	int ws_lay[TILE_WS_SPECIAL + 1];   /* each stack's own layout + 1 (0: tile_layout) */
+	/* rr/tiling: each stack's home, the screen (by connector) it was last
+	 * shown on: Super+N shows a stack with sheets in it there, not here */
+	char ws_home[TILE_WS_SPECIAL + 1][32];
 	double ws_rat[TILE_WS_SPECIAL + 1];   /* and ratio (0: tile_ratio) */
 	double tile_gap_out_pt;      /* the gap round the edge (tile_gap_pt between) */
 	bool special_shown;          /* the scratchpad let down */
@@ -1981,6 +1988,9 @@ struct desk_server {
 	bool ctl_mods_on;            /* desk-ctl's button: these held, not the keyboard's */
 	uint32_t ctl_mods;
 	bool mouse_drag, mouse_from_tiled, mouse_ratio;   /* bindm: Super and a button */
+	/* rr/tiling: a tiled sheet lifted by a plain drag (its heading, or the
+	 * program's own): let go, it goes back into the tiling */
+	bool lift_plain;
 	uint32_t mouse_btn;
 	double mr_x, mr_y;           /* where the split was last pulled from */
 	unsigned gid_seq, g_ord_seq;
@@ -15577,6 +15587,7 @@ static void reset_cursor_mode(struct desk_server *server)
 		slide_end(server);
 	}
 	drag_feedback_end(server);   /* rr/tiling: no drop shown, no place */
+	server->lift_plain = false;
 	server->cursor_mode = DESK_CUR_PASSTHROUGH;
 	server->grabbed = NULL;
 }
@@ -16428,18 +16439,31 @@ static void fullscreen_layer_order(struct desk_server *server)
  * paper's coordinates) that is no longer on screen out -- the sheet was
  * taken to another screen meanwhile, as its stack is (ws_bring) -- moved to
  * where it was on its own screen, onto out, and kept on it */
-static void box_keep_on(struct desk_server *server, int *x, int *y, int w, int h,
-	struct wlr_output *out)
+/* iw, ih are the inner size (the frame's lw, th besides), made smaller to
+ * fit a smaller screen -- not below 200 by 120, as opened out */
+static void box_keep_on(struct desk_server *server, int *x, int *y, int *iw, int *ih,
+	int lw, int th, struct wlr_output *out)
 {
+	int w = *iw + lw, h = *ih + th;
 	struct wlr_output *at = screen_at(server, *x + w * 0.5 + server->desk_dx,
 		*y + h * 0.5 + server->desk_dy + server->win_dy);
 	if (!out || !at || at == out) {
 		return;
 	}
 	struct wlr_box fb = screen_area(server, at), tb = screen_area(server, out);
+	if (w > tb.width) {
+		int mw = *iw < 200 ? *iw : 200;
+		*iw = tb.width - lw > mw ? tb.width - lw : mw;
+		w = *iw + lw;
+	}
+	if (h > tb.height) {
+		int mh = *ih < 120 ? *ih : 120;
+		*ih = tb.height - th > mh ? tb.height - th : mh;
+		h = *ih + th;
+	}
 	int nx = tb.x + (*x - fb.x), ny = tb.y + (*y - fb.y);
-	nx = w <= tb.width && nx + w > tb.x + tb.width ? tb.x + tb.width - w : nx;
-	ny = h <= tb.height && ny + h > tb.y + tb.height ? tb.y + tb.height - h : ny;
+	nx = nx + w > tb.x + tb.width ? tb.x + tb.width - w : nx;
+	ny = ny + h > tb.y + tb.height ? tb.y + tb.height - h : ny;
 	*x = nx < tb.x ? tb.x : nx;
 	*y = ny < tb.y ? tb.y : ny;
 }
@@ -16480,7 +16504,10 @@ static void view_set_fullscreen(struct desk_toplevel *view, bool on)
 		{
 			int l, t, r, b;
 			view_insets(view, &l, &t, &r, &b);
-			box_keep_on(server, &view->fs_x, &view->fs_y, w + l + r, h + t + b, out);
+			box_keep_on(server, &view->fs_x, &view->fs_y, &view->fs_inner_w,
+				&view->fs_inner_h, l + r, t + b, out);
+			w = view->fs_inner_w;
+			h = view->fs_inner_h;
 		}
 		if (view->maximized) {
 			/* opened out: to all of its screen's desk again, whatever size
@@ -16560,8 +16587,8 @@ static void view_toggle_max_now(struct desk_toplevel *view)
 	} else {
 		view_set_maximized(view, false);
 		/* rr/tiling: closed up on the screen it is opened out on */
-		box_keep_on(view->server, &view->saved_x, &view->saved_y,
-			view->saved_inner_w + l + r, view->saved_inner_h + t + b, out);
+		box_keep_on(view->server, &view->saved_x, &view->saved_y, &view->saved_inner_w,
+			&view->saved_inner_h, l + r, t + b, out);
 		wlr_scene_node_set_position(&view->scene_tree->node, view->saved_x,
 			work_clamp_y(view->server, view->saved_x + (view->saved_inner_w + l + r) / 2,
 				view->saved_y));
@@ -18297,8 +18324,8 @@ static void view_toggle_max(struct desk_toplevel *view)
 	if (view->maximized && !view->ua_on) {
 		int l, t, r, b;
 		view_insets(view, &l, &t, &r, &b);
-		box_keep_on(server, &view->saved_x, &view->saved_y, view->saved_inner_w + l + r,
-			view->saved_inner_h + t + b, view_screen(view));
+		box_keep_on(server, &view->saved_x, &view->saved_y, &view->saved_inner_w,
+			&view->saved_inner_h, l + r, t + b, view_screen(view));
 	}
 	if (view_toggle_max_turn(view)) {
 		return;   /* rr/tiling */
@@ -21942,23 +21969,25 @@ static void begin_interactive(struct desk_toplevel *toplevel, enum desk_cursor_m
 		/* taken in hand on its way onto a half: there at once */
 		view_sizing_stop(toplevel);
 	}
-	/* pulled bigger or smaller by an edge: out of the tiling, floating at
-	 * the size it is pulled to ("laying the sheets out") */
-	if (mode == DESK_CUR_RESIZE && toplevel->tiled) {
-		toplevel->tiled = false;
-		toplevel->floating = true;
-		toplevel->tile_was_set = false;
-		server->tile_sig = 0;
-	}
+	/* rr/tiling: pulled bigger or smaller by an edge, a tiled sheet leaves
+	 * the tiling -- but only once the hand has really pulled it
+	 * (process_cursor_resize): a click on its edge to give it the keys, a
+	 * press that moves a pixel or two, leave it where it is */
 	server->grabbed = toplevel;
 	server->cursor_mode = mode;
+	server->move_from_x = server->cursor->x;
+	server->move_from_y = server->cursor->y;
+	server->lift_plain = false;
 	if (mode == DESK_CUR_MOVE) {
 		/* rr/tiling: put down on another screen, it is in the stack that
 		 * screen shows (tile_tick, once it is down) -- as Hyprland has a
 		 * window dragged to another monitor -- not left in the stack it
 		 * came from, to vanish when that one's screen shows another and
 		 * be taken back to it when it comes again */
-		toplevel->ws_auto = true;
+		if (toplevel->ws != TILE_WS_SPECIAL) {
+			toplevel->ws_follow = true;
+			toplevel->ws_follow_from = view_screen(toplevel);
+		}
 		server->grab_x = server->cursor->x - toplevel->scene_tree->node.x;
 		server->grab_y = server->cursor->y - toplevel->scene_tree->node.y;
 		server->move_from_x = server->cursor->x;
@@ -24397,14 +24426,25 @@ static bool tile_declines_max(struct desk_toplevel *v, bool want)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	double now = (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 	bool coming_up = v->mapped_at <= 0.0 || now - v->mapped_at < 2.0;
+	/* rr/tiling: and a tiled sheet is the tiling's: a program asking for it
+	 * opened out later is told no as well (the maximise key opens it out) */
+	coming_up = coming_up || v->tiled;
 	return want && coming_up && !v->maximized && v->server->tiling && !v->floating && !v->pinned
 		&& !v->unmanaged && !view_thing(v) && !tile_dialog(v)
 		&& !view_refuses(v, THING_NO_HALF);
 }
 
+static bool tile_held(const struct desk_toplevel *v)
+{
+	/* rr/tiling: lifted by a plain drag, its tile kept for it (where the hand
+	 * has it: on the screen it is over) until it is let go */
+	return v->server->lift_plain && v->server->grabbed == v
+		&& v->server->cursor_mode == DESK_CUR_MOVE;
+}
+
 static bool tile_takes(struct desk_toplevel *v, struct wlr_output *out)
 {
-	if (!v->scene_tree || v->unmanaged || v->ime_popup || v->floating || v->pinned
+	if (!v->scene_tree || v->unmanaged || v->ime_popup || (v->floating && !tile_held(v)) || v->pinned
 		|| v->ws_hidden || !tile_ws_here(v) || v->sheet.phase != SHEET_IDLE || v->sheet.in_drawer
 		|| v->fullscreen || v->maximized || v->above || view_thing(v) || v->ua_on
 		|| view_refuses(v, THING_NO_HALF) || !v->scene_tree->node.enabled) {
@@ -24503,7 +24543,7 @@ static void tile_tick(struct desk_server *server)
 		}
 		struct desk_toplevel *nv;
 		wl_list_for_each(nv, &server->toplevels, link) {
-			if (!nv->ws_auto || !nv->scene_tree || nv->outer_w <= 0) {
+			if ((!nv->ws_auto && !nv->ws_follow) || !nv->scene_tree || nv->outer_w <= 0) {
 				continue;
 			}
 			/* rr/tiling: in the hand still, or on its way to where it was
@@ -24511,10 +24551,17 @@ static void tile_tick(struct desk_server *server)
 			if ((server->grabbed == nv && server->cursor_mode == DESK_CUR_MOVE) || nv->sz_glide) {
 				continue;
 			}
-			nv->ws_auto = false;
 			struct wlr_output *at = view_screen(nv);
+			/* (moved: only put down on another screen than it was taken
+			 * from, and never out of the scratchpad) */
+			bool moved = nv->ws_follow && !nv->ws_auto;
+			nv->ws_auto = nv->ws_follow = false;
+			if (moved && (at == nv->ws_follow_from || nv->ws == TILE_WS_SPECIAL)) {
+				continue;
+			}
 			struct desk_output *ao = at ? desk_output_of(server, at) : NULL;
-			if (ao && ao->ws >= 1 && !nv->pinned && !nv->sheet.in_drawer && nv->ws != ao->ws) {
+			if (ao && ao->ws >= 1 && !nv->pinned && !nv->sheet.in_drawer && nv->ws != ao->ws
+					&& nv->ws != TILE_WS_SPECIAL) {
 				nv->ws = ao->ws;
 				server->tile_sig = 0;
 			}
@@ -24640,6 +24687,9 @@ static void tile_tick(struct desk_server *server)
 			for (int i = 0; i < c; i++) {
 				v = list[at + i];
 				v->tile_mark = true;
+				if (tile_held(v)) {
+					continue;   /* (in the hand: its tile is kept empty for it) */
+				}
 				if (!v->tiled) {
 					if (!v->tile_was_set) {
 						v->tile_was = tile_box_of(v);
@@ -24664,6 +24714,16 @@ static void tile_tick(struct desk_server *server)
 	wl_list_for_each(v, &server->toplevels, link) {
 		if (v->tiled && !v->tile_mark) {
 			v->tiled = false;
+			/* rr/tiling: said, but for a stack put out of sight */
+			const char *why = !v->scene_tree ? NULL : v->fullscreen ? "the whole screen"
+				: v->maximized || v->ua_on ? "opened out" : v->sheet.phase != SHEET_IDLE ? "folded"
+				: v->floating ? "floating" : v->pinned ? "pinned"
+				: v->ws_hidden || !tile_ws_here(v) || !v->scene_tree->node.enabled ? NULL
+				: v->ws == TILE_WS_SPECIAL ? "the scratchpad" : v->gid && !v->g_front ? "a tab behind"
+				: "out of its tile";
+			if (why) {
+				wlr_log(WLR_INFO, "%s out of the tiling for now: %s", view_title(v), why);
+			}
 		}
 	}
 	wlr_log(WLR_DEBUG, "tiling: %d sheets laid out on %d screens", n, nout);
@@ -25162,6 +25222,63 @@ static struct desk_output *ws_rule_out(struct desk_server *server, int n)
 	return NULL;
 }
 
+/* ---- rr/tiling: each stack's home screen ----
+ *
+ * A stack with sheets in it lives on a screen of its own: the one it was
+ * last shown on (or shell.conf's workspace_screen gives it). Super+N shows
+ * it there, not on the screen the pointer is on; an empty stack opens
+ * where you are, and is at home there. bringworkspace N takes one to the
+ * screen you are on, and makes it at home there. Its home unplugged, it
+ * opens where you are, and goes home again once that is back. */
+static void ws_home_set(struct desk_server *server, int n, const struct desk_output *o)
+{
+	if (n >= 1 && n <= TILE_WS_MAX && o && o->wlr_output) {
+		snprintf(server->ws_home[n], sizeof server->ws_home[n], "%s", o->wlr_output->name);
+	}
+}
+
+static bool ws_empty(struct desk_server *server, int n)
+{
+	struct desk_toplevel *v;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (v->ws == n && v->scene_tree && !v->unmanaged && !v->ime_popup && !v->pinned
+			&& !v->sheet.in_drawer) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* the screen stack n is at home on, if it is plugged in; with no home
+ * yet, the one its sheets lie on (sent there unseen), made its home */
+static struct desk_output *ws_home_out(struct desk_server *server, int n)
+{
+	if (n < 1 || n > TILE_WS_MAX) {
+		return NULL;
+	}
+	struct desk_output *o;
+	if (server->ws_home[n][0]) {
+		wl_list_for_each(o, &server->outputs, link) {
+			if (ws_screen_ok(o) && !strcmp(o->wlr_output->name, server->ws_home[n])) {
+				return o;
+			}
+		}
+		return NULL;
+	}
+	struct desk_toplevel *v;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (v->ws == n && v->scene_tree && !v->unmanaged && !v->pinned && !v->sheet.in_drawer) {
+			struct wlr_output *at = view_screen(v);
+			o = at ? desk_output_of(server, at) : NULL;
+			if (o && ws_screen_ok(o)) {
+				ws_home_set(server, n, o);
+				return o;
+			}
+		}
+	}
+	return NULL;
+}
+
 /* A screen with no stack yet (just plugged in, or the desk starting):
  * the stack a rule gives it, else the lowest that is neither shown nor
  * promised to another screen that is plugged in. */
@@ -25200,6 +25317,9 @@ static void ws_screens_assign(struct desk_server *server)
 			}
 		}
 		o->ws_back = o->ws;
+		if (o->ws >= 1 && !server->ws_home[o->ws][0]) {
+			ws_home_set(server, o->ws, o);   /* rr/tiling */
+		}
 	}
 }
 
@@ -25218,6 +25338,12 @@ static void ws_bring(struct desk_server *server, int n, struct desk_output *to)
 		if (!from || from == to->wlr_output) {
 			continue;
 		}
+		/* rr/tiling: opening out or closing up: there at once, so that it
+		 * is opened out (or closed up) on the screen it comes to, not
+		 * left to land where it was going on the one it leaves */
+		if (v->ua_on) {
+			view_unfold_finish(v);
+		}
 		struct wlr_box fb = screen_area(server, from), b = tile_box_of(v);
 		struct wlr_box fl, tl;
 		wlr_output_layout_get_box(server->output_layout, from, &fl);
@@ -25225,15 +25351,19 @@ static void ws_bring(struct desk_server *server, int n, struct desk_output *to)
 		if (v->fullscreen || v->maximized || v->sheet.phase != SHEET_IDLE) {
 			/* rr/tiling: what it goes back to (from the whole screen, or
 			 * opened out) comes with it, where it was on its screen */
+			/* (the frame it has off the whole screen: none while on it) */
 			int l, t, r, bt;
+			bool full = v->fullscreen;
+			v->fullscreen = false;
 			view_insets(v, &l, &t, &r, &bt);
+			v->fullscreen = full;
 			if (v->fullscreen) {
-				box_keep_on(server, &v->fs_x, &v->fs_y, v->fs_inner_w + l + r,
-					v->fs_inner_h + t + bt, to->wlr_output);
+				box_keep_on(server, &v->fs_x, &v->fs_y, &v->fs_inner_w, &v->fs_inner_h,
+					l + r, t + bt, to->wlr_output);
 			}
 			if (v->maximized) {
-				box_keep_on(server, &v->saved_x, &v->saved_y, v->saved_inner_w + l + r,
-					v->saved_inner_h + t + bt, to->wlr_output);
+				box_keep_on(server, &v->saved_x, &v->saved_y, &v->saved_inner_w,
+					&v->saved_inner_h, l + r, t + bt, to->wlr_output);
 			}
 			/* rr/tiling: and on the whole screen, or opened out, it is all
 			 * of the screen it has come to, not the size the other was */
@@ -25267,7 +25397,15 @@ static void ws_bring(struct desk_server *server, int n, struct desk_output *to)
 		int x = tb.x + (b.x - fb.x), y = tb.y + (b.y - fb.y);
 		x = x + w > tb.x + tb.width ? tb.x + tb.width - w : x < tb.x ? tb.x : x;
 		y = y + h > tb.y + tb.height ? tb.y + tb.height - h : y < tb.y ? tb.y : y;
-		tile_put(v, (struct wlr_box){ x, y, w, h });
+		if (v->tiled || !v->floating || v->ws_hidden) {
+			/* rr/tiling: a tiled one (or one to be, coming out of sight)
+			 * there at once, to be laid out in the tiling of the screen it
+			 * has come to (gliding, it would still be on the other's, and
+			 * be laid out there again) */
+			view_place_now(v, (struct wlr_box){ x, y, w, h });
+		} else {
+			tile_put(v, (struct wlr_box){ x, y, w, h });
+		}
 	}
 	server->tile_sig = 0;
 }
@@ -25315,11 +25453,21 @@ static bool ws_go(struct desk_server *server, int n)
 			server_schedule_frames(server);
 			return true;
 		}
+		/* rr/tiling: where shell.conf says; else, with sheets in it, its
+		 * home -- here only when it is empty, or its home is unplugged */
 		struct desk_output *to = ws_rule_out(server, n);
+		bool away = false;
+		if (!to && !ws_empty(server, n)) {
+			to = ws_home_out(server, n);
+			away = !to && server->ws_home[n][0];
+		}
 		to = to ? to : fo;
 		wst_start(server, n > to->ws ? 1 : -1, to->wlr_output);
 		to->ws_back = to->ws;
 		to->ws = n;
+		if (!away) {
+			ws_home_set(server, n, to);
+		}
 		ws_bring(server, n, to);
 		server->ws_back = server->ws;
 		server->ws = n;
@@ -25355,6 +25503,57 @@ static bool ws_go(struct desk_server *server, int n)
 	snd_at(server, DESK_SND_SHEET_TAKE, server->cursor->x, 0.5);
 	clock_publish(server);
 	wlr_log(WLR_INFO, "the desk is at stack %d (from %d)", n, server->ws_back);
+	server_schedule_frames(server);
+	return true;
+}
+
+/* rr/tiling: bringworkspace N -- stack N shown on the screen the pointer is
+ * on, wherever it was (taken from the screen showing it, which is given
+ * this one's in its place), and at home here now */
+static bool ws_bring_here(struct desk_server *server, int n)
+{
+	n = ws_resolve(server, n);
+	if (n < 1 || n > TILE_WS_MAX) {
+		return false;
+	}
+	if (!server->conf.tile.ws_per_screen) {
+		return ws_go(server, n);
+	}
+	ws_screens_assign(server);
+	struct desk_output *fo = ws_focus_out(server);
+	if (!fo) {
+		return false;
+	}
+	struct desk_output *shown = ws_showing(server, n);
+	ws_home_set(server, n, fo);
+	if (shown == fo) {
+		return true;
+	}
+	int old = fo->ws;
+	wst_start(server, n > old ? 1 : -1, fo->wlr_output);
+	fo->ws_back = old;
+	fo->ws = n;
+	ws_bring(server, n, fo);
+	if (shown) {
+		shown->ws_back = n;
+		shown->ws = old;
+		if (old >= 1) {
+			ws_home_set(server, old, shown);
+			ws_bring(server, old, shown);
+		}
+	}
+	server->ws_back = server->ws;
+	server->ws = n;
+	ws_enforce(server);
+	server->tile_sig = 0;
+	struct desk_toplevel *f = view_of_surface(server, server->seat->keyboard_state.focused_surface);
+	if (!f || !tile_ws_here(f) || view_screen(f) != fo->wlr_output) {
+		ws_focus_screen(server, fo);
+	}
+	snd_at(server, DESK_SND_SHEET_TAKE, server->cursor->x, 0.5);
+	clock_publish(server);
+	wlr_log(WLR_INFO, "%s brought stack %d here (from %s)", fo->wlr_output->name, n,
+		shown ? shown->wlr_output->name : "out of sight");
 	server_schedule_frames(server);
 	return true;
 }
@@ -25405,6 +25604,11 @@ static bool ws_send(struct desk_server *server, int n, bool follow)
 	}
 	if (v->ws == n && !v->pinned) {
 		return true;
+	}
+	/* rr/tiling: an empty stack is at home where its first sheet comes from */
+	if (server->conf.tile.ws_per_screen && ws_empty(server, n) && !ws_showing(server, n)) {
+		struct wlr_output *at = view_screen(v);
+		ws_home_set(server, n, at ? desk_output_of(server, at) : NULL);
 	}
 	v->ws = n;
 	v->ws_auto = false;
@@ -26189,6 +26393,9 @@ static bool tile_do(struct desk_server *server, const struct tile_action *a, cha
 	case TILE_ACT_WORKSPACE:
 		ws_go(server, a->arg);
 		return true;
+	case TILE_ACT_BRING_WS:
+		ok = a->arg != TILE_WS_SPECIAL && ws_bring_here(server, a->arg);
+		break;
 	case TILE_ACT_TO_WORKSPACE:
 	case TILE_ACT_TO_WORKSPACE_SILENT:
 		ok = at_desk && ws_send(server, a->arg, a->act == TILE_ACT_TO_WORKSPACE);
@@ -26275,7 +26482,8 @@ static bool tile_do(struct desk_server *server, const struct tile_action *a, cha
 			}
 			focus_toplevel(v);
 			server->tile_sig = 0;
-			wlr_log(WLR_INFO, "%s %s", view_title(v), v->floating ? "floats" : "tiles");
+			wlr_log(WLR_INFO, "%s %s", view_title(v), v->floating
+				? "leaves the tiling: floated (float)" : "tiles");
 			break;
 		case TILE_ACT_PIN:
 			v->pinned = !v->pinned;
@@ -26560,6 +26768,21 @@ static int ctl_readable(int fd, uint32_t mask, void *data)
 			char bl[TILE_CMD_MAX + 128];
 			tile_bind_format(&tc->binds[i], bl, sizeof bl);
 			fprintf(f, "%s\n", bl);
+		}
+	} else if (!strncmp(cmd, "unplug ", 7)) {
+		/* rr/tiling, for tests: a headless screen taken away, as a real one
+		 * is unplugged (only a headless one: never a real screen) */
+		struct desk_output *o, *hit = NULL;
+		wl_list_for_each(o, &c->server->outputs, link) {
+			if (!strcmp(o->wlr_output->name, cmd + 7) && wlr_output_is_headless(o->wlr_output)) {
+				hit = o;
+			}
+		}
+		if (hit) {
+			wlr_output_destroy(hit->wlr_output);
+			fprintf(f, "ok\n");
+		} else {
+			fprintf(f, "error: no headless screen called \"%s\"\n", cmd + 7);
 		}
 	} else if (!strncmp(cmd, "do ", 3)) {
 		struct tile_action a;
@@ -33720,6 +33943,10 @@ static bool pointer_held(struct desk_server *server, uint32_t time)
 
 static void drag_feedback(struct desk_server *server);   /* rr/tiling */
 
+/* rr/tiling: how far a hand moves a tiled sheet (by its heading, or an edge)
+ * before it is lifted out of the tiling, in pixels */
+#define TILE_LIFT_PX 12.0
+
 static void process_cursor_move(struct desk_server *server)
 {
 	struct desk_toplevel *toplevel = server->grabbed;
@@ -33731,9 +33958,17 @@ static void process_cursor_move(struct desk_server *server)
 			|| fabs(server->cursor->y - server->move_from_y) > 5.0)) {
 		view_half_lift(server, toplevel);
 	}
-	if (toplevel->tiled && (fabs(server->cursor->x - server->move_from_x) > 5.0
-			|| fabs(server->cursor->y - server->move_from_y) > 5.0)) {
+	/* rr/tiling: a tiled sheet is lifted only by a drag, not by the jitter
+	 * of a hand clicking its heading */
+	if (toplevel->tiled && fabs(server->cursor->x - server->move_from_x) <= TILE_LIFT_PX
+			&& fabs(server->cursor->y - server->move_from_y) <= TILE_LIFT_PX) {
+		return;   /* (not lifted yet: it does not move in its tile either) */
+	}
+	if (toplevel->tiled) {
+		server->lift_plain = !server->mouse_drag;
 		tile_lift(server, toplevel);
+		wlr_log(WLR_INFO, "%s leaves the tiling: lifted by %s", view_title(toplevel),
+			server->lift_plain ? "a drag (back into it when let go)" : "a Super drag");
 	}
 	int x = (int)(server->cursor->x - server->grab_x);
 	wlr_scene_node_set_position(&toplevel->scene_tree->node, x,
@@ -33752,6 +33987,19 @@ static void process_cursor_resize(struct desk_server *server)
 	struct desk_toplevel *toplevel = server->grabbed;
 	if (!toplevel->scene_tree) {
 		return;
+	}
+	/* rr/tiling: a tiled sheet pulled by an edge: out of the tiling once it
+	 * is really pulled, floating at the size it is pulled to */
+	if (toplevel->tiled && !server->mouse_ratio) {
+		if (fabs(server->cursor->x - server->move_from_x) <= TILE_LIFT_PX
+				&& fabs(server->cursor->y - server->move_from_y) <= TILE_LIFT_PX) {
+			return;
+		}
+		toplevel->tiled = false;
+		toplevel->floating = true;
+		toplevel->tile_was_set = false;
+		toplevel->server->tile_sig = 0;
+		wlr_log(WLR_INFO, "%s leaves the tiling: pulled to a size by an edge", view_title(toplevel));
 	}
 	if (server->mouse_ratio) {
 		mouse_ratio_motion(server);   /* rr/tiling: the split, not the sheet */
@@ -34243,6 +34491,7 @@ static void server_cursor_motion_absolute(struct wl_listener *listener, void *da
 
 /* A button: a mouse's, or what a finger has come to mean (fingers). */
 static bool mouse_drop(struct desk_server *server, uint32_t button);   /* rr/tiling */
+static void tile_plain_drop(struct desk_server *server);   /* rr/tiling */
 static struct desk_toplevel *mouse_drop_target(struct desk_server *server);
 static void mouse_drag_end(struct desk_server *server);
 static void pointer_button(struct desk_server *server, struct wlr_pointer_button_event *event)
@@ -34364,7 +34613,7 @@ static void pointer_button(struct desk_server *server, struct wlr_pointer_button
 				view_peek(server->grabbed);
 			}
 			if (!swapped) {
-				move_release(server);
+				tile_plain_drop(server);   /* (move_release, and back into the tiling) */
 			}
 		}
 		if (server->mouse_drag && (event->button == server->mouse_btn || !server->buttons_down)) {
@@ -37761,6 +38010,41 @@ static bool mouse_drop(struct desk_server *server, uint32_t button)
 	return true;
 }
 
+/* rr/tiling: let go of a tiled sheet lifted by a plain drag: over another
+ * tiled sheet, the two change places; laid at an edge, it is laid there
+ * (move_release); anywhere else it goes back into the tiling, of the
+ * screen it is let go on -- it floats only when asked to (float, a Super
+ * drag, an edge pulled) */
+static void tile_plain_drop(struct desk_server *server)
+{
+	struct desk_toplevel *g = server->grabbed;
+	if (!server->lift_plain || !g || !g->scene_tree || g->tiled) {
+		move_release(server);
+		return;
+	}
+	struct desk_toplevel *hit = mouse_drop_target(server);
+	server->lift_plain = false;
+	if (hit) {
+		unsigned sq = g->tile_seq;
+		g->tile_seq = hit->tile_seq;
+		hit->tile_seq = sq;
+		g->floating = false;
+		server->tile_sig = 0;
+		wlr_log(WLR_INFO, "%s and %s change places", view_title(g), view_title(hit));
+		server_schedule_frames(server);
+		return;
+	}
+	move_release(server);
+	if (!g->half && !g->maximized) {
+		g->floating = false;
+		server->tile_sig = 0;
+		wlr_log(WLR_INFO, "%s let go: back into the tiling", view_title(g));
+		server_schedule_frames(server);
+	} else {
+		wlr_log(WLR_INFO, "%s leaves the tiling: laid at an edge", view_title(g));
+	}
+}
+
 static void mouse_drag_end(struct desk_server *server)
 {
 	server->mouse_drag = false;
@@ -37918,8 +38202,8 @@ static void snap_prev_paint(struct desk_server *server, struct desk_toplevel *g,
 static struct desk_toplevel *mouse_drop_target(struct desk_server *server)
 {
 	struct desk_toplevel *g = server->grabbed;
-	if (!server->mouse_drag || server->cursor_mode != DESK_CUR_MOVE || !g || !g->scene_tree
-		|| !server->mouse_from_tiled || g->tiled) {
+	if (!((server->mouse_drag && server->mouse_from_tiled) || server->lift_plain)
+		|| server->cursor_mode != DESK_CUR_MOVE || !g || !g->scene_tree || g->tiled) {
 		return NULL;
 	}
 	struct desk_toplevel *w;
@@ -39437,6 +39721,11 @@ static void xdg_toplevel_request_resize(struct wl_listener *listener, void *data
 {
 	struct wlr_xdg_toplevel_resize_event *event = data;
 	struct desk_toplevel *toplevel = wl_container_of(listener, toplevel, request_resize);
+	if (toplevel->tiled) {
+		/* rr/tiling: the tiling's size, not the program's to pull */
+		wlr_log(WLR_INFO, "%s asks to be pulled to a size: tiled, it stays", view_title(toplevel));
+		return;
+	}
 	if (!toplevel->ime_popup) {
 		finger_gets_hold(toplevel);
 		begin_interactive(toplevel, DESK_CUR_RESIZE, event->edges);
@@ -40133,6 +40422,13 @@ static void xview_request_configure(struct wl_listener *listener, void *data)
 			return;
 		}
 	}
+	if (view->tiled) {
+		/* rr/tiling: a tiled window is the size of its tile, whatever it asks */
+		int l, t, r, b;
+		view_insets(view, &l, &t, &r, &b);
+		view_set_size(view, view->outer_w - l - r, view->outer_h - t - b);
+		return;
+	}
 	view_set_size(view, ev->width, ev->height);
 }
 
@@ -40174,6 +40470,11 @@ static void xview_request_resize(struct wl_listener *listener, void *data)
 {
 	struct desk_toplevel *view = wl_container_of(listener, view, request_resize);
 	struct wlr_xwayland_resize_event *ev = data;
+	if (xview_on_desk(view) && view->tiled) {
+		/* rr/tiling: the tiling's size, not the program's to pull */
+		wlr_log(WLR_INFO, "%s asks to be pulled to a size: tiled, it stays", view_title(view));
+		return;
+	}
 	if (xview_on_desk(view)) {
 		begin_interactive(view, DESK_CUR_RESIZE, ev->edges);
 	}

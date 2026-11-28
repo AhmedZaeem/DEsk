@@ -18,7 +18,10 @@
  * (set_maximized / unset_maximized) -- as F11 and a browser's maximise
  * button ask. A word "echo" anywhere after the title asks again, on every
  * configure that tells it something new, for the states it was told it
- * has, as Chromium does. */
+ * has, as Chromium does. SIGTTIN asks the desk to move it by the hand
+ * (xdg_toplevel.move), SIGTTOU to pull its bottom right corner
+ * (xdg_toplevel.resize), as a program with its own heading and edges does
+ * when it is pressed on (Electron's, JetBrains'). */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -54,7 +57,8 @@ static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wm_base;
 static int sigpipe[2] = { -1, -1 };
-static volatile sig_atomic_t got_usr1, got_usr2, got_term, got_hup, got_alrm;
+static volatile sig_atomic_t got_usr1, got_usr2, got_term, got_hup, got_alrm, got_ttin, got_ttou;
+static struct wl_seat *seat;
 static bool echo_states;   /* "echo": asks again for what it is told it is */
 
 static void on_signal(int sig)
@@ -67,6 +71,10 @@ static void on_signal(int sig)
 		got_hup = 1;
 	} else if (sig == SIGALRM) {
 		got_alrm = 1;
+	} else if (sig == SIGTTIN) {
+		got_ttin = 1;
+	} else if (sig == SIGTTOU) {
+		got_ttou = 1;
 	} else {
 		got_term = 1;
 	}
@@ -207,6 +215,8 @@ static void reg_global(void *data, struct wl_registry *r, uint32_t name, const c
 	} else if (!strcmp(iface, xdg_wm_base_interface.name)) {
 		wm_base = wl_registry_bind(r, name, &xdg_wm_base_interface, version < 5 ? version : 5);
 		xdg_wm_base_add_listener(wm_base, &base_listener, NULL);
+	} else if (!strcmp(iface, wl_seat_interface.name) && !seat) {
+		seat = wl_registry_bind(r, name, &wl_seat_interface, 1);
 	} else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name)) {
 		deco_mgr = wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
 	}
@@ -263,6 +273,8 @@ int main(int argc, char **argv)
 	sigaction(SIGUSR2, &sa, NULL);
 	sigaction(SIGHUP, &sa, NULL);
 	sigaction(SIGALRM, &sa, NULL);
+	sigaction(SIGTTIN, &sa, NULL);
+	sigaction(SIGTTOU, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 	struct wl_registry *reg = wl_display_get_registry(d);
@@ -291,6 +303,13 @@ int main(int argc, char **argv)
 				xdg_toplevel_set_fullscreen(main_w.top, NULL);
 			}
 		}
+		if (got_ttin && seat) {
+			xdg_toplevel_move(main_w.top, seat, 0);
+		}
+		if (got_ttou && seat) {
+			xdg_toplevel_resize(main_w.top, seat, 0, XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT);
+		}
+		got_ttin = got_ttou = 0;
 		if (got_alrm) {
 			got_alrm = 0;
 			if (main_w.told_max) {

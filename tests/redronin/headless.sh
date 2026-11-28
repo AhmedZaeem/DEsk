@@ -1602,8 +1602,9 @@ grep -q 'policy drop' "$isod/airootfs/etc/nftables.conf" && echo "$pk" | grep -q
 	&& pass "firewall (default deny in), zram, fstrim and a kept, capped journal" \
 	|| fail "ISO hardening: nftables / zram / fstrim / journal missing"
 sk=$isod/airootfs/etc/skel/.config/desk
-cmp -s "$sk/fuzzel.ini" "$isod/../fuzzel.ini" && ! grep -qE 'dolphin|chromium|btop|android-studio' "$sk/shell.conf" \
-	&& [ "$(grep -v '^#' "$sk/shell.conf" | grep -c .)" -eq "$(grep -v '^#' "$isod/../shell.conf" | grep -vcE 'dolphin|chromium|btop|android-studio|^$')" ] \
+# (and its Super+Shift+M fold, which was there because btop had Super+M: Super+M folds again)
+cmp -s "$sk/fuzzel.ini" "$isod/../fuzzel.ini" && ! grep -qE 'dolphin|chromium|btop|android-studio|SUPER\+SHIFT\+M' "$sk/shell.conf" \
+	&& [ "$(grep -v '^#' "$sk/shell.conf" | grep -c .)" -eq "$(grep -v '^#' "$isod/../shell.conf" | grep -vcE 'dolphin|chromium|btop|android-studio|SUPER\+SHIFT\+M fold|^$')" ] \
 	&& pass "the ISO's shell.conf is the workstation's, less the programs it does not ship" \
 	|| fail "ISO skel shell.conf or fuzzel.ini drifted from packaging/redronin"
 # --- end ISO ---

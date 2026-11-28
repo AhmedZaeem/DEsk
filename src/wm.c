@@ -12057,10 +12057,13 @@ static void cab_start(struct desk_server *server)
 	server->cab.focus = -1;
 	server->cc_lever[0] = server->cc_wifi ? 1.0 : 0.0;
 	server->cc_lever[1] = server->cc_bt ? 1.0 : 0.0;
-	wlr_log(WLR_INFO, "console: the drawers ask %s and %s%s",
+	/* (the bus sysbus.c really uses: a test's is ignored in a desktop session) */
+	const char *bus = desk_sysbus_address();
+	wlr_log(WLR_INFO, "console: the drawers ask %s and %s, on %s%s",
 		nm ? "NetworkManager" : "(no bus for NetworkManager)",
 		bz ? "BlueZ" : "(no bus for BlueZ)",
-		getenv("DESK_SYSTEM_BUS_ADDRESS") ? ", on DESK_SYSTEM_BUS_ADDRESS's bus" : "");
+		bus ? bus : "the system bus",
+		desk_sysbus_test_address() ? " (DESK_SYSTEM_BUS_ADDRESS: a test's)" : "");
 }
 /* ==== end rr/console ==== */
 

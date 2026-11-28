@@ -1034,17 +1034,16 @@ static bool tz_key(struct desk_server *server, uint32_t keycode, xkb_keysym_t sy
 		edit_end();
 		return false;
 	}
-	if (T.edit && !released && (mods & WLR_MODIFIER_LOGO)) {
-		repeat_stop();
-		if (edit_key(keycode, sym, mods, false)) {
-			return true;   /* (Super+Q: thrown away) */
-		}
-		/* and on to the binds, the strips' own first */
-	}
 	if (!T.edit) {
 		/* (a new strip and the last one back are binds now, the "note" action: tile.c's
 		 * Super+Shift+N and Super+Alt+N, or shell.conf's own -- desk_tanzaku_note) */
 		return false;
+	}
+	if (!released && (mods & WLR_MODIFIER_LOGO)) {
+		/* Super+Q while writing throws the strip away; any other Super key goes on to
+		 * the binds (asked once: not again below) */
+		repeat_stop();
+		return edit_key(keycode, sym, mods, false);
 	}
 	if (released) {
 		if (sym == T.rep_sym || keycode == T.rep_keycode) {

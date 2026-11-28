@@ -80,6 +80,25 @@ foreach spec : [
     command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'],
   )
 endforeach
+# ---- rr/dialogs: xdg-dialog-v1 (a Wayland window saying it is modal), which
+# this wlroots does not carry: the desk's own, and the xdg-shell interfaces
+# its code refers to (wlroots keeps its own copy to itself) ----
+proto_headers += custom_target('xdg-dialog-v1-protocol.h',
+  input: wp / 'staging/xdg-dialog/xdg-dialog-v1.xml',
+  output: 'xdg-dialog-v1-protocol.h',
+  command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'],
+)
+foreach spec : [
+  ['xdg-dialog-v1', wp / 'staging/xdg-dialog/xdg-dialog-v1.xml'],
+  ['xdg-shell', wp / 'stable/xdg-shell/xdg-shell.xml'],
+]
+  proto_headers += custom_target(spec[0] + '-server-protocol.c',
+    input: spec[1],
+    output: spec[0] + '-server-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
+  )
+endforeach
+# ---- end rr/dialogs ----
 
 draw_sources = ['src/draw.c', 'src/apps.c', 'src/panel.c', 'src/agenda.c', 'src/fonts.c', 'src/i18n.c',
   'src/memo.c', 'src/user.c', 'src/calc.c', 'src/calcart.c', 'src/keyboardart.c', 'src/notebook.c', 'src/nbink.c', 'src/phone.c',
@@ -340,6 +359,7 @@ if wayland_client.found()
   foreach spec : [
     ['xdg-shell', wp / 'stable/xdg-shell/xdg-shell.xml'],
     ['xdg-decoration-unstable-v1', wp / 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml'],
+    ['xdg-dialog-v1', wp / 'staging/xdg-dialog/xdg-dialog-v1.xml'],   # rr/dialogs
   ]
     client_protos += custom_target(spec[0] + '-client-protocol.h',
       input: spec[1],

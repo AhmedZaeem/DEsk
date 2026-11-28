@@ -1131,8 +1131,13 @@ kx=$(( $(fld "$c1" x) - cx )); ky=$(( $(fld "$c1" y) - cy ))
 	|| fail "dialog left behind: window moved $mx,$my, dialog $kx,$ky"
 dq | grep -o '"title":"dpar[a-z]*"' | tail -n 1 | grep -q dpardlg \
 	&& pass "the dialog stays over its window" || fail "dialog under its window: $(dq | grep -o '"title":"dpar[a-z]*"' | tr '\n' ' ')"
-[ "$(dkeys)" = dpardlg ] && pass "the pointer in its window (focus_follows_mouse) leaves the keys with the dialog" \
-	|| fail "keys taken from the dialog by the pointer: $(dkeys)"
+# not modal: the pointer going into its window (focus_follows_mouse) moves
+# the keys there, as into any window
+dd pointer 300 300; sleep 0.5
+c=$(dj dpardlg); dclick $(( $(fld "$c" x) + 60 )) $(( $(fld "$c" y) + 60 ))
+p=$(dj dpar); dd pointer $(( $(fld "$p" x) + 30 )) $(( $(fld "$p" y) + 50 )); sleep 1
+[ "$(dkeys)" = dpar ] && pass "a dialog that is not modal: the pointer into its window takes the keys there" \
+	|| fail "focus_follows_mouse into the window of a dialog that is not modal: keys $(dkeys)"
 # moved by the hand itself, it goes its own way: its window moved again, it stays
 c1=$(dj dpardlg); ddrag $(( $(fld "$c1" x) + 20 )) $(( $(fld "$c1" y) + 12 )) 40 30
 c2=$(dbox dpardlg); p1=$(dj dpar)
@@ -1140,22 +1145,28 @@ ddrag $(( $(fld "$p1" x) + 30 )) $(( $(fld "$p1" y) + 30 )) -60 20
 c3=$(dbox dpardlg); p2=$(dbox dpar)
 [ "$c2" = "$c3" ] && [ "$p2" != "$(fld "$p1" x),$(fld "$p1" y)" ] && pass "a dialog moved by hand stays put as its window moves ($c3)" \
 	|| fail "a dialog moved by hand followed its window: $c2 -> $c3 (window to $p2)"
-# another window takes the keys: the dialog's window loses its ink too
+# the dialog with the keys, then another window takes them: the dialog's
+# window loses its ink too
+c=$(dj dpardlg); dclick $(( $(fld "$c" x) + 60 )) $(( $(fld "$c" y) + 60 ))
+[ "$(dink dpar)" = inked ] && pass "a dialog with the keys: its window keeps its heading inked" \
+	|| fail "dialog's window not inked: $(dink dpar)"
 XDG_RUNTIME_DIR="$d_rt" WAYLAND_DISPLAY="$d_wd" "$tc" dother ssd >/dev/null 2>&1 &
 d_oc=$!; dup dother; sleep 1.5
 [ "$(dkeys)" = dother ] && [ "$(dink dpar)" = plain ] && pass "keys to another window: the dialog's window is not left inked" \
 	|| fail "ink: keys $(dkeys), dpar's paper $(dink dpar)"
 kill $d_oc 2>/dev/null; wait $d_oc 2>/dev/null; sleep 1
-# a dialog of a dialog: its window raised, the deepest comes up on top with the keys
+# a dialog of a dialog; its window clicked: the window has the keys, and
+# its dialogs come up over it, the deepest on top
 c=$(dj dpardlg); dclick $(( $(fld "$c" x) + 60 )) $(( $(fld "$c" y) + 60 ))
 kill -WINCH $d_tc; dup dparsub; sleep 1
 [ "$(dkeys)" = dparsub ] && pass "a dialog's dialog has the keys" || fail "sub dialog keys: $(dkeys)"
 p=$(dj dpar); dclick $(( $(fld "$p" x) + 30 )) $(( $(fld "$p" y) + 50 ))
-[ "$(dtop)" = dparsub ] && [ "$(dkeys)" = dparsub ] \
-	&& pass "its window raised: the dialog's dialog still on top, with the keys" \
-	|| fail "nested: top $(dtop), keys $(dkeys); $(dq | grep -o '"title":"[a-z]*"' | tr '\n' ' ')"
+[ "$(dtop)" = dparsub ] && [ "$(dkeys)" = dpar ] \
+	&& pass "not modal, its window clicked: the window has the keys, the dialogs stay over it" \
+	|| fail "clicked window: top $(dtop), keys $(dkeys); $(dq | grep -o '"title":"[a-z]*"' | tr '\n' ' ')"
 dq | grep -o '"title":"dpar[a-z]*"' | tr '\n' ' ' | grep -q '"dpar" "title":"dpardlg" "title":"dparsub"' \
 	&& pass "stacked window, dialog, dialog's dialog" || fail "stacking: $(dq | grep -o '"title":"dpar[a-z]*"' | tr '\n' ' ')"
+s=$(dj dparsub); dclick $(( $(fld "$s" x) + 60 )) $(( $(fld "$s" y) + 60 ))
 kill -WINCH $d_tc; sleep 1
 [ "$(dkeys)" = dpardlg ] && pass "the dialog's dialog gone: the keys back to the dialog" || fail "after sub: $(dkeys)"
 # closed: the keys back to its window at once, and no paper thrown
@@ -1172,6 +1183,20 @@ ms=$(echo "$m" | sed -n 's/.*after \([0-9]*\).*/\1/p')
 [ -n "$ms" ] && [ "$ms" -lt 50 ] && pass "a menu seen at once: ${m#rr-dialogs: }" || fail "menu: [$m]"
 kill -URG $d_tc; sleep 0.5
 kill $d_tc 2>/dev/null; wait $d_tc 2>/dev/null; sleep 1
+# a modal dialog (xdg-dialog-v1): its window clicked, or the pointer going
+# into it, leaves the keys with the dialog
+dd pointer 300 300; sleep 0.3
+XDG_RUNTIME_DIR="$d_rt" WAYLAND_DISPLAY="$d_wd" "$tc" dmod ssd modal >/dev/null 2>&1 &
+d_md=$!; dup dmod; sleep 1.5
+kill -USR1 $d_md; dup dmoddlg; sleep 1.5
+p=$(dj dmod); dclick $(( $(fld "$p" x) + 30 )) $(( $(fld "$p" y) + 50 ))
+[ "$(dkeys)" = dmoddlg ] && [ "$(dtop)" = dmoddlg ] \
+	&& pass "a modal dialog (xdg-dialog-v1): its window clicked, the dialog keeps the keys" \
+	|| fail "modal: keys $(dkeys), top $(dtop)"
+dd pointer 1900 360; sleep 0.5; dd pointer $(( $(fld "$p" x) + 40 )) $(( $(fld "$p" y) + 60 )); sleep 1
+[ "$(dkeys)" = dmoddlg ] && pass "the pointer into a modal dialog's window leaves it the keys" \
+	|| fail "focus_follows_mouse took the keys from a modal dialog: $(dkeys)"
+kill $d_md 2>/dev/null; wait $d_md 2>/dev/null; sleep 1
 # a transient tiled by a rule is the tiling's: not moved by its window's delta
 dd pointer 300 300; sleep 0.3
 XDG_RUNTIME_DIR="$d_rt" WAYLAND_DISPLAY="$d_wd" "$tc" tq >/dev/null 2>&1 &

@@ -50,6 +50,7 @@
 /* laying sheets out side by side, the stacks, and key binds (Red Ronin) */
 #include "tile.h"
 #include "prof-sample.h"   /* rr/shelf-perf */
+#include "xdg-dialog-v1-protocol.h"   /* rr/dialogs */
 #include <wlr/types/wlr_layer_shell_v1.h>
 /* What a letter is, bus or no bus: without one the box is simply empty. */
 #include "post.h"
@@ -715,6 +716,7 @@ struct desk_toplevel {
 	int dlg_par_x, dlg_par_y;
 	int dlg_x_was, dlg_y_was; /* and where it was itself, after dialogs_tick */
 	bool dlg_unhooked;        /* moved by somebody else since it came: goes its own way */
+	bool dlg_decided, dlg_small;   /* a Wayland transient: small beside its window, as it came */
 	/* ---- end rr/dialogs ---- */
 };
 
@@ -990,7 +992,7 @@ struct desk_server {
 	struct wl_event_source *xwayland_retry;
 	int xwayland_rebuilds;
 	double xwayland_rebuilt_at;
-	uint32_t xatom[16];   /* the window types and states we look at, once X is up */
+	uint32_t xatom[24];   /* the window types and states we look at, once X is up */
 
 	struct wlr_cursor *cursor;
 	struct wlr_xcursor_manager *cursor_mgr;
@@ -15766,6 +15768,7 @@ static void dialogs_raise_over(struct desk_toplevel *p);   /* rr/dialogs */
 static bool view_is_dialog(const struct desk_toplevel *v);
 static int dialog_depth_under(const struct desk_toplevel *d, const struct desk_toplevel *p);
 static void dialog_ink_up(struct desk_toplevel *v);
+static bool view_is_modal(const struct desk_toplevel *v);
 
 void focus_toplevel(struct desk_toplevel *toplevel)
 {
@@ -15808,10 +15811,12 @@ static void focus_toplevel_ex(struct desk_toplevel *toplevel, bool raise)
 		wl_list_insert(&server->toplevels, &toplevel->link);
 		dialogs_raise_over(toplevel);   /* rr/dialogs */
 		views_above_raise(server);
-		/* rr/dialogs: a window with a dialog up has it keep the keys --
-		 * raised, it comes up under its dialog, which has them */
+		/* rr/dialogs: a window with a modal dialog up has it keep the keys
+		 * -- raised, it comes up under its dialog, which has them; a dialog
+		 * that is not modal is raised with it, and the keys are the
+		 * window's */
 		struct desk_toplevel *front = wl_container_of(server->toplevels.next, front, link);
-		if (front != toplevel && !front->going && front->scene_tree && view_is_dialog(front)
+		if (front != toplevel && !front->going && front->scene_tree && view_is_modal(front)
 			&& dialog_depth_under(front, toplevel) > 0 && view_takes_keys(front) && view_surface(front)) {
 			toplevel = front;
 			surface = view_surface(front);
@@ -15916,6 +15921,141 @@ static bool chrome_accepts_f(struct wlr_scene_buffer *buffer, double *sx, double
 	return chrome_accepts(buffer, (int)*sx, (int)*sy);
 }
 
+/* ---- rr/dialogs: xdg-dialog-v1 -------------------------------------------
+ *
+ * A Wayland window says it is modal (GTK 4, Qt 6.8, SDL do: a "Save
+ * changes?" that its window waits on) -- what _NET_WM_STATE_MODAL says on
+ * X. This wlroots carries no xdg-dialog, so the desk keeps its own: one
+ * xdg_dialog_v1 a toplevel, modal or not, inert once the toplevel goes. */
+struct desk_xdg_dialog {
+	struct wl_resource *resource;
+	struct wlr_xdg_toplevel *toplevel;
+	bool modal;
+	struct wl_listener toplevel_destroy;
+	struct wl_list link;
+};
+static struct wl_list g_xdg_dialogs = { &g_xdg_dialogs, &g_xdg_dialogs };
+
+static struct desk_xdg_dialog *xdg_dialog_of(const struct wlr_xdg_toplevel *t)
+{
+	struct desk_xdg_dialog *d;
+	wl_list_for_each(d, &g_xdg_dialogs, link) {
+		if (t && d->toplevel == t) {
+			return d;
+		}
+	}
+	return NULL;
+}
+
+static void xdg_dialog_inert(struct desk_xdg_dialog *d)
+{
+	if (d->toplevel) {
+		wl_list_remove(&d->toplevel_destroy.link);
+		d->toplevel = NULL;
+	}
+}
+
+static void xdg_dialog_toplevel_gone(struct wl_listener *listener, void *data)
+{
+	(void)data;
+	struct desk_xdg_dialog *d = wl_container_of(listener, d, toplevel_destroy);
+	xdg_dialog_inert(d);
+}
+
+static void xdg_dialog_res_destroy(struct wl_resource *resource)
+{
+	struct desk_xdg_dialog *d = wl_resource_get_user_data(resource);
+	if (d) {
+		xdg_dialog_inert(d);
+		wl_list_remove(&d->link);
+		free(d);
+	}
+}
+
+static void xdg_dialog_destroy(struct wl_client *client, struct wl_resource *resource)
+{
+	(void)client;
+	wl_resource_destroy(resource);
+}
+
+static void xdg_dialog_set_modal(struct wl_client *client, struct wl_resource *resource)
+{
+	(void)client;
+	struct desk_xdg_dialog *d = wl_resource_get_user_data(resource);
+	if (d) {
+		d->modal = true;
+	}
+}
+
+static void xdg_dialog_unset_modal(struct wl_client *client, struct wl_resource *resource)
+{
+	(void)client;
+	struct desk_xdg_dialog *d = wl_resource_get_user_data(resource);
+	if (d) {
+		d->modal = false;
+	}
+}
+
+static const struct xdg_dialog_v1_interface xdg_dialog_impl = {
+	.destroy = xdg_dialog_destroy,
+	.set_modal = xdg_dialog_set_modal,
+	.unset_modal = xdg_dialog_unset_modal,
+};
+
+static void xdg_wm_dialog_destroy(struct wl_client *client, struct wl_resource *resource)
+{
+	(void)client;
+	wl_resource_destroy(resource);
+}
+
+static void xdg_wm_dialog_get(struct wl_client *client, struct wl_resource *resource, uint32_t id,
+	struct wl_resource *toplevel_res)
+{
+	struct wlr_xdg_toplevel *t = wlr_xdg_toplevel_from_resource(toplevel_res);
+	struct desk_xdg_dialog *was = xdg_dialog_of(t);
+	if (was) {
+		wl_resource_post_error(resource, XDG_WM_DIALOG_V1_ERROR_ALREADY_USED,
+			"this xdg_toplevel has an xdg_dialog_v1 already");
+		return;
+	}
+	struct desk_xdg_dialog *d = calloc(1, sizeof *d);
+	if (!d) {
+		wl_client_post_no_memory(client);
+		return;
+	}
+	d->resource = wl_resource_create(client, &xdg_dialog_v1_interface,
+		wl_resource_get_version(resource), id);
+	if (!d->resource) {
+		free(d);
+		wl_client_post_no_memory(client);
+		return;
+	}
+	wl_resource_set_implementation(d->resource, &xdg_dialog_impl, d, xdg_dialog_res_destroy);
+	wl_list_insert(&g_xdg_dialogs, &d->link);
+	if (t) {
+		d->toplevel = t;
+		d->toplevel_destroy.notify = xdg_dialog_toplevel_gone;
+		wl_signal_add(&t->events.destroy, &d->toplevel_destroy);
+	}
+}
+
+static const struct xdg_wm_dialog_v1_interface xdg_wm_dialog_impl = {
+	.destroy = xdg_wm_dialog_destroy,
+	.get_xdg_dialog = xdg_wm_dialog_get,
+};
+
+static void xdg_wm_dialog_bind(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+	(void)data;
+	struct wl_resource *r = wl_resource_create(client, &xdg_wm_dialog_v1_interface, (int)version, id);
+	if (!r) {
+		wl_client_post_no_memory(client);
+		return;
+	}
+	wl_resource_set_implementation(r, &xdg_wm_dialog_impl, NULL, NULL);
+}
+/* ---- end rr/dialogs: xdg-dialog-v1 ---- */
+
 /* ---- rr/dialogs: a window's dialogs ------------------------------------
  *
  * A dialog -- a transient (WM_TRANSIENT_FOR, xdg_toplevel.set_parent) or
@@ -15953,6 +16093,24 @@ static struct desk_toplevel *dialog_parent(const struct desk_toplevel *v)
 static bool xview_dialog_type(const struct desk_toplevel *v);
 #endif
 
+/* Modal: its window waits on it, and keeps the keys for it --
+ * _NET_WM_STATE_MODAL, or xdg-dialog-v1's set_modal. Only these take the
+ * keys back from their window (focus_toplevel_ex, dialog_keeps_keys): a
+ * find box, a tool window, a dialog that is not modal is a window of its
+ * own for the keys. */
+static bool view_is_modal(const struct desk_toplevel *v)
+{
+#ifdef DESK_HAVE_XWAYLAND
+	if (v->xsurface) {
+		return v->xsurface->modal;
+	}
+#endif
+	const struct desk_xdg_dialog *d = v->xdg_toplevel ? xdg_dialog_of(v->xdg_toplevel) : NULL;
+	return d && d->modal;
+}
+
+static bool dialog_small_now(const struct desk_toplevel *v);
+
 static bool view_is_dialog(const struct desk_toplevel *v)
 {
 #ifdef DESK_HAVE_XWAYLAND
@@ -15960,6 +16118,18 @@ static bool view_is_dialog(const struct desk_toplevel *v)
 		return v->xsurface->modal || (dialog_parent(v) && xview_dialog_type(v));
 	}
 #endif
+	if (!v->xdg_toplevel || !dialog_parent(v)) {
+		return false;
+	}
+	if (view_is_modal(v)) {
+		return true;
+	}
+	/* small or not as it came up: a find box made bigger is the same box */
+	return v->dlg_decided ? v->dlg_small : dialog_small_now(v);
+}
+
+static bool dialog_small_now(const struct desk_toplevel *v)
+{
 	struct desk_toplevel *p = dialog_parent(v);
 	if (!p || !v->xdg_toplevel) {
 		return false;
@@ -15999,7 +16169,7 @@ static int dialog_depth_under(const struct desk_toplevel *d, const struct desk_t
 static bool dialog_keeps_keys(struct desk_server *server, const struct desk_toplevel *under)
 {
 	struct desk_toplevel *k = view_of_surface(server, server->seat->keyboard_state.focused_surface);
-	return k && k != under && !k->going && view_is_dialog(k) && dialog_depth_under(k, under) > 0;
+	return k && k != under && !k->going && view_is_modal(k) && dialog_depth_under(k, under) > 0;
 }
 
 static void view_repaint_chrome(struct desk_toplevel *view);
@@ -16019,6 +16189,14 @@ static void dialog_mapped(struct desk_toplevel *v)
 {
 	v->dlg_par_set = false;
 	v->dlg_unhooked = false;
+	v->dlg_decided = false;
+}
+
+/* decided once, as it comes up (its size is known, its frame not yet drawn) */
+static void dialog_decide(struct desk_toplevel *v)
+{
+	v->dlg_small = dialog_small_now(v);
+	v->dlg_decided = true;
 }
 
 /* drawn as the one with the keys: it has them, is about to, or one of its
@@ -16030,8 +16208,13 @@ static bool view_looks_focused(struct desk_toplevel *view)
 	if (view->focus_coming || (fs && fs == view_surface(view))) {
 		return true;
 	}
+	/* (only a dialog proper's: a tool window with the keys is a window of
+	 * its own; as far up as dialog_ink_up goes) */
 	struct desk_toplevel *k = fs ? view_of_surface(server, fs) : NULL;
-	for (int i = 0; k && i < 4; i++) {
+	if (!k || !view_is_dialog(k)) {
+		return false;
+	}
+	for (int i = 0; k && i < 8; i++) {
 		k = dialog_parent(k);
 		if (k == view) {
 			return true;
@@ -40234,6 +40417,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data)
 	 * with a header bar does: it is laid on our paper, or left as it is
 	 * (shell.conf) */
 	view_frame_init(toplevel);
+	dialog_decide(toplevel);   /* rr/dialogs */
 	/* rr/dialogs: drawn once, as it will be with the keys, not once without
 	 * them and again a moment later; a dialog in the middle of its window */
 	toplevel->focus_coming = (!toplevel->thing || !(toplevel->thing->no & THING_NO_KEYS))
@@ -40802,7 +40986,9 @@ enum {
 	XT_MENU, XT_DROPDOWN_MENU, XT_POPUP_MENU, XT_TOOLTIP, XT_NOTIFICATION,
 	XT_COMBO, XT_DND,
 	/* and what a window asks to be as it is mapped (xview_map_request) */
-	XS_STATE, XS_FULLSCREEN, XS_MAX_VERT, XS_MAX_HORZ, XT_COUNT
+	XS_STATE, XS_FULLSCREEN, XS_MAX_VERT, XS_MAX_HORZ,
+	XS_MODAL,   /* rr/dialogs */
+	XT_COUNT
 };
 static const char *const xtype_names[XT_COUNT] = {
 	"_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DIALOG",
@@ -40813,6 +40999,7 @@ static const char *const xtype_names[XT_COUNT] = {
 	"_NET_WM_WINDOW_TYPE_COMBO", "_NET_WM_WINDOW_TYPE_DND",
 	"_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN",
 	"_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ",
+	"_NET_WM_STATE_MODAL",
 };
 _Static_assert(XT_COUNT <= sizeof ((struct desk_server *)0)->xatom
 	/ sizeof ((struct desk_server *)0)->xatom[0], "xatom[] is too small");
@@ -41117,6 +41304,11 @@ static void xview_map_request(struct wl_listener *listener, void *data)
 		const xcb_atom_t *a = xcb_get_property_value(r);
 		int n = xcb_get_property_value_length(r) / 4;
 		for (int i = 0; i < n; i++) {
+			/* rr/dialogs: modal from the start, which wlroots reads only from
+			 * a later _NET_WM_STATE message; its own field, kept by it after */
+			if (server->xatom[XS_MODAL] != XCB_ATOM_NONE && a[i] == server->xatom[XS_MODAL]) {
+				xs->modal = true;
+			}
 			full = full || a[i] == server->xatom[XS_FULLSCREEN];
 			max = max || a[i] == server->xatom[XS_MAX_VERT] || a[i] == server->xatom[XS_MAX_HORZ];
 		}
@@ -42299,6 +42491,8 @@ int main(int argc, char **argv)
 	server.new_xdg_popup.notify = server_new_xdg_popup;
 	wl_signal_add(&server.xdg_shell->events.new_popup, &server.new_xdg_popup);
 
+	/* rr/dialogs: a Wayland window's word that it is modal */
+	wl_global_create(server.wl_display, &xdg_wm_dialog_v1_interface, 1, NULL, xdg_wm_dialog_bind);
 	struct wlr_xdg_decoration_manager_v1 *deco = wlr_xdg_decoration_manager_v1_create(server.wl_display);
 	server.new_decoration.notify = server_new_decoration;
 	wl_signal_add(&deco->events.new_toplevel_decoration, &server.new_decoration);

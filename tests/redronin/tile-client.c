@@ -17,7 +17,8 @@
  * own frame (xdg-decoration, server side), as foot does: the sheet's heading
  * is then the desk's, to be double clicked; and a third, "dark", fills it as
  * a dark terminal is, to see what is drawn over one. A word "dlg=WxH"
- * anywhere after the title gives the dialog that size of its own.
+ * anywhere after the title gives the dialog that size of its own, and a word
+ * "modal" makes the dialogs say they are modal (xdg-dialog-v1).
  *
  * SIGHUP asks for the whole screen (set_fullscreen), or to leave it when it
  * was last told it has it; SIGALRM the same with opened out
@@ -45,6 +46,7 @@
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
+#include "xdg-dialog-v1-client-protocol.h"
 
 static struct zxdg_decoration_manager_v1 *deco_mgr;
 static bool want_ssd;
@@ -60,6 +62,7 @@ struct win {
 	bool dialog, close_asked;   /* rr/dialogs: its own size; the desk asked it to go */
 	struct xdg_popup *popup;
 	struct zxdg_toplevel_decoration_v1 *deco;
+	struct xdg_dialog_v1 *xdlg;   /* "modal": its dialogs say so (xdg-dialog-v1) */
 	bool told_max, told_full;   /* what the last configure said it is */
 	int seen_w, seen_h, seen_st;
 };
@@ -76,6 +79,8 @@ static struct xdg_toplevel *main_top;
 static bool *main_told_max;
 static bool echo_states;   /* "echo": asks again for what it is told it is */
 static int dlg_w = 420, dlg_h = 180;   /* "dlg=WxH": the dialog's own size */
+static bool want_modal;                /* "modal": the dialogs are modal (xdg-dialog-v1) */
+static struct xdg_wm_dialog_v1 *dialog_mgr;
 
 static void on_signal(int sig)
 {
@@ -211,6 +216,9 @@ static void win_down(struct win *v)
 	if (v->deco) {
 		zxdg_toplevel_decoration_v1_destroy(v->deco);   /* (before its toplevel) */
 	}
+	if (v->xdlg) {
+		xdg_dialog_v1_destroy(v->xdlg);
+	}
 	if (v->top) {
 		xdg_toplevel_destroy(v->top);
 	}
@@ -311,6 +319,8 @@ static void reg_global(void *data, struct wl_registry *r, uint32_t name, const c
 		xdg_wm_base_add_listener(wm_base, &base_listener, NULL);
 	} else if (!strcmp(iface, wl_seat_interface.name) && !seat) {
 		seat = wl_registry_bind(r, name, &wl_seat_interface, 1);
+	} else if (!strcmp(iface, xdg_wm_dialog_v1_interface.name)) {
+		dialog_mgr = wl_registry_bind(r, name, &xdg_wm_dialog_v1_interface, 1);
 	} else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name)) {
 		deco_mgr = wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
 	}
@@ -374,6 +384,10 @@ static void win_up(struct win *v, const char *title, struct win *parent)
 	xdg_toplevel_set_title(v->top, title);
 	if (parent) {
 		xdg_toplevel_set_parent(v->top, parent->top);
+		if (want_modal && dialog_mgr) {
+			v->xdlg = xdg_wm_dialog_v1_get_xdg_dialog(dialog_mgr, v->top);
+			xdg_dialog_v1_set_modal(v->xdlg);
+		}
 	}
 	if (want_ssd && deco_mgr) {
 		v->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(deco_mgr, v->top);
@@ -394,6 +408,7 @@ int main(int argc, char **argv)
 			dlg_h = 180;
 		}
 		user_max = user_max || !strcmp(argv[i], "usermax");
+		want_modal = want_modal || !strcmp(argv[i], "modal");
 	}
 	struct wl_display *d = wl_display_connect(NULL);
 	if (!d) {

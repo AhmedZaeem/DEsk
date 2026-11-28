@@ -46,6 +46,7 @@ i=0; while ! ls "$s/r"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 120 ]; do sleep 0.
 wd=$(ls "$s/r"/desk-*.ctl 2>/dev/null | head -n 1); wd=${wd##*/desk-}; wd=${wd%.ctl}
 [ -n "$wd" ] || { echo "FAIL: no desk"; kill $dpid 2>/dev/null; exit 1; }
 q() { env -u DISPLAY XDG_RUNTIME_DIR="$s/r" WAYLAND_DISPLAY="$wd" sh "$root/scripts/desk-ctl" query; }
+dd() { env -u DISPLAY XDG_RUNTIME_DIR="$s/r" WAYLAND_DISPLAY="$wd" sh "$root/scripts/desk-ctl" do "$@" >/dev/null 2>&1; }
 j() { q | grep -o "{\"title\":\"$1\"[^}]*}"; }
 up() { i=0; while ! j "$1" | grep -q . && [ $i -lt 40 ]; do sleep 0.3; i=$((i + 1)); done; }
 i=0; while ! grep -q 'the desk is up' "$log" && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
@@ -66,6 +67,12 @@ dx=$(( (cx + cw / 2) - (px + pw / 2) )); dy=$(( (cy + ch / 2) - (py + ph / 2) ))
 r=$(grep -o 'rr-dialogs: xpardlg ready after [0-9.]* ms, [0-9]* frames' "$log" | head -n 1)
 n=$(echo "$r" | sed -n 's/.*ms, \([0-9]*\) frames.*/\1/p')
 [ -n "$n" ] && [ "$n" -le 3 ] && pass "${r#rr-dialogs: }" || fail "X11 dialog not ready within 3 frames: [$r]"
+# modal (_NET_WM_STATE_MODAL): its window clicked, the dialog keeps the keys
+dd pointer $((px + 30)) $((py + 50)); sleep 0.3; dd button left down; dd button left up; sleep 1
+c=$(j xpardlg)
+[ "$(fld "$c" focused)" = true ] && q | grep -o '"title":"xpar[a-z]*"' | tail -n 1 | grep -q xpardlg \
+	&& pass "a modal X11 dialog: its window clicked, the dialog keeps the keys, over it" \
+	|| fail "modal X11 dialog after its window was clicked: $c"
 kill -USR1 $xp; sleep 1
 p=$(j xpar)
 ! j xpardlg | grep -q . && [ "$(fld "$p" focused)" = true ] \

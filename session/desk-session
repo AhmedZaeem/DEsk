@@ -94,6 +94,15 @@ if [ -r "$desk_env" ]; then
 		echo "desk-session: $desk_env has a mistake in it; not read" >&2
 	fi
 fi
+# (tests only, never a session: a line in that file must not move the desk's logind, its
+# locking or its power off the machine's own bus -- sysbus.c ignores them here as well)
+for v in DESK_SYSTEM_BUS_ADDRESS DESK_TEST_NO_POWER; do
+	if [ -n "$(printenv "$v" 2>/dev/null)" ]; then
+		echo "desk-session: $v is for tests only; unset" >&2
+		unset "$v"
+	fi
+done
+export DESK_SESSION=1
 
 # Qt's programs. DEsk's standard set is GTK's classic programs, so a Qt
 # program is dressed as they are -- GTK's colours, icons, fonts and file

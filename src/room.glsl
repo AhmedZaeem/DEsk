@@ -1914,7 +1914,7 @@ mtl icon_material(int id, vec3 pw)
 	case MID_CC_PANEL: {
 		float t = room_fbm(w.x * 6.0, (w.y + w.z) * 6.0);
 		float lev = room_noise(w.x * 1.6, (w.y + w.z) * 48.0);
-		m.albedo = mix(vec3(0.011, 0.007, 0.006), vec3(0.024, 0.015, 0.011), t);
+		m.albedo = mix(vec3(0.030, 0.021, 0.017), vec3(0.050, 0.034, 0.026), t);
 		m.albedo *= 0.94 + lev * 0.10;
 		float sc = scratch_at(w.x, w.y * 0.8 + w.z * 0.8, 0.30, 5.0, 0.004, 13.0);
 		m.albedo = mix(m.albedo, vec3(0.074, 0.052, 0.040), sc * 0.22);
@@ -1978,10 +1978,9 @@ mtl icon_material(int id, vec3 pw)
 		float t = room_fbm(w.x * 5.0, (w.y + w.z) * 5.0);
 		float rub = room_fbm2(w.x * 2.4 + 3.0, (w.y - w.z) * 2.4);
 		float fine = room_noise(w.x * 23.0, (w.y + w.z) * 23.0);
-		float thru = smoothstepf(0.82, 0.96, rub + fine * 0.04) * 0.60;
-		vec3 shu = mix(vec3(0.262, 0.040, 0.020), vec3(0.318, 0.056, 0.028), t);
-		vec3 roiro = mix(vec3(0.022, 0.016, 0.014), vec3(0.030, 0.021, 0.018), t);
-		m.albedo = mix(roiro, shu, thru);
+		float thru = 0.0 * (rub + fine);
+		vec3 roiro = mix(vec3(0.034, 0.024, 0.019), vec3(0.052, 0.036, 0.028), t);
+		m.albedo = roiro;
 		m.rough = 0.36 + thru * 0.14;
 		m.coat = 0.52 * (1.0 - thru * 0.4);
 		m.coat_rough = 0.12 + t * 0.05;
@@ -2140,8 +2139,8 @@ void surface_material(vec3 p, int id, vec3 n_geo, float curv, out mtl m, out vec
 		float wear = clampf(curv * 1.4 * m.edge, 0.0, 1.0);
 		if (id == MID_CC_CHEEK) {
 			/* rr/console: negoro goes through to the black at its arrises */
-			float thru = smoothstepf(0.10, 0.55, wear);
-			m.albedo = mix(m.albedo, vec3(0.300, 0.052, 0.026), thru * 0.88);
+			float thru = smoothstepf(0.35, 0.80, wear);
+			m.albedo = mix(m.albedo, vec3(0.300, 0.052, 0.026), thru * 0.80);
 			m.coat *= 1.0 - thru * 0.35;
 		} else if (id == MID_CC_IRON) {
 			/* rr/console: blackened iron rubs back to bright steel */

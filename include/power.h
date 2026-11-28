@@ -33,12 +33,5 @@ bool desk_power_saver_set(bool on);
  * would have it. */
 bool desk_backlight_set(double v);
 
-/* rr/console: the system bus, as everything of the desk's that talks to logind (and the
- * power-profiles daemon, and the sensors) opens it -- or, with DESK_SYSTEM_BUS_ADDRESS in the
- * environment, the bus there instead, as netman.c and bluez.c already do: a desk being tested
- * (tests/redronin) reaches a stand-in and never the machine's own logind. 0, or < 0 as
- * sd_bus_open_system. */
-struct sd_bus;
-int desk_system_bus_open(struct sd_bus **bus);
 
 #endif

@@ -324,7 +324,7 @@ endif
 # NetworkManager and BlueZ on the system bus (each a thread of its own); without libsystemd
 # the drawers say there is nothing to ask. desk-mock-netbt stands in for both on a private
 # bus in tests/redronin/headless.sh, and is not installed.
-wm_sources += ['src/netman.c', 'src/bluez.c']
+wm_sources += ['src/netman.c', 'src/bluez.c', 'src/sysbus.c']
 if sdbus.found()
   executable('desk-mock-netbt', 'tests/redronin/mock-netbt.c',
     dependencies: sdbus,
@@ -567,6 +567,12 @@ test('handwriting', executable('handwriting-test', ['tests/handwriting-test.c', 
 test('tile', executable('tile-test', ['tests/tile-test.c', 'src/tile.c'],
   include_directories: include_directories('include'),
   dependencies: [xkbcommon, math],
+  install: false,
+))
+# and a desktop session never takes a test's bus (tests/sysbus-test.c, rr/console)
+test('sysbus', executable('sysbus-test', ['tests/sysbus-test.c', 'src/sysbus.c'],
+  include_directories: include_directories('include'),
+  dependencies: sdbus.found() ? [sdbus] : [],
   install: false,
 ))
 # and the calculator works out what it should (tests/calc-test.c)

@@ -1742,13 +1742,13 @@ struct cc_control {
  * The row along the lip is in front of the cut the desk's far edge makes when the cabinet is
  * stowed, as LOCK and SLEEP were. */
 static const struct cc_control CC[CC_COUNT] = {
-	{ 0,  0.40,  0.42, 0.50, 0.98, 0.50, 0.98, 0, CC_ON_FACE },   /* 無線 tag */
-	{ 0,  3.28,  0.42, 0.50, 0.98, 0.50, 0.98, 0, CC_ON_FACE },   /* 青歯 tag */
+	{ 0,  0.40,  0.10, 0.50, 1.22, 0.50, 1.22, 0, CC_ON_FACE },   /* 無線 tag */
+	{ 0,  3.28,  0.10, 0.50, 1.22, 0.50, 1.22, 0, CC_ON_FACE },   /* 青歯 tag */
 	{ 1,  2.02,  0.95, 2.08, 0.36, 2.08, 0.36, 0, CC_ON_FACE },   /* the koto string */
 	{ 1,  0.10, -0.42, 0.52, 0.86, 0.52, 0.86, 0, CC_ON_FACE },   /* the andon */
 	{ 1, -2.55,  0.00, 1.55, 1.30, 1.55, 1.30, 0, CC_ON_FACE },   /* the soroban */
 	{ 1, -2.55, -0.80, 1.40, 0.32, 1.40, 0.32, 0, CC_ON_FACE },   /* its battery row */
-	{ 0,  1.84,  0.62, 0.42, 0.80, 0.42, 0.80, 0, CC_ON_FACE },   /* the cord's knot */
+	{ 0,  1.84,  0.30, 0.42, 1.12, 0.42, 1.12, 0, CC_ON_FACE },   /* the cord's knot */
 	{ 0, -3.375, 0.92, 0.42, 0.40, 0.42, 0.40, 0, CC_ON_UNDER },  /* 終 SHUT DOWN */
 	{ 0, -2.025, 0.92, 0.42, 0.40, 0.42, 0.40, 0, CC_ON_UNDER },  /* 再 RESTART */
 	{ 0, -3.375, -0.02, 0.42, 0.40, 0.42, 0.40, 0, CC_ON_UNDER }, /* 退 LOG OUT */
@@ -3622,7 +3622,7 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 		 * well it is levelled. */
 		double t = room_fbm(w.x * 6.0, (w.y + w.z) * 6.0);
 		double lev = room_noise(w.x * 1.6, (w.y + w.z) * 48.0);
-		m->albedo = vmix(v3(0.011, 0.007, 0.006), v3(0.024, 0.015, 0.011), t);
+		m->albedo = vmix(v3(0.030, 0.021, 0.017), v3(0.050, 0.034, 0.026), t);   /* (rr/console review: lit enough to read) */
 		m->albedo = vmul(m->albedo, 0.94 + lev * 0.10);
 		double sc = scratch_at(w.x, w.y * 0.8 + w.z * 0.8, 0.30, 5.0, 0.004, 13.0);
 		m->albedo = vmix(m->albedo, v3(0.074, 0.052, 0.040), sc * 0.22);
@@ -3710,10 +3710,11 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 		/* (2026-11-27, the redesign: the other way about -- roiro black over a vermilion
 		 * ground, the red coming through only where it has worn, at the arrises and in a
 		 * few soft islands where hands take hold) */
-		double thru = smoothstepf(0.82, 0.96, rub + fine * 0.04) * 0.60;
-		vec3 shu = vmix(v3(0.262, 0.040, 0.020), v3(0.318, 0.056, 0.028), t);
-		vec3 roiro = vmix(v3(0.022, 0.016, 0.014), v3(0.030, 0.021, 0.018), t);
-		m->albedo = vmix(roiro, shu, thru);
+		/* (and since the review, no islands at all: on the posts they read as stains. The red
+		 * shows only at the arrises, below, where hands rub) */
+		double thru = 0.0 * (rub + fine);
+		vec3 roiro = vmix(v3(0.034, 0.024, 0.019), v3(0.052, 0.036, 0.028), t);
+		m->albedo = roiro;
 		m->rough = 0.36 + thru * 0.14;
 		m->coat = 0.52 * (1.0 - thru * 0.4);
 		m->coat_rough = 0.12 + t * 0.05;
@@ -3880,8 +3881,8 @@ static vec3 shade_surface(vec3 p, vec3 n_geo, vec3 rd, int kind, int id,
 		if (id == MID_CC_CHEEK) {
 			/* rr/console: negoro wears where hands and knocks reach -- the arrises go
 			 * through the vermilion to the black ground, and nowhere else much */
-			double thru = smoothstepf(0.10, 0.55, wear);
-			m.albedo = vmix(m.albedo, v3(0.300, 0.052, 0.026), thru * 0.88);
+			double thru = smoothstepf(0.35, 0.80, wear);
+			m.albedo = vmix(m.albedo, v3(0.300, 0.052, 0.026), thru * 0.80);
 			m.coat *= 1.0 - thru * 0.35;
 		} else if (id == MID_CC_IRON) {
 			/* rr/console: blackened iron rubs back to bright steel, not to brass */
@@ -4128,7 +4129,7 @@ static void blur_pass_rect(float *buf, float *tmp, int w, int h, int stride)
  * the screen while working on it, and made every update anybody installed
  * trace the whole room again at their next login: on a machine with no GPU
  * to trace it, minutes of a dark room, after every update. */
-#define ROOM_LOOK 8u   /* 8: the tansu face, the radio set's instruments gone (rr/console, 2026-11-27); 7: the volume knob lower (2026-11-11); 6: the key upright under its lock and the lid wider (2026-11-11); 5: the
+#define ROOM_LOOK 9u   /* 9: the roiro lighter, red only at the arrises (review); 8: the tansu face, the radio set's instruments gone (rr/console, 2026-11-27); 7: the volume knob lower (2026-11-11); 6: the key upright under its lock and the lid wider (2026-11-11); 5: the
                         * console in four, its lid the quarter's height, and its sheet with the lid
                         * up (2026-11-10) */
 
@@ -26231,7 +26232,7 @@ static void cc_rgb(cairo_t *cr, const double c[3], double k, double a)
 static double cc_flat_lit(const struct cc_view *v, double u, double n, double s)
 {
 	double shine;
-	return 0.46 + 0.70 * cc_view_lit(v, cc_view_at(v, u, n, s), v->panel.an, &shine);
+	return 0.58 + 0.80 * cc_view_lit(v, cc_view_at(v, u, n, s), v->panel.an, &shine);
 }
 
 /* A plane parallel to the face, n off it, for cairo to draw on in the room's units: x across the
@@ -26390,15 +26391,26 @@ static void cc_view_box(cairo_t *cr, const struct cc_view *v, double u, double n
 	}
 }
 
+/* a slip pasted on to say there is nothing behind a thing on this machine */
+static void cc_none_slip(cairo_t *cr, double x, double y, double lit)
+{
+	const struct cc_pal *P = cc_pal();
+	cairo_rectangle(cr, x - 0.12, y - 0.10, 0.24, 0.20);
+	cc_rgb(cr, P->washi, lit, 1.0);
+	cairo_fill(cr);
+	show_text_as(cr, DESK_FONT_PRINT, "\xE7\x84\xA1" /* 無 */, x, y + 0.055, 0.14, true,
+		P->sumi[0], P->sumi[1], P->sumi[2], 0.9, 0);
+}
+
 /* ---- the fuda tags (Wi-Fi, Bluetooth) ----
  *
  * A thin board of hinoki on a cord over a brass peg, its name brushed on in sumi; the other side
  * lacquered red with the name in gold. Turned to the red side the radio is on (入), to the bare
  * wood off (切). flip is 0 the wood towards you .. 1 the red, and in between it is turning on
  * the cord: as wide as its turn shows it. */
-#define CC_TAG_HW  0.31
+#define CC_TAG_HW  0.36
 #define CC_TAG_TOP (CC_PEG_S - 0.22)
-#define CC_TAG_BOT (-0.44)
+#define CC_TAG_BOT (-1.02)
 
 static void cc_tag_path(cairo_t *cr, double hw, double h)
 {
@@ -26504,18 +26516,18 @@ static void cc_tag(cairo_t *cr, const struct cc_view *v, int i, double flip)
 	cairo_fill(cr);
 	/* its name down it, and which side this is at its foot */
 	for (int ch = 0; ch < 2; ch++) {
-		double y = 0.52 + ch * 0.40;
+		double y = 0.66 + ch * 0.52;
 		if (red) {
-			cc_gold(cr, NAME[k][ch], 0, y, 0.34, 0, DESK_FONT_PRINT, lit);
+			cc_gold(cr, NAME[k][ch], 0, y, 0.44, 0, DESK_FONT_PRINT, lit);
 		} else {
-			show_text_as(cr, DESK_FONT_PRINT, NAME[k][ch], 0, y, 0.34, true,
+			show_text_as(cr, DESK_FONT_PRINT, NAME[k][ch], 0, y, 0.44, true,
 				P->sumi[0], P->sumi[1], P->sumi[2], 0.92, 0);
 		}
 	}
 	if (red) {
-		cc_gold(cr, "\xE5\x85\xA5" /* 入 */, 0, H - 0.10, 0.17, 0, DESK_FONT_PRINT, lit);
+		cc_gold(cr, "\xE5\x85\xA5" /* 入 */, 0, H - 0.12, 0.22, 0, DESK_FONT_PRINT, lit);
 	} else {
-		show_text_as(cr, DESK_FONT_PRINT, "\xE5\x88\x87" /* 切 */, 0, H - 0.10, 0.17, true,
+		show_text_as(cr, DESK_FONT_PRINT, "\xE5\x88\x87" /* 切 */, 0, H - 0.12, 0.22, true,
 			0.42, 0.18, 0.10, 0.85, 0);
 	}
 	cairo_restore(cr);
@@ -26532,7 +26544,7 @@ static void cc_tag(cairo_t *cr, const struct cc_view *v, int i, double flip)
 	cc_rgb(cr, P->shu, lit * 0.8, 1.0);
 	cairo_stroke(cr);
 	/* what it is, in English, small under it */
-	cc_gold(cr, i == CC_WIFI ? TR("Wi-Fi") : TR("Bluetooth"), 0, H + 0.15, 0.10, 0,
+	cc_gold(cr, i == CC_WIFI ? TR("Wi-Fi") : TR("Bluetooth"), 0, H + 0.22, 0.14, 0,
 		DESK_FONT_ENGRAVE, lit);
 	cairo_restore(cr);
 	cc_peg(cr, v, u, CC_PEG_S);
@@ -26558,7 +26570,8 @@ static void cc_knot(cairo_t *cr, const struct cc_view *v, double tie)
 	double L[NP][2], R[NP][2];
 	for (int i = 0; i < NP; i++) {
 		for (int a = 0; a < 2; a++) {
-			L[i][a] = LOOSE[i][a] + (TIED[i][a] - LOOSE[i][a]) * t;
+			/* (hung longer since the tags were: it reaches as far down as they do) */
+			L[i][a] = (LOOSE[i][a] + (TIED[i][a] - LOOSE[i][a]) * t) * (a ? 1.55 : 1.15);
 		}
 		R[i][0] = -L[i][0] * (i ? 1.0 : 1.0) + (i > 4 ? 0.01 * (1.0 - t) : 0.0);
 		R[i][1] = L[i][1] + (i >= NP - 2 ? 0.05 * (1.0 - t) : 0.0);
@@ -26611,20 +26624,20 @@ static void cc_knot(cairo_t *cr, const struct cc_view *v, double tie)
 			/* the knot itself, pulled tight where the ends cross */
 			double r = 0.085 * t;
 			cairo_new_path(cr);
-			cairo_arc(cr, 0.0, 0.46, r, 0, 2 * M_PI);
+			cairo_arc(cr, 0.0, 0.46 * 1.55, r, 0, 2 * M_PI);
 			cc_rgb(cr, P->cord, lit * 0.80, 1.0);
 			cairo_fill_preserve(cr);
 			cairo_set_line_width(cr, 0.012);
 			cairo_set_source_rgba(cr, 0.02, 0.03, 0.07, 0.6);
 			cairo_stroke(cr);
-			cairo_move_to(cr, -r * 0.7, 0.46 - r * 0.3);
-			cairo_line_to(cr, r * 0.7, 0.46 + r * 0.3);
+			cairo_move_to(cr, -r * 0.7, 0.46 * 1.55 - r * 0.3);
+			cairo_line_to(cr, r * 0.7, 0.46 * 1.55 + r * 0.3);
 			cairo_stroke(cr);
 		}
 		if (pass) {
-			cc_gold(cr, "\xE6\x9C\x89\xE7\xB7\x9A" /* 有線 */, 0, 1.50, 0.14, 0,
+			cc_gold(cr, "\xE6\x9C\x89\xE7\xB7\x9A" /* 有線 */, -0.03, 2.30, 0.16, 1,
 				DESK_FONT_PRINT, lit);
-			cc_gold(cr, TR("wired"), 0, 1.62, 0.085, 0, DESK_FONT_ENGRAVE, lit);
+			cc_gold(cr, TR("wired"), 0.03, 2.30, 0.13, -1, DESK_FONT_ENGRAVE, lit);
 		}
 		cairo_restore(cr);
 	}
@@ -26665,7 +26678,11 @@ static void cc_seal(cairo_t *cr, const struct cc_view *v, int i, const char *kan
 		cairo_set_source_rgba(cr, 0, 0, 0, 0.08 + 0.10 * lift);
 		cairo_fill(cr);
 		if (en) {
-			cc_gold(cr, en, 0, R + 0.15, 0.085, 0, DESK_FONT_ENGRAVE, lit);
+			/* above it, clear of it: the seal stands towards the eye and covers what is under */
+			cc_gold(cr, en, 0, -(R + 0.25), 0.12, 0, DESK_FONT_ENGRAVE, lit);
+		}
+		if (bound) {
+			cc_none_slip(cr, R + 0.15, 0.04, lit);
 		}
 	}
 	cairo_restore(cr);
@@ -26694,7 +26711,7 @@ static void cc_seal(cairo_t *cr, const struct cc_view *v, int i, const char *kan
 				double a = M_PI * (1.0 - k / 8.0);
 				vec3 nrm = vadd(vmul(X, cos(a)), vmul(cc_view_dir(v, 0, 0, -1), sin(a)));
 				double shine, d = cc_view_lit(v, c1, nrm, &shine);
-				double kk = 0.30 + 0.85 * d;
+				double kk = (0.30 + 0.85 * d) * (bound ? 0.45 : 1.0);
 				cairo_pattern_add_color_stop_rgb(g, k / 8.0, fmin(1, P->brass[0] * kk + shine * 0.5),
 					fmin(1, P->brass[1] * kk + shine * 0.5), fmin(1, P->brass[2] * kk + shine * 0.4));
 			}
@@ -26707,7 +26724,8 @@ static void cc_seal(cairo_t *cr, const struct cc_view *v, int i, const char *kan
 	/* its top, and what is cut into it */
 	cairo_save(cr);
 	if (cc_view_poly(cr, v, ring + N, N)) {
-		cc_view_fill(cr, v, c1, v->panel.an, P->brass, 0.35);
+		static const double DULL[3] = { 0.30, 0.27, 0.22 };
+		cc_view_fill(cr, v, c1, v->panel.an, bound ? DULL : P->brass, bound ? 0.05 : 0.35);
 	}
 	if (cc_plane(cr, v, u, n1 + 0.001, s)) {
 		cairo_new_path(cr);
@@ -26719,44 +26737,7 @@ static void cc_seal(cairo_t *cr, const struct cc_view *v, int i, const char *kan
 			0.35, 0);
 		show_text_as(cr, DESK_FONT_PRINT, kanji, 0, 0.095, 0.25, true, 0.16, 0.10, 0.035, 0.92,
 			0);
-		if (bound) {
-			/* nothing behind it on this machine: tied down with a cord across */
-			cairo_set_line_width(cr, 0.030);
-			cairo_move_to(cr, -R, -R * 0.35);
-			cairo_line_to(cr, R, R * 0.35);
-			cc_rgb(cr, P->cord, lit, 1.0);
-			cairo_stroke(cr);
-		}
 	}
-	cairo_restore(cr);
-}
-
-/* A slip of washi with the last seal's mark on it (DISPLAY: which way the screens are used). */
-static void cc_impression(cairo_t *cr, const struct cc_view *v, double u, double s,
-	const char *mark)
-{
-	const struct cc_pal *P = cc_pal();
-	double lit = cc_flat_lit(v, u, RM_CC_SKIN, s);
-	cairo_save(cr);
-	if (!cc_plane(cr, v, u, RM_CC_SKIN + 0.006, s)) {
-		cairo_restore(cr);
-		return;
-	}
-	cairo_rotate(cr, -0.05);
-	cairo_rectangle(cr, -0.17, -0.20, 0.34, 0.40);
-	cairo_set_source_rgba(cr, 0, 0, 0, 0.35);
-	cairo_fill(cr);
-	cairo_rectangle(cr, -0.18, -0.22, 0.34, 0.40);
-	cc_rgb(cr, P->washi, lit, 1.0);
-	cairo_fill(cr);
-	/* the mark, as a seal leaves it: vermilion, the character in the paper's own white */
-	desk_rounded_path(cr, -0.12, -0.17, 0.22, 0.22, 0.025);
-	cc_rgb(cr, P->shu, 1.0, 0.92);
-	cairo_fill(cr);
-	show_text_as(cr, DESK_FONT_PRINT, mark, -0.01, -0.005, 0.17, true, P->washi[0], P->washi[1],
-		P->washi[2], 0.95, 0);
-	show_text_as(cr, DESK_FONT_ENGRAVE, TR("screens"), -0.01, 0.13, 0.065, true,
-		P->sumi[0], P->sumi[1], P->sumi[2], 0.85, 0);
 	cairo_restore(cr);
 }
 
@@ -26765,7 +26746,7 @@ static void cc_impression(cairo_t *cr, const struct cc_view *v, double u, double
  * One silk string across the top of the tower between two lacquer blocks, gold marks under it,
  * and a bone bridge (ji) the string runs over, slid along to the volume. Mute is a block of kiri
  * laid across the string at its left end; off the string it lies on the face below. */
-static void cc_koto(cairo_t *cr, const struct cc_view *v, double vol, double block)
+static void cc_koto(cairo_t *cr, const struct cc_view *v, double vol, double block, bool mixer)
 {
 	const struct cc_pal *P = cc_pal();
 	double s = CC[CC_VOL].s, n = CC_STR_N;
@@ -26787,12 +26768,12 @@ static void cc_koto(cairo_t *cr, const struct cc_view *v, double vol, double blo
 		cairo_set_line_width(cr, 0.011);
 		cc_rgb(cr, P->gold, lit, 0.9);
 		cairo_stroke(cr);
-		cc_gold(cr, "\xE3\x80\x87" /* 〇 */, CC_JI_U0, 0.44, 0.11, 0, DESK_FONT_PRINT, lit);
-		cc_gold(cr, "\xE5\x8D\x81" /* 十 */, CC_JI_U1, 0.44, 0.11, 0, DESK_FONT_PRINT, lit);
+		cc_gold(cr, "\xE3\x80\x87" /* 〇 */, CC_JI_U0, 0.46, 0.14, 0, DESK_FONT_PRINT, lit);
+		cc_gold(cr, "\xE5\x8D\x81" /* 十 */, CC_JI_U1, 0.46, 0.14, 0, DESK_FONT_PRINT, lit);
 		double mid = (CC_JI_U0 + CC_JI_U1) * 0.5;
-		cc_gold(cr, "\xE9\x9F\xB3\xE9\x87\x8F" /* 音量 */, mid - 0.04, 0.46, 0.13, 1,
+		cc_gold(cr, "\xE9\x9F\xB3\xE9\x87\x8F" /* 音量 */, mid - 0.04, 0.48, 0.16, 1,
 			DESK_FONT_PRINT, lit);
-		cc_gold(cr, TR("volume"), mid + 0.04, 0.45, 0.085, -1, DESK_FONT_ENGRAVE, lit);
+		cc_gold(cr, TR("volume"), mid + 0.04, 0.47, 0.13, -1, DESK_FONT_ENGRAVE, lit);
 		/* the string's shadow on the face */
 		double du, ds;
 		cc_shadow_off(v, ju, n, s, &du, &ds);
@@ -26897,7 +26878,11 @@ static void cc_koto(cairo_t *cr, const struct cc_view *v, double vol, double blo
 		cairo_restore(cr);
 		cairo_save(cr);
 		if (bt < 0.5 && cc_plane(cr, v, bu, RM_CC_SKIN + 0.002, 0.50)) {
-			cc_gold(cr, TR("mute"), 0, 0.22, 0.075, 0, DESK_FONT_ENGRAVE, lit);
+			cc_gold(cr, mixer ? TR("mute") : TR("no mixer"), 0, 0.26, 0.12, 0, DESK_FONT_ENGRAVE,
+				lit);
+			if (!mixer) {
+				cc_none_slip(cr, 0.32, 0.0, lit);
+			}
 		}
 		cairo_restore(cr);
 	}
@@ -26929,17 +26914,6 @@ static void cc_frame(cairo_t *cr, double x0, double y0, double x1, double y1, do
 		cc_rgb(cr, P->negoro, lit, 0.55);
 		cairo_fill(cr);
 	}
-}
-
-/* a slip pasted on to say there is nothing behind a thing on this machine */
-static void cc_none_slip(cairo_t *cr, double x, double y, double lit)
-{
-	const struct cc_pal *P = cc_pal();
-	cairo_rectangle(cr, x - 0.12, y - 0.10, 0.24, 0.20);
-	cc_rgb(cr, P->washi, lit, 1.0);
-	cairo_fill(cr);
-	show_text_as(cr, DESK_FONT_PRINT, "\xE7\x84\xA1" /* 無 */, x, y + 0.055, 0.14, true,
-		P->sumi[0], P->sumi[1], P->sumi[2], 0.9, 0);
 }
 
 /* ---- the andon (the lamp) ----
@@ -27013,9 +26987,9 @@ static void cc_andon(cairo_t *cr, const struct cc_view *v, double level)
 	cairo_set_line_width(cr, 0.022);
 	cc_rgb(cr, P->iron, lit * 1.4, 1.0);
 	cairo_stroke(cr);
-	cc_gold(cr, "\xE8\xA1\x8C\xE7\x81\xAF" /* 行灯 */, -0.02, y1 + 0.32, 0.12, 0, DESK_FONT_PRINT,
+	cc_gold(cr, "\xE8\xA1\x8C\xE7\x81\xAF" /* 行灯 */, -0.03, y1 + 0.36, 0.15, 1, DESK_FONT_PRINT,
 		lit);
-	cc_gold(cr, TR("lamp"), 0.0, y1 + 0.44, 0.075, 0, DESK_FONT_ENGRAVE, lit);
+	cc_gold(cr, TR("lamp"), 0.03, y1 + 0.35, 0.12, -1, DESK_FONT_ENGRAVE, lit);
 	cairo_restore(cr);
 }
 
@@ -27088,8 +27062,9 @@ static void cc_blind(cairo_t *cr, const struct cc_view *v, double level, bool ok
 		cc_none_slip(cr, 0.0, (y0 + y1) * 0.5, lit);
 	}
 	cc_frame(cr, -hw, y0, hw, y1, 0.06, lit);
-	cc_gold(cr, "\xE7\x94\xBB\xE9\x9D\xA2" /* 画面 */, 0, y1 + 0.24, 0.12, 0, DESK_FONT_PRINT, lit);
-	cc_gold(cr, TR("screen"), 0, y1 + 0.36, 0.075, 0, DESK_FONT_ENGRAVE, lit);
+	cc_gold(cr, "\xE7\x94\xBB\xE9\x9D\xA2" /* 画面 */, -0.03, y1 + 0.27, 0.15, 1, DESK_FONT_PRINT,
+		lit);
+	cc_gold(cr, TR("screen"), 0.03, y1 + 0.26, 0.12, -1, DESK_FONT_ENGRAVE, lit);
 	cairo_restore(cr);
 }
 
@@ -27159,116 +27134,145 @@ static void cc_shoji(cairo_t *cr, const struct cc_view *v, double shut, bool ok)
 		cc_none_slip(cr, 0.0, (y0 + y1) * 0.5, lit);
 	}
 	cc_frame(cr, -hw, y0, hw, y1, 0.06, lit);
-	cc_gold(cr, "\xE5\xA4\x9C" /* 夜 */, 0, y1 + 0.24, 0.12, 0, DESK_FONT_PRINT, lit);
-	cc_gold(cr, TR("night"), 0, y1 + 0.36, 0.075, 0, DESK_FONT_ENGRAVE, lit);
+	cc_gold(cr, "\xE5\xA4\x9C" /* 夜 */, -0.03, y1 + 0.27, 0.15, 1, DESK_FONT_PRINT, lit);
+	cc_gold(cr, TR("night"), 0.03, y1 + 0.26, 0.12, -1, DESK_FONT_ENGRAVE, lit);
 	cairo_restore(cr);
 }
 
-/* ---- the soroban (CPU, memory, battery) ----
+/* ---- the soroban (battery, CPU, memory) ----
  *
- * Three rods in a frame, ten beads on each: the beads pushed up against the beam at the left are
- * how much of each is in use (CPU, memory) or left (the battery), a bead a tenth. They move when
- * the count does, and no oftener; beads[r] is the count, between whole numbers only while they
- * are sliding. */
+ * A soroban in three bands, one a reading: across each a beam, and three rods through it --
+ * hundreds, tens, ones -- each with one heaven bead above the beam (five) and four earth beads
+ * below it (ones). A bead counts when it is pushed against the beam. A reading is a percentage
+ * in fives, so the ones rod only ever has its heaven bead down or not. The battery is the top
+ * band, where the seal box's lid, lifted, does not reach; with no battery its rods are empty
+ * and a slip says so -- not the same as a battery at nothing, which is every bead away.
+ * bead_from/bead_to/bead_u: the beads slide from the one reading to the next in one motion. */
 #define CC_SB_U0  (-4.08)
 #define CC_SB_U1  (-1.02)
-#define CC_SB_BAR (-3.38)
+#define CC_SB_BAR (-3.28)
 
-static void cc_soroban(cairo_t *cr, const struct cc_view *v, const double beads[3], bool battery)
+/* where bead k of a rod is, for digit d: k 0 the heaven bead, 1..4 the earth beads from the
+ * beam down; how far down the band (0 its top, 1 its foot) */
+static double cc_bead_y(int k, int d, double top, double beam, double foot, double bh)
+{
+	if (k == 0) {
+		return d >= 5 ? beam - bh * 0.5 : top + bh * 0.5;
+	}
+	int ones = d % 5;
+	int e = k - 1;   /* 0 nearest the beam */
+	return e < ones ? beam + 0.03 + bh * (e + 0.5) : foot - bh * (4 - e - 0.5);
+}
+
+static void cc_bead(cairo_t *cr, double x, double y, double bw, double bh, double lit,
+	bool heaven)
+{
+	const struct cc_pal *P = cc_pal();
+	/* its shadow, down and to the left */
+	cairo_save(cr);
+	cairo_translate(cr, x - 0.02, y + 0.02);
+	cairo_scale(cr, bw * 0.5, bh * 0.5);
+	cairo_arc(cr, 0, 0, 1, 0, 2 * M_PI);
+	cairo_restore(cr);
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.40);
+	cairo_fill(cr);
+	/* two cones base to base, seen from the front: a lozenge, its ridge across the rod */
+	cairo_new_path(cr);
+	cairo_move_to(cr, x - bw * 0.5, y);
+	cairo_curve_to(cr, x - bw * 0.30, y - bh * 0.48, x - bw * 0.10, y - bh * 0.50, x,
+		y - bh * 0.50);
+	cairo_curve_to(cr, x + bw * 0.10, y - bh * 0.50, x + bw * 0.30, y - bh * 0.48, x + bw * 0.5, y);
+	cairo_curve_to(cr, x + bw * 0.30, y + bh * 0.48, x + bw * 0.10, y + bh * 0.50, x,
+		y + bh * 0.50);
+	cairo_curve_to(cr, x - bw * 0.10, y + bh * 0.50, x - bw * 0.30, y + bh * 0.48, x - bw * 0.5, y);
+	cairo_close_path(cr);
+	double k = lit * (heaven ? 1.08 : 1.0);
+	cairo_pattern_t *g = cairo_pattern_create_linear(x, y - bh * 0.5, x, y + bh * 0.5);
+	cairo_pattern_add_color_stop_rgb(g, 0.0, fmin(1, P->bead[0] * k * 2.1),
+		fmin(1, P->bead[1] * k * 2.1), fmin(1, P->bead[2] * k * 2.1));
+	cairo_pattern_add_color_stop_rgb(g, 0.48, P->bead[0] * k * 1.2, P->bead[1] * k * 1.2,
+		P->bead[2] * k * 1.2);
+	cairo_pattern_add_color_stop_rgb(g, 1.0, P->bead[0] * k * 0.45, P->bead[1] * k * 0.45,
+		P->bead[2] * k * 0.45);
+	cairo_set_source(cr, g);
+	cairo_fill(cr);
+	cairo_pattern_destroy(g);
+	/* the ridge, catching the lamp at its right */
+	cairo_move_to(cr, x - bw * 0.05, y - 0.004);
+	cairo_line_to(cr, x + bw * 0.45, y - 0.004);
+	cairo_set_line_width(cr, 0.010);
+	cairo_set_source_rgba(cr, 1.0, 0.86, 0.62, 0.40 * fmin(lit, 1.2));
+	cairo_stroke(cr);
+}
+
+static void cc_soroban(cairo_t *cr, const struct cc_view *v, const struct desk_console_state *st)
 {
 	const struct cc_pal *P = cc_pal();
 	double n = RM_CC_SKIN + 0.03, s0 = -1.25, s1 = 1.25;
 	double lit = cc_flat_lit(v, (CC_SB_U0 + CC_SB_U1) * 0.5, n, 0.0);
-	static const double ROW_S[3] = { 0.70, 0.0, -0.70 };
-	static const char *const LABEL[3] = { "\xE7\xAE\x97" /* 算 */, "\xE8\xA8\x98" /* 記 */,
-		"\xE9\x9B\xBB" /* 電 */ };
-	static const char *const WORD[3] = { "cpu", "memory", "battery" };
+	static const char *const LABEL[3] = { "\xE9\x9B\xBB" /* 電 */, "\xE7\xAE\x97" /* 算 */,
+		"\xE8\xA8\x98" /* 記 */ };
+	static const char *const WORD[3] = { "battery", "cpu", "memory" };
 	cairo_save(cr);
 	if (!cc_plane(cr, v, 0.0, n, 0.0)) {
 		cairo_restore(cr);
 		return;
 	}
 	double x0 = CC_SB_U0, x1 = CC_SB_U1, y0 = -s1, y1 = -s0, t = 0.09;
-	/* the well the beads run in: dark wood */
 	cairo_rectangle(cr, x0, y0, x1 - x0, y1 - y0);
-	cc_rgb(cr, P->frame, lit * 1.1, 1.0);
+	cc_rgb(cr, P->frame, lit * 1.5, 1.0);
 	cairo_fill(cr);
-	/* the beam, and the rods from it to the right of the frame */
-	double bw = 0.205, bh = 0.40;
-	double rx0 = CC_SB_BAR + 0.04, rx1 = x1 - 0.01;
+	double band = (y1 - y0) / 3.0;
+	const double RODS[3] = { -2.80, -2.12, -1.44 };
+	const double bw = 0.40, bh = 0.105;
 	for (int r = 0; r < 3; r++) {
-		double y = -ROW_S[r];
-		cairo_rectangle(cr, rx0, y + 0.018, rx1 - rx0, 0.02);
-		cairo_set_source_rgba(cr, 0, 0, 0, 0.45);
-		cairo_fill(cr);
-		cairo_rectangle(cr, rx0, y - 0.011, rx1 - rx0, 0.022);
-		cairo_set_source_rgb(cr, 0.70 * lit, 0.60 * lit, 0.40 * lit);
-		cairo_fill(cr);
+		double top = y0 + band * r + 0.05, foot = y0 + band * (r + 1) - 0.05;
+		double beam = top + bh + 0.08;
 		/* the label, gold on the frame's left */
-		cc_gold(cr, LABEL[r], (x0 + CC_SB_BAR) * 0.5, y + 0.06, 0.22, 0, DESK_FONT_PRINT, lit);
-		cc_gold(cr, TR(WORD[r]), (x0 + CC_SB_BAR) * 0.5, y + 0.19, 0.075, 0, DESK_FONT_ENGRAVE,
+		double ly = (top + foot) * 0.5;
+		cc_gold(cr, LABEL[r], (x0 + CC_SB_BAR) * 0.5, ly + 0.04, 0.26, 0, DESK_FONT_PRINT, lit);
+		cc_gold(cr, TR(WORD[r]), (x0 + CC_SB_BAR) * 0.5, ly + 0.20, 0.12, 0, DESK_FONT_ENGRAVE,
 			lit);
-		/* the fifth and the tenth marked on the beam's foot */
-		for (int m = 1; m <= 2; m++) {
-			double mx = rx0 + 0.02 + bw * 5 * m;
-			cairo_arc(cr, mx, y + bh * 0.5 + 0.03, 0.016, 0, 2 * M_PI);
-			cc_rgb(cr, P->gold, lit, 0.85);
+		/* the rods, through the band */
+		for (int k = 0; k < 3; k++) {
+			cairo_rectangle(cr, RODS[k] - 0.012, top, 0.024, foot - top);
+			cairo_set_source_rgb(cr, 0.62 * lit, 0.52 * lit, 0.34 * lit);
 			cairo_fill(cr);
 		}
-		bool none = r == 2 && !battery;
-		double c = none ? 0.0 : clampf(beads[r], 0.0, 10.0);
-		for (int k = 0; k < 10; k++) {
-			double f = clampf(c - k, 0.0, 1.0);
-			f = f * f * (3.0 - 2.0 * f);
-			double xin = rx0 + 0.02 + (k + 0.5) * bw;
-			double xout = rx1 - 0.02 - (10 - k - 0.5) * bw;
-			double x = xout + (xin - xout) * f;
-			/* its shadow, down and to the left */
-			cairo_save(cr);
-			cairo_translate(cr, x - 0.025, y + 0.035);
-			cairo_scale(cr, bw * 0.5, bh * 0.5);
-			cairo_arc(cr, 0, 0, 1, 0, 2 * M_PI);
-			cairo_restore(cr);
-			cairo_set_source_rgba(cr, 0, 0, 0, 0.35);
-			cairo_fill(cr);
-			/* the bead: two cones base to base, its ridge across the rod */
-			cairo_new_path(cr);
-			cairo_move_to(cr, x - bw * 0.48, y);
-			cairo_curve_to(cr, x - bw * 0.40, y - bh * 0.30, x - bw * 0.18, y - bh * 0.48, x,
-				y - bh * 0.50);
-			cairo_curve_to(cr, x + bw * 0.18, y - bh * 0.48, x + bw * 0.40, y - bh * 0.30,
-				x + bw * 0.48, y);
-			cairo_curve_to(cr, x + bw * 0.40, y + bh * 0.30, x + bw * 0.18, y + bh * 0.48, x,
-				y + bh * 0.50);
-			cairo_curve_to(cr, x - bw * 0.18, y + bh * 0.48, x - bw * 0.40, y + bh * 0.30,
-				x - bw * 0.48, y);
-			cairo_close_path(cr);
-			cairo_pattern_t *g = cairo_pattern_create_linear(x + bw * 0.3, y - bh * 0.5,
-				x - bw * 0.3, y + bh * 0.5);
-			double kk = lit * (f > 0.5 ? 1.0 : 0.82);
-			cairo_pattern_add_color_stop_rgb(g, 0.0, fmin(1, P->bead[0] * kk * 1.9),
-				fmin(1, P->bead[1] * kk * 1.9), fmin(1, P->bead[2] * kk * 1.9));
-			cairo_pattern_add_color_stop_rgb(g, 0.45, P->bead[0] * kk, P->bead[1] * kk,
-				P->bead[2] * kk);
-			cairo_pattern_add_color_stop_rgb(g, 1.0, P->bead[0] * kk * 0.45,
-				P->bead[1] * kk * 0.45, P->bead[2] * kk * 0.45);
-			cairo_set_source(cr, g);
-			cairo_fill(cr);
-			cairo_pattern_destroy(g);
-			/* the ridge, catching the lamp */
-			cairo_move_to(cr, x + 0.004, y - bh * 0.46);
-			cairo_line_to(cr, x + 0.004, y + bh * 0.20);
-			cairo_set_line_width(cr, 0.012);
-			cairo_set_source_rgba(cr, 1.0, 0.85, 0.62, 0.30 * lit);
-			cairo_stroke(cr);
-		}
+		/* the beam across them, with the unit point on the ones rod */
+		cairo_rectangle(cr, CC_SB_BAR + 0.04, beam - 0.004, x1 - CC_SB_BAR - 0.06, 0.034);
+		cairo_set_source_rgb(cr, fmin(1, 0.72 * lit), fmin(1, 0.60 * lit), fmin(1, 0.40 * lit));
+		cairo_fill(cr);
+		cairo_arc(cr, RODS[2], beam + 0.013, 0.014, 0, 2 * M_PI);
+		cc_rgb(cr, P->sumi, 1.0, 0.9);
+		cairo_fill(cr);
+		bool none = r == 0 && st && !st->battery;
 		if (none) {
-			cc_none_slip(cr, (rx0 + rx1) * 0.5, y, lit);
+			/* no battery: the rods bare -- not a battery at nothing */
+			cc_none_slip(cr, RODS[1], (beam + foot) * 0.5, lit);
+			cc_gold(cr, TR("no battery"), RODS[1], foot - 0.02, 0.11, 0, DESK_FONT_ENGRAVE, lit);
+			continue;
+		}
+		int from = st ? st->bead_from[r] : 0, to = st ? st->bead_to[r] : 0;
+		double u = st ? clampf(st->bead_u[r], 0.0, 1.0) : 1.0;
+		int fd[3] = { from / 100 % 10, from / 10 % 10, from % 10 };
+		int td[3] = { to / 100 % 10, to / 10 % 10, to % 10 };
+		for (int k = 0; k < 3; k++) {
+			for (int b = 0; b < 5; b++) {
+				double ya = cc_bead_y(b, fd[k], top, beam, foot, bh);
+				double yb = cc_bead_y(b, td[k], top, beam, foot, bh);
+				cc_bead(cr, RODS[k], ya + (yb - ya) * u, bw, bh, lit, b == 0);
+			}
 		}
 	}
-	/* the beam itself, over the rods' ends */
-	cairo_rectangle(cr, CC_SB_BAR - 0.03, y0, 0.07, y1 - y0);
-	cc_rgb(cr, P->frame, lit * 2.4, 1.0);
+	/* the bands parted by thin rails, and the frame */
+	for (int r = 1; r < 3; r++) {
+		cairo_rectangle(cr, CC_SB_BAR, y0 + band * r - 0.015, x1 - CC_SB_BAR, 0.03);
+		cc_rgb(cr, P->lacquer, lit * 2.4, 1.0);
+		cairo_fill(cr);
+	}
+	cairo_rectangle(cr, CC_SB_BAR - 0.03, y0, 0.05, y1 - y0);
+	cc_rgb(cr, P->lacquer, lit * 2.4, 1.0);
 	cairo_fill(cr);
 	cc_frame(cr, x0, y0, x1, y1, t, lit);
 	cairo_restore(cr);
@@ -27285,9 +27289,9 @@ static void cc_lid_face(cairo_t *cr, const struct cc_view *v)
 	cairo_save(cr);
 	if (cc_plane(cr, v, u, CC_LID_N1 + 0.001, s)) {
 		cc_gold(cr, "\xE5\xB0\x81" /* 封 */, 0, 0.12, 0.42, 0, DESK_FONT_PRINT, lit);
-		cc_gold(cr, "\xE9\x9B\xBB\xE6\xBA\x90" /* 電源 */, 0, 0.42, 0.14, 0, DESK_FONT_PRINT,
+		cc_gold(cr, "\xE9\x9B\xBB\xE6\xBA\x90" /* 電源 */, 0, 0.44, 0.18, 0, DESK_FONT_PRINT,
 			lit);
-		cc_gold(cr, TR("power: turn the key"), 0, 0.56, 0.08, 0, DESK_FONT_ENGRAVE, lit);
+		cc_gold(cr, TR("power: turn the key"), 0, 0.62, 0.12, 0, DESK_FONT_ENGRAVE, lit);
 		/* the lip at its free edge a finger lifts it by */
 		double ly = (CC_LID_S1 - CC_LID_S0) * 0.5 - 0.05;
 		desk_rounded_path(cr, -0.24, ly - 0.03, 0.48, 0.06, 0.03);
@@ -27303,9 +27307,9 @@ static void cc_lock_face(cairo_t *cr, const struct cc_view *v)
 	double lit = cc_flat_lit(v, CC_PW_LOCK_U, RM_CC_SKIN, CC_PW_KEY_S);
 	cairo_save(cr);
 	if (cc_plane(cr, v, CC_PW_LOCK_U, RM_CC_SKIN + 0.002, CC_PW_KEY_S)) {
-		cc_gold(cr, "\xE9\x8D\xB5" /* 鍵 */, 0, -0.27, 0.12, 0, DESK_FONT_PRINT, lit);
-		cc_gold(cr, "\xE5\x88\x87" /* 切 */, -0.30, 0.04, 0.09, 0, DESK_FONT_PRINT, lit);
-		cc_gold(cr, "\xE5\x85\xA5" /* 入 */, 0.30, 0.04, 0.09, 0, DESK_FONT_PRINT, lit);
+		cc_gold(cr, "\xE9\x8D\xB5" /* 鍵 */, 0, -0.28, 0.15, 0, DESK_FONT_PRINT, lit);
+		cc_gold(cr, "\xE5\x88\x87" /* 切 */, -0.32, 0.05, 0.12, 0, DESK_FONT_PRINT, lit);
+		cc_gold(cr, "\xE5\x85\xA5" /* 入 */, 0.32, 0.05, 0.12, 0, DESK_FONT_PRINT, lit);
 	}
 	cairo_restore(cr);
 }
@@ -27334,7 +27338,7 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 		break;
 	case CC_VOL:
 		/* the bridge and the block are one picture: the block is on the string */
-		cc_koto(cr, &v, st ? st->volume : 0.5, st ? st->mv[CC_MUTE] : 0.0);
+		cc_koto(cr, &v, st ? st->volume : 0.5, st ? st->mv[CC_MUTE] : 0.0, !st || st->mixer);
 		break;
 	case CC_MUTE:
 		break;   /* (drawn with the string, CC_VOL) */
@@ -27347,14 +27351,9 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 	case CC_NIGHT:
 		cc_shoji(cr, &v, st ? st->mv[CC_NIGHT] : 0.0, !st || st->night_ok);
 		break;
-	case CC_CRT: {
-		double b[3] = { 0, 0, 0 };
-		if (st) {
-			memcpy(b, st->beads, sizeof b);
-		}
-		cc_soroban(cr, &v, b, st && st->battery);
+	case CC_CRT:
+		cc_soroban(cr, &v, st);
 		break;
-	}
 	case CC_BATT:
 		break;   /* (the soroban's third row, CC_CRT) */
 	case CC_LOCK:
@@ -27380,9 +27379,24 @@ static void cc_control_paint(cairo_t *cr, struct room_render *rr, double ox, dou
 		int mode = st ? st->screens_mode : 0;
 		const char *mark = st && !st->screens_ok ? "\xE4\xB8\x80" /* 一 */
 			: MARK[mode >= 0 && mode < DESK_SCREENS_MODES ? mode : 0];
-		cc_impression(cr, &v, 0.10, -1.22, mark);
+		static const char *const WAY[DESK_SCREENS_MODES] = { "extend", "mirror", "this only",
+			"other only" };
+		const char *word = st && !st->screens_ok ? TR("one screen")
+			: TR(WAY[mode >= 0 && mode < DESK_SCREENS_MODES ? mode : 0]);
 		cc_seal(cr, &v, i, "\xE6\x98\xA0" /* 映 */, TR("displays"), 1.0 - push, RM_CC_SKIN,
 			false);
+		/* and the way the screens are used now, over its word: the mark it stamps, and the word */
+		cairo_save(cr);
+		if (cc_plane(cr, &v, CC[i].u, RM_CC_SKIN + 0.003, CC[i].s)) {
+			double my = -(CC_SEAL_R + 0.44), lit = cc_flat_lit(&v, CC[i].u, RM_CC_SKIN, CC[i].s);
+			desk_rounded_path(cr, -0.36, my - 0.12, 0.15, 0.15, 0.02);
+			cc_rgb(cr, cc_pal()->shu, 1.0, 0.95);
+			cairo_fill(cr);
+			show_text_as(cr, DESK_FONT_PRINT, mark, -0.285, my - 0.005, 0.12, true, 0.95, 0.92,
+				0.84, 0.95, 0);
+			cc_gold(cr, word, -0.18, my, 0.12, -1, DESK_FONT_ENGRAVE, lit);
+		}
+		cairo_restore(cr);
 		break;
 	}
 	case CC_PW_OFF:
@@ -27440,8 +27454,19 @@ static void cc_reach(int i, double *u0, double *u1, double *s0, double *s1, doub
 		*s0 = CC[i].s - CC[i].hs - 0.30;
 		*s1 = CC[i].s + CC[i].hs + 0.20;
 		break;
+	case CC_LOCK:
+	case CC_SLEEP:
+	case CC_AIR:
+	case CC_SAVE:
 	case CC_DISPLAY:
-		*u1 = 0.40;
+	case CC_PW_OFF:
+	case CC_PW_BOOT:
+	case CC_PW_OUT:
+	case CC_PW_SUSPEND:
+		/* (their words above them, and the mode's over DISPLAY's, and a slip beside 省) */
+		*u0 -= 0.15;
+		*u1 += 0.25;
+		*s1 += 0.60;
 		break;
 	case CC_PW_KEY:
 		*u0 -= 0.25;
@@ -28128,7 +28153,9 @@ uint64_t desk_console_piece_key(int p, const struct desk_console_state *st,
 	switch (p) {
 	case CC_CRT:
 		for (int r = 0; r < 3; r++) {
-			KEY_ADD(h, st ? st->beads[r] : 0.0);
+			KEY_ADD(h, st ? st->bead_from[r] : 0);
+			KEY_ADD(h, st ? st->bead_to[r] : 0);
+			KEY_ADD(h, st ? st->bead_u[r] : 0.0);
 		}
 		KEY_ADD(h, st && st->battery);
 		break;

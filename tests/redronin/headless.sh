@@ -25,7 +25,7 @@ bind = SUPER+Y exec true
 bind = SUPER+nosuchkey close
 EOF
 
-desk --headless --size 1600x1000 > /out/desk.log 2>&1 &
+DESK_TEST_NO_POWER=1 desk --headless --size 1600x1000 > /out/desk.log 2>&1 &
 desk_pid=$!
 i=0
 while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 600 ]; do
@@ -181,7 +181,7 @@ else
 	i=0; while ! grep -q 'MOCK ready' "$mlog" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
 	grep -q 'MOCK ready' "$mlog" && pass "rr/console: stand-in NM and BlueZ on a private bus" \
 		|| fail "rr/console: the mock did not start: $(cat /out/mock-netbt.out)"
-	DESK_PROFILE=1 desk --headless --size 1920x1080 > /out/desk-console.log 2>&1 &
+	DESK_TEST_NO_POWER=1 DESK_PROFILE=1 desk --headless --size 1920x1080 > /out/desk-console.log 2>&1 &
 	desk_pid=$!
 	i=0
 	while ! ls "$XDG_RUNTIME_DIR"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 600 ]; do
@@ -326,12 +326,19 @@ else
 	near "$v1" 0.25 && near "$(cv vol)" 0.85 \
 		&& pass "rr/console: the koto bridge put at a quarter and at 0.85 sets the volume there" \
 		|| fail "rr/console: volume $v1 / $(cv vol)"
+	# (what the mixer says, not what was wished: with no mixer the block stays off the string)
 	m0=$(cv muted); press mute; settle 1
 	m1=$(cv muted); press mute; settle 1
-	[ "$m1" != "$m0" ] && [ "$(cv muted)" = "$m0" ] && saw_log 'console: the block on the string' \
-		&& saw_log 'console: the block off the string' \
-		&& pass "rr/console: the block laid on the string and taken off again turns mute over and back" \
-		|| fail "rr/console: mute $m0 $m1 $(cv muted)"
+	if [ "$(cv mixer)" = true ]; then
+		[ "$m1" != "$m0" ] && [ "$(cv muted)" = "$m0" ] \
+			&& pass "rr/console: the block laid on the string mutes the mixer, taken off unmutes it" \
+			|| fail "rr/console: mute $m0 $m1 $(cv muted)"
+	else
+		[ "$m0" = false ] && [ "$m1" = false ] && cq | grep -q '"mute":0.00' \
+			&& saw_log 'console: the block: no mixer here to mute' \
+			&& pass "rr/console: no mixer here: the block stays off the string and says so" \
+			|| fail "rr/console: mute with no mixer: $m0 $m1 $(cq | grep -o '"mute":[0-9.]*')"
+	fi
 	# the andon's screen and the blind
 	set -- $(at bright 0.30); desk-ctl do "cabinet click $1 $2" >/dev/null; settle 1
 	near "$(cv bright)" 0.30 && pass "rr/console: the andon's screen drawn down to 0.30 dims the lamp" \
@@ -382,8 +389,8 @@ else
 	cab | grep -q '"drawer":"wifi"' && pass "rr/console: the cord's knot pulls out the Wi-Fi drawer" \
 		|| fail "rr/console: knot: $(cab | head -c 80)"
 	desk-ctl do cabinet shut >/dev/null; settle 2
-	cq | grep -q '"beads":\[[0-9.]*,[0-9.]*,[0-9.]*\]' && cq | grep -q '"knot":[01].00' \
-		&& pass "rr/console: the soroban counts CPU, memory and battery in beads ($(cv beads | head -c 1))" \
+	cq | grep -q '"beads":\[[0-9]*,[0-9]*,[0-9]*\]' && cq | grep -q '"knot":[01].00' \
+		&& pass "rr/console: the soroban sets battery, CPU and memory on its rods ($(cq | grep -o '"beads":\[[0-9,]*\]'))" \
 		|| fail "rr/console: soroban/knot: $(cq | head -c 300)"
 	# the seal box: the key, the lid, and one of the four under it
 	press lid; settle 1
@@ -408,11 +415,15 @@ else
 	[ "$(cv key)" = 0.00 ] && [ "$(cv lid)" = 0.00 ] \
 		&& pass "rr/console: after the suspend the box is put back: key out, lid shut" \
 		|| fail "rr/console: key out: $(cv key) $(cv lid)"
-	# nothing ticks per frame while it stands still
-	settle 4
-	fr=$(grep 'profile 2' /out/desk-console.log | tail -n 1 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p')
-	[ -n "$fr" ] && [ "$fr" -le 10 ] && pass "rr/console: standing still, $fr frames in 2 s" \
-		|| fail "rr/console: idle frames: $fr"
+	# nothing ticks per frame while it stands still: the middle of three 2 s windows, after it
+	# has settled. Measured: 4 (the desk's own once-a-second round, two frames a time); the
+	# console adds none -- the soroban moves only on a reading held for 2 s, a slide of 13
+	# frames at most -- so 6 leaves room for one slide, and no more
+	settle 8
+	fr=$(grep 'profile 2' /out/desk-console.log | tail -n 3 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' \
+		| sort -n | sed -n 2p)
+	[ -n "$fr" ] && [ "$fr" -le 6 ] && pass "rr/console: standing still, $fr frames in 2 s (median of 3)" \
+		|| fail "rr/console: idle frames: $(grep 'profile 2' /out/desk-console.log | tail -n 3 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' | tr '\n' ' ')"
 	shot 28-console-after-1080
 	# and last, SLEEP and LOCK, one straight after the other: each locks the desk (SLEEP locks
 	# the door before the screens go dark), and SLEEP's darkness comes a moment after its stamp

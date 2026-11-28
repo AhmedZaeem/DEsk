@@ -12,7 +12,6 @@
 /* explicit_bzero and pipe2 are glibc's and the BSDs', past POSIX */
 #define _DEFAULT_SOURCE
 #define _GNU_SOURCE
-#include "power.h"
 #include "lock.h"
 #include "session.h"
 
@@ -207,7 +206,7 @@ static int bus_ready(int fd, uint32_t mask, void *data)
 bool desk_lock_watch(struct wl_event_loop *loop, void (*lock)(void *data),
 	void (*unlock)(void *data), void *data)
 {
-	if (!desk_session_is_desktop() || desk_system_bus_open(&g_sys) < 0) {
+	if (!desk_session_is_desktop() || sd_bus_open_system(&g_sys) < 0) {
 		return false;
 	}
 	sd_bus_error err = SD_BUS_ERROR_NULL;

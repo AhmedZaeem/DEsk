@@ -199,9 +199,13 @@ struct desk_console_state {
 	 * each; nothing else in here moves. */
 	double mv[DESK_CC_COUNT];
 	bool muted;
-	/* the soroban's three rows, CPU, memory and battery: how many of the ten beads are counted,
-	 * moving between whole numbers only while they slide; and whether there is a battery */
-	double beads[3];
+	bool mixer;         /* there is a mixer to mute and turn (wpctl) */
+	/* the soroban's three rows, the battery, CPU and memory: each a percentage in fives, set on
+	 * its rods as a soroban has it (a heaven bead for five, earth beads for ones), and while the
+	 * beads slide from one to the next, how far they have got (0 .. 1); and whether there is a
+	 * battery at all -- none is not the same as empty */
+	int bead_from[3], bead_to[3];
+	double bead_u[3];
 	bool battery;
 };
 void desk_draw_console(cairo_t *cr, int w, int h,

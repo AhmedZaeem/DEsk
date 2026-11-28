@@ -1654,11 +1654,16 @@ struct desk_server {
 	double cc_mv[DESK_CC_COUNT], cc_mv_from[DESK_CC_COUNT], cc_mv_to[DESK_CC_COUNT];
 	double cc_mv_start[DESK_CC_COUNT];
 	bool cc_mv_moving[DESK_CC_COUNT];
-	double cc_bead[3], cc_bead_from[3], cc_bead_to[3], cc_bead_start[3];
+	double cc_bead_ema[3], cc_bead_start[3], cc_bead_since[3], cc_bead_u[3];
+	int cc_bead_from[3], cc_bead_to[3], cc_bead_pend[3];
 	bool cc_bead_moving[3];
 	double cc_meters_at;            /* when the meters were last read for the soroban */
 	int cc_mute_want;               /* the block laid on or taken off, before the mixer says: -1 */
 	int cc_lock_count, cc_sleep_count;   /* for desk-ctl query: LOCK and SLEEP pressed */
+	/* desk-ctl query's points to press each control at, found once for a layout (cc_query) */
+	int cc_q_w, cc_q_h, cc_q_lid;
+	unsigned cc_q_room;
+	int cc_q_x[DESK_CC_COUNT], cc_q_y[DESK_CC_COUNT];
 	bool cc_painted;                /* paint_console drew something new: a frame is wanted */
 	struct desk_cab_state cab;
 	int cab_to;                     /* the drawer asked for: DESK_CAB_*, 0 none */
@@ -8987,9 +8992,13 @@ static void console_state(const struct desk_server *server,
 	for (int i = 0; i < DESK_CC_COUNT; i++) {
 		st->mv[i] = server->cc_mv[i];
 	}
-	st->muted = server->cc_mute_want >= 0 ? server->cc_mute_want != 0 : server->cc_meters.muted;
+	st->mixer = server->cc_meters.have_volume;
+	st->muted = st->mixer && (server->cc_mute_want >= 0 ? server->cc_mute_want != 0
+		: server->cc_meters.muted);
 	for (int r = 0; r < 3; r++) {
-		st->beads[r] = server->cc_bead[r];
+		st->bead_from[r] = server->cc_bead_from[r];
+		st->bead_to[r] = server->cc_bead_to[r];
+		st->bead_u[r] = server->cc_bead_u[r];
 	}
 	st->battery = server->cc_meters.have_battery;
 }
@@ -9148,10 +9157,8 @@ static void paint_console_body(struct desk_server *server)
 		/* the meters read once a tick of the tube's clock, the same tick
 		 * that moves the tube on: frames asked for in between (a knob
 		 * being turned) find nothing on it to draw again */
-		if (st.clock != server->cc_meters_clock) {
-			desk_meters_read(&server->cc_meters);
-			server->cc_meters_clock = st.clock;
-		}
+		/* (rr/console: the meters are read by the console's own tick, cc_bead_step, twice a
+		 * second, and not again here) */
 		struct desk_meters m = server->cc_meters;
 		desk_console_advance(&st, &m);
 		bool force = server->cc_live_w != w || server->cc_live_h != h
@@ -9858,11 +9865,15 @@ static void console_press(struct desk_server *server, int which)
 		/* rr/console: the block of kiri laid across the string, or taken off it */
 		bool now_muted = server->cc_mute_want >= 0 ? server->cc_mute_want != 0
 			: server->cc_meters.muted;
-		bool took = desk_meters_set_muted(now_muted ? 0 : 1);
-		server->cc_mute_want = now_muted ? 0 : 1;
+		bool took = server->cc_meters.have_volume && desk_meters_set_muted(now_muted ? 0 : 1);
 		snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.5);
-		wlr_log(WLR_INFO, "console: the block %s the string%s", now_muted ? "off" : "on",
-			took ? "" : " (no mixer here to mute)");
+		if (!took) {
+			/* nothing to mute: the block stays where it is, and its slip says why */
+			wlr_log(WLR_INFO, "console: the block: no mixer here to mute");
+			return;
+		}
+		server->cc_mute_want = now_muted ? 0 : 1;
+		wlr_log(WLR_INFO, "console: the block %s the string", now_muted ? "off" : "on");
 		console_live(server, true);
 		paint_console(server);
 		server_schedule_frames(server);
@@ -10045,8 +10056,9 @@ static double cc_mv_target(const struct desk_server *server, int i)
 	case DESK_CC_NIGHT:
 		return server->cc_night ? 1.0 : 0.0;
 	case DESK_CC_MUTE:
-		return (server->cc_mute_want >= 0 ? server->cc_mute_want != 0 : server->cc_meters.muted)
-			? 1.0 : 0.0;
+		/* (no mixer: the block lies off the string, with a slip to say so) */
+		return server->cc_meters.have_volume && (server->cc_mute_want >= 0
+			? server->cc_mute_want != 0 : server->cc_meters.muted) ? 1.0 : 0.0;
 	case DESK_CC_NET:
 		/* the wired line: up, and not out through a radio */
 		return server->cc_meters.net_up && !server->cc_meters.net_wireless ? 1.0 : 0.0;
@@ -10103,40 +10115,56 @@ static bool cc_mv_step(struct desk_server *server, double now, bool snap)
 	return going;
 }
 
-/* The soroban: the meters read at most twice a second, a row's count changed only when its value
- * has moved more than half a bead past it (so a value sitting on a boundary does not rock the
- * bead to and fro), and the beads slid to the new count in one motion. */
+/* The soroban, read twice a second. Each row is a percentage in fives (the battery, CPU,
+ * memory); the CPU's is an average over a few seconds, and a row's count changes only when
+ * the reading has stood at a new one for CC_BEAD_HOLD_S -- so load wandering up and down
+ * between two fives moves nothing -- and then its beads slide there in one motion. */
+#define CC_BEAD_HOLD_S 2.0
 static bool cc_bead_step(struct desk_server *server, double now, bool snap)
 {
-	if (snap || now - server->cc_meters_at >= 0.45) {
+	if (snap || now - server->cc_meters_at >= 0.5) {
+		double dt = snap ? 0.0 : now - server->cc_meters_at;
 		desk_meters_read(&server->cc_meters);
 		server->cc_meters_at = now;
+		const struct desk_meters *m = &server->cc_meters;
+		double val[3] = { m->have_battery ? m->battery : 0.0, m->cpu, m->mem };
+		static const double TAU[3] = { 0.0, 3.0, 1.0 };
+		for (int r = 0; r < 3; r++) {
+			double v = clampf_d(val[r], 0.0, 1.0);
+			double *e = &server->cc_bead_ema[r];
+			*e = snap || TAU[r] <= 0.0 ? v : *e + (v - *e) * (dt / (TAU[r] + dt));
+			int want = (int)lround(*e * 20.0) * 5;
+			if (snap) {
+				server->cc_bead_from[r] = server->cc_bead_to[r] = server->cc_bead_pend[r] = want;
+				server->cc_bead_u[r] = 1.0;
+				server->cc_bead_moving[r] = false;
+				continue;
+			}
+			if (want == server->cc_bead_to[r]) {
+				server->cc_bead_pend[r] = want;
+			} else if (want != server->cc_bead_pend[r]) {
+				server->cc_bead_pend[r] = want;
+				server->cc_bead_since[r] = now;
+			} else if (now - server->cc_bead_since[r] >= CC_BEAD_HOLD_S
+				&& !server->cc_bead_moving[r]) {
+				server->cc_bead_from[r] = server->cc_bead_to[r];
+				server->cc_bead_to[r] = want;
+				server->cc_bead_start[r] = now;
+				server->cc_bead_u[r] = 0.0;
+				server->cc_bead_moving[r] = true;
+			}
+		}
 	}
-	const struct desk_meters *m = &server->cc_meters;
-	double val[3] = { m->cpu, m->mem, m->have_battery ? m->battery : 0.0 };
 	bool going = false;
 	for (int r = 0; r < 3; r++) {
-		double want = clampf_d(val[r], 0.0, 1.0) * 10.0;
-		double to = server->cc_bead_to[r];
-		if (snap) {
-			server->cc_bead[r] = server->cc_bead_to[r] = round(want);
-			server->cc_bead_moving[r] = false;
-			continue;
-		}
-		if (fabs(want - to) > 0.65) {
-			server->cc_bead_from[r] = server->cc_bead[r];
-			server->cc_bead_to[r] = round(want);
-			server->cc_bead_start[r] = now;
-			server->cc_bead_moving[r] = true;
-		}
 		if (!server->cc_bead_moving[r]) {
 			continue;
 		}
 		double u = (now - server->cc_bead_start[r]) / CC_BEAD_S;
-		server->cc_bead[r] = server->cc_bead_from[r]
-			+ (server->cc_bead_to[r] - server->cc_bead_from[r]) * cc_mv_ease(u);
+		server->cc_bead_u[r] = cc_mv_ease(u);
 		if (u >= 1.0) {
-			server->cc_bead[r] = server->cc_bead_to[r];
+			server->cc_bead_u[r] = 1.0;
+			server->cc_bead_from[r] = server->cc_bead_to[r];
 			server->cc_bead_moving[r] = false;
 		} else {
 			going = true;
@@ -10876,14 +10904,15 @@ static void cc_query(struct desk_server *server, FILE *f)
 	struct desk_console_state st;
 	console_state(server, &st);
 	fprintf(f, ",\"console\":{\"up\":%s,\"wifi\":%s,\"bt\":%s,\"tags\":[%.2f,%.2f],"
-		"\"vol\":%.3f,\"muted\":%s,\"bright\":%.3f,\"screen\":%.3f,\"screen_ok\":%s,"
+		"\"vol\":%.3f,\"mixer\":%s,\"muted\":%s,\"bright\":%.3f,\"screen\":%.3f,\"screen_ok\":%s,"
 		"\"night\":%s,\"night_ok\":%s,\"air\":%s,\"save\":%s,\"save_ok\":%s,\"mode\":\"%s\","
 		"\"key\":%.2f,\"lid\":%.2f,\"locks\":%d,\"sleeps\":%d,\"knot\":%.2f,"
-		"\"beads\":[%.1f,%.1f,%.1f],\"mv\":{\"night\":%.2f,\"mute\":%.2f,\"air\":%.2f,"
+		"\"beads\":[%d,%d,%d],\"mv\":{\"night\":%.2f,\"mute\":%.2f,\"air\":%.2f,"
 		"\"save\":%.2f}",
 		console_up(server) && server->cc_t > 0.999 ? "true" : "false",
 		server->cc_wifi ? "true" : "false", server->cc_bt ? "true" : "false",
-		st.lever[0], st.lever[1], server->cc_vol, st.muted ? "true" : "false",
+		st.lever[0], st.lever[1], server->cc_vol, st.mixer ? "true" : "false",
+		st.muted ? "true" : "false",
 		server->cc_bright, server->cc_screen, server->cc_screen_ok ? "true" : "false",
 		server->cc_night ? "true" : "false", st.night_ok ? "true" : "false",
 		st.air_on ? "true" : "false", server->cc_save ? "true" : "false",
@@ -10891,47 +10920,69 @@ static void cc_query(struct desk_server *server, FILE *f)
 		server->screens_mode >= 0 && server->screens_mode < DESK_SCREENS_MODES
 			? MODE[server->screens_mode] : "?",
 		server->cc_key, server->cc_guard, server->cc_lock_count, server->cc_sleep_count,
-		st.mv[DESK_CC_NET], st.beads[0], st.beads[1], st.beads[2], st.mv[DESK_CC_NIGHT],
+		st.mv[DESK_CC_NET], st.bead_to[0], st.bead_to[1], st.bead_to[2], st.mv[DESK_CC_NIGHT],
 		st.mv[DESK_CC_MUTE], st.mv[DESK_CC_AIR], st.mv[DESK_CC_SAVE]);
-	/* each control: the point of the hit map nearest the middle of all its points */
-	double sx[DESK_CC_COUNT] = { 0 }, sy[DESK_CC_COUNT] = { 0 };
-	int cnt[DESK_CC_COUNT] = { 0 };
+	/* each control: the point of the hit map nearest the middle of all its points -- found once
+	 * for a size, a room and the lid's place, and kept (a scan of the screen is not for every
+	 * query) */
 	bool up = console_up(server) && server->cc_t > 0.999;
-	const int STEP = 4;
-	int gw = (w + STEP - 1) / STEP, gh = (h + STEP - 1) / STEP;
-	signed char *grid = up ? calloc((size_t)gw * gh, 1) : NULL;
-	for (int y = 0; grid && y < h; y += STEP) {
-		for (int x = 0; x < w; x += STEP) {
-			int id = desk_console_hit_lid(w, h, x, y, server->cc_guard);
-			grid[(size_t)(y / STEP) * gw + x / STEP] = (signed char)(id >= 0 ? id : -1);
-			if (id >= 0 && id < DESK_CC_COUNT) {
-				sx[id] += x;
-				sy[id] += y;
-				cnt[id]++;
-			}
-		}
-	}
-	fprintf(f, ",\"controls\":{");
-	bool first = true;
-	for (int i = 0; i < DESK_CC_COUNT && grid; i++) {
-		if (!cnt[i]) {
-			continue;
-		}
-		double cx = sx[i] / cnt[i], cy = sy[i] / cnt[i], best = 1e18, bx = cx, by = cy;
-		for (int y = 0; y < h; y += STEP) {
+	int lid = server->cc_guard > 0.999 ? 2 : server->cc_guard > 0.0005 ? 1 : 0;
+	unsigned room = desk_console_room(w, h);
+	if (up && lid != 1 && (server->cc_q_w != w || server->cc_q_h != h
+			|| server->cc_q_room != room || server->cc_q_lid != lid)) {
+		double sx[DESK_CC_COUNT] = { 0 }, sy[DESK_CC_COUNT] = { 0 };
+		int cnt[DESK_CC_COUNT] = { 0 };
+		const int STEP = 4;
+		int gw = (w + STEP - 1) / STEP, gh = (h + STEP - 1) / STEP;
+		signed char *grid = calloc((size_t)gw * gh, 1);
+		for (int y = 0; grid && y < h; y += STEP) {
 			for (int x = 0; x < w; x += STEP) {
-				double d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-				if (d < best && grid[(size_t)(y / STEP) * gw + x / STEP] == i) {
-					best = d;
-					bx = x;
-					by = y;
+				int id = desk_console_hit_lid(w, h, x, y, server->cc_guard);
+				grid[(size_t)(y / STEP) * gw + x / STEP] = (signed char)(id >= 0 ? id : -1);
+				if (id >= 0 && id < DESK_CC_COUNT) {
+					sx[id] += x;
+					sy[id] += y;
+					cnt[id]++;
 				}
 			}
 		}
-		fprintf(f, "%s\"%s\":[%d,%d]", first ? "" : ",", NAME[i], (int)bx, (int)by);
+		for (int i = 0; i < DESK_CC_COUNT; i++) {
+			server->cc_q_x[i] = server->cc_q_y[i] = -1;
+			if (!grid || !cnt[i]) {
+				continue;
+			}
+			double cx = sx[i] / cnt[i], cy = sy[i] / cnt[i], best = 1e18;
+			for (int y = 0; y < h; y += STEP) {
+				for (int x = 0; x < w; x += STEP) {
+					double d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+					if (d < best && grid[(size_t)(y / STEP) * gw + x / STEP] == i) {
+						best = d;
+						server->cc_q_x[i] = x;
+						server->cc_q_y[i] = y;
+					}
+				}
+			}
+		}
+		free(grid);
+		if (grid) {
+			server->cc_q_w = w;
+			server->cc_q_h = h;
+			server->cc_q_room = room;
+			server->cc_q_lid = lid;
+		}
+	}
+	bool kept = up && lid != 1 && server->cc_q_w == w && server->cc_q_h == h
+		&& server->cc_q_room == room && server->cc_q_lid == lid;
+	fprintf(f, ",\"controls\":{");
+	bool first = true;
+	for (int i = 0; kept && i < DESK_CC_COUNT; i++) {
+		if (server->cc_q_x[i] < 0) {
+			continue;
+		}
+		fprintf(f, "%s\"%s\":[%d,%d]", first ? "" : ",", NAME[i], server->cc_q_x[i],
+			server->cc_q_y[i]);
 		first = false;
 	}
-	free(grid);
 	fprintf(f, "},\"values\":{");
 	static const int VAL[3] = { DESK_CC_VOL, DESK_CC_BRIGHT, DESK_CC_SCREEN };
 	for (int k = 0; k < 3; k++) {

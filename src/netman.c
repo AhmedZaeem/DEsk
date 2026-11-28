@@ -7,6 +7,7 @@
 
 #define _DEFAULT_SOURCE
 #include "netman.h"
+#include "sysbus.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -42,24 +43,9 @@
 
 struct sd_bus *desk_sysbus_open(void)
 {
+	/* the test bus outside a desktop session, else the system bus (sysbus.c) */
 	sd_bus *bus = NULL;
-	const char *addr = getenv("DESK_SYSTEM_BUS_ADDRESS");
-	if (addr && *addr) {
-		if (sd_bus_new(&bus) < 0) {
-			return NULL;
-		}
-		sd_bus_set_address(bus, addr);
-		sd_bus_set_bus_client(bus, 1);
-		if (sd_bus_start(bus) < 0) {
-			sd_bus_unref(bus);
-			return NULL;
-		}
-		return bus;
-	}
-	if (sd_bus_open_system(&bus) < 0) {
-		return NULL;
-	}
-	return bus;
+	return desk_sysbus_connect(&bus, false) < 0 ? NULL : bus;
 }
 
 enum cmd_kind { CMD_SCAN = 1, CMD_CONNECT, CMD_FORGET, CMD_DISCONNECT };

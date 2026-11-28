@@ -676,6 +676,7 @@ static int describe(const char *act, char *out, size_t n)
 		{ "console", "Control Panel", TOOLS_G_SYSTEM },
 		{ "post", "Notices (the post box)", TOOLS_G_SYSTEM },
 		{ "settings", "Settings", TOOLS_G_SYSTEM },   /* rr/settings */
+		{ "workstation", "The workstation, in or out", TOOLS_G_PROGRAMS },   /* rr/workstation */
 		{ "lock", "Lock the screen", TOOLS_G_SYSTEM },
 		{ "logout", "Log out", TOOLS_G_SYSTEM },
 		{ "power", "Power menu", TOOLS_G_SYSTEM },

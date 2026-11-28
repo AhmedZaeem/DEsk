@@ -432,14 +432,20 @@ static const char *const TAP_WORDS[] = { "The launcher", "All Apps", "The drawer
 	NULL };
 static const char *const TAP_VALS[] = { "launcher", "shelf", "drawer", "none" };
 static const char *const SLEEP_WORDS[] = { "Never", "As on battery", NULL };
-/* (rr/term's and rr/workstation's keys: written here now, read by the desk once those are in) */
+/* (rr/term's and rr/workstation's keys, as those read them) */
 static const char *const TERM_STYLE_WORDS[] = { "Desk", "Plain", NULL };
 static const char *const TERM_STYLE_VALS[] = { "desk", "plain" };
 static const char *const TERM_THEME_WORDS[] = { "From the theme", "My own", NULL };
 static const char *const TERM_THEME_VALS[] = { "yes", "no" };
-static const char *const EDITOR_WORDS[] = { "Automatic", "Kate", "gedit", "Mousepad", "VS Code",
-	"Neovim", NULL };
-static const char *const EDITOR_VALS[] = { "auto", "kate", "gedit", "mousepad", "code", "nvim" };
+/* the workstation's editor (docs/redronin/WORKSTATION.md): a desktop file or app id, or none;
+ * one written by hand into shell.conf is kept, and none of these is ringed for it */
+static const char *const EDITOR_WORDS[] = { "None", "Android Studio", "VS Code", "VSCodium",
+	"Cursor", "Zed", "Kate", "gedit", NULL };
+static const char *const EDITOR_VALS[] = { "none", "android-studio", "code", "codium", "cursor",
+	"zed", "kate", "gedit" };
+static const char *const INCENSE_WORDS[] = { "15 minutes", "25 minutes", "45 minutes", "an hour",
+	NULL };
+static const char *const INCENSE_VALS[] = { "15", "25", "45", "60" };
 static const char *const ONOFF_WORDS[] = { "On", "Off", NULL };
 static const char *const ONOFF_VALS[] = { "on", "off" };
 static const char *const SLEEP_VALS[] = { "never", "allow" };
@@ -802,11 +808,25 @@ static const struct setting SETTINGS[] = {
 		TERM_STYLE_VALS, 0, NULL },
 	{ S_CHOICE, "terminal_theme", "Terminal colours", "From the theme: its paper and inks. My "
 		"own: the terminal program's own colours.", TERM_THEME_WORDS, TERM_THEME_VALS, 0, NULL },
-	{ S_CHOICE, "editor", "Text editor", "The editor the drawer and the workstation open. Any "
-		"other program's name can be written into shell.conf.", EDITOR_WORDS, EDITOR_VALS, 0,
+	/* rr/workstation's own keys (docs/redronin/WORKSTATION.md) */
+	{ S_CHOICE, "editor", "Workstation editor", "Whose main window gets the workstation: the "
+		"choba-dansu beside it, a terminal in its bay, the project on the plate. Any other "
+		"program's app id can be written into shell.conf. None: no workstation.", EDITOR_WORDS,
+		EDITOR_VALS, 0, NULL },
+	{ S_CHOICE, "workstation", "Workstation", "The whole of it, while an editor is named. "
+		"Super+Shift+E goes in and out.", ONOFF_WORDS, ONOFF_VALS, 0, NULL },
+	{ S_CHECK, "workstation_auto", "Go in as the editor's window comes up", "Off: only Super+Shift+E takes you in.", NULL, NULL, 1,
 		NULL },
-	{ S_CHOICE, "workstation", "Workstation", "The study set up for work: its editor, terminal "
-		"and tools laid out at hand.", ONOFF_WORDS, ONOFF_VALS, 1, NULL },
+	{ S_CHECK, "workstation_terminal_slot", "A terminal in the bay", "Started in the project's "
+		"folder when there is none.", NULL, NULL, 1, NULL },
+	{ S_CHECK, "workstation_strips", "Task strips", "Notes tagged #work on the tray.", NULL, NULL,
+		1, NULL },
+	{ S_CHECK, "workstation_status", "The project on the plate", "Its branch and changes; off, "
+		"only the editor's name.", NULL, NULL, 1, NULL },
+	{ S_CHECK, "workstation_incense", "Focus incense", "A stick lit for a stretch of work, burning down.", NULL, NULL, 1, NULL },
+	{ S_CHOICE, "workstation_incense_minutes", "One stick burns", "How long one stretch of work is.", INCENSE_WORDS,
+		INCENSE_VALS, 1, NULL },
+	{ S_CHECK, "workstation_hush", "A lit stick hushes the letters", "No sound for a letter while it burns.", NULL, NULL, 1, NULL },
 	{ S_SECTION, NULL, "THE MACHINE", NULL, NULL, NULL, 0, NULL },
 	{ S_ACTION, NULL, "Printers", "Adding a printer, and what is waiting to be printed.",
 		NULL, NULL, 0, &O_PRINTERS },

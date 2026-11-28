@@ -481,25 +481,62 @@ void desk_font_describe(char *buf, size_t n)
  *
  * So the face is resolved here once, as cairo resolves it (_cairo_ft_
  * resolve_pattern: the size in pixels, fontconfig's rules, the surface's
- * and the context's font options, the best match) -- and as cairo does,
- * once for every size it is set at (_cairo_ft_font_face_get_implementation
- * keeps the face it resolved first) -- and the context handed that: a face
+ * and the context's font options, the best match) -- once, at one size
+ * (KEPT_PX), where cairo keeps whichever size it resolved first
+ * (_cairo_ft_font_face_get_implementation), which with two threads drawing
+ * would be whichever got there first -- and the context handed that: a face
  * cairo looks up by itself, whose scaled fonts it finds again, glyphs and
  * all. The same file, the same options: the same pixels.
  * Called once the face, size and transform the text is set with are all
  * in place; nothing changes when the face is not a toy one. */
 #define KEPT_FACES 192
+/* the size every face is resolved at: one face for all the sizes it is set
+ * at (so cairo finds its scaled fonts, glyphs and all, again), and which
+ * one never hangs on which size, or which thread, asked for it first */
+#define KEPT_PX 16.0
 
 static struct kept_face {
 	cairo_font_face_t *face;
 	char family[96];
 	int slant, weight, stype;
-	double px;
 	unsigned long opts;
 	unsigned long used;
 } g_kept[KEPT_FACES];
 static unsigned long g_kept_clock;
 static pthread_mutex_t g_kept_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* (under g_kept_lock) the one kept for this, or -1, and the place to keep
+ * one in: an empty one, or the one asked for longest ago */
+static int kept_find_locked(const char *family, int slant, int weight, int stype,
+	unsigned long oh, int *slot)
+{
+	int at = -1;
+	for (int i = 0; i < KEPT_FACES; i++) {
+		struct kept_face *k = &g_kept[i];
+		if (!k->face) {
+			if (at < 0 || g_kept[at].face) {
+				at = i;
+			}
+			continue;
+		}
+		if (k->slant == slant && k->weight == weight && k->opts == oh
+			&& k->stype == stype && strcmp(k->family, family) == 0) {
+			return i;
+		}
+		if (at < 0 || (g_kept[at].face && k->used < g_kept[at].used)) {
+			at = i;
+		}
+	}
+	*slot = at < 0 ? 0 : at;
+	return -1;
+}
+
+/* (under g_kept_lock) a reference of the caller's own to the one kept at i */
+static cairo_font_face_t *kept_take_locked(int i)
+{
+	g_kept[i].used = ++g_kept_clock;
+	return cairo_font_face_reference(g_kept[i].face);
+}
 
 void desk_font_keep(cairo_t *cr)
 {
@@ -514,21 +551,6 @@ void desk_font_keep(cairo_t *cr)
 	if (!family || strlen(family) >= sizeof g_kept[0].family) {
 		return;
 	}
-	/* the size in pixels it is set at, as cairo works it out
-	 * (_compute_transform: the font matrix through the transform, its
-	 * scale across the x axis, no less than a pixel) */
-	cairo_matrix_t fm, ctm, sc;
-	cairo_get_font_matrix(cr, &fm);
-	cairo_get_matrix(cr, &ctm);
-	ctm.x0 = ctm.y0 = 0.0;
-	cairo_matrix_multiply(&sc, &fm, &ctm);
-	double det = sc.xx * sc.yy - sc.yx * sc.xy;
-	double major = hypot(sc.xx, sc.yx);
-	if (!isfinite(det) || det == 0.0 || !(major > 0.0)) {
-		return;
-	}
-	double px = fabs(det) / major;
-	px = px < 1.0 ? 1.0 : px;
 	/* the options it is resolved with: the surface's, under the context's */
 	cairo_surface_t *target = cairo_get_target(cr);
 	cairo_font_options_t *opt = cairo_font_options_create();
@@ -540,27 +562,16 @@ void desk_font_keep(cairo_t *cr)
 	unsigned long oh = cairo_font_options_hash(opt);
 	int stype = (int)cairo_surface_get_type(target);
 
-	pthread_mutex_lock(&g_kept_lock);
 	int slot = 0;
-	for (int i = 0; i < KEPT_FACES; i++) {
-		struct kept_face *k = &g_kept[i];
-		if (!k->face) {
-			slot = i;
-			continue;
-		}
-		if (k->slant == slant && k->weight == weight && k->opts == oh
-			&& k->stype == stype && strcmp(k->family, family) == 0) {
-			k->used = ++g_kept_clock;
-			cairo_font_face_t *f = cairo_font_face_reference(k->face);
-			pthread_mutex_unlock(&g_kept_lock);
-			cairo_font_options_destroy(opt);
-			cairo_set_font_face(cr, f);
-			cairo_font_face_destroy(f);
-			return;
-		}
-		if (g_kept[slot].face && k->used < g_kept[slot].used) {
-			slot = i;
-		}
+	pthread_mutex_lock(&g_kept_lock);
+	int i = kept_find_locked(family, slant, weight, stype, oh, &slot);
+	if (i >= 0) {
+		cairo_font_face_t *f = kept_take_locked(i);
+		pthread_mutex_unlock(&g_kept_lock);
+		cairo_font_options_destroy(opt);
+		cairo_set_font_face(cr, f);
+		cairo_font_face_destroy(f);
+		return;
 	}
 	pthread_mutex_unlock(&g_kept_lock);
 
@@ -576,7 +587,7 @@ void desk_font_keep(cairo_t *cr)
 		: slant == CAIRO_FONT_SLANT_OBLIQUE ? FC_SLANT_OBLIQUE : FC_SLANT_ROMAN);
 	FcPatternAddInteger(pat, FC_WEIGHT,
 		weight == CAIRO_FONT_WEIGHT_BOLD ? FC_WEIGHT_BOLD : FC_WEIGHT_MEDIUM);
-	FcPatternAddDouble(pat, FC_PIXEL_SIZE, px);
+	FcPatternAddDouble(pat, FC_PIXEL_SIZE, KEPT_PX);
 	FcConfigSubstitute(NULL, pat, FcMatchPattern);
 	cairo_ft_font_options_substitute(opt, pat);
 	FcDefaultSubstitute(pat);
@@ -593,15 +604,29 @@ void desk_font_keep(cairo_t *cr)
 		cairo_font_face_destroy(nf);
 		return;
 	}
+	/* Kept, and a reference of this call's own taken before the lock is
+	 * let go: another thread may let the kept one go the moment it is.
+	 * One put in meanwhile by another thread, for the same, is used and
+	 * this one let go. */
+	cairo_font_face_t *gone = NULL, *use;
 	pthread_mutex_lock(&g_kept_lock);
-	struct kept_face *k = &g_kept[slot];
-	if (k->face && k->face != nf) {
-		cairo_font_face_destroy(k->face);
+	i = kept_find_locked(family, slant, weight, stype, oh, &slot);
+	if (i >= 0) {
+		use = kept_take_locked(i);
+		gone = nf;
+	} else {
+		struct kept_face *k = &g_kept[slot];
+		gone = k->face;
+		*k = (struct kept_face){ .face = nf, .slant = slant, .weight = weight, .stype = stype,
+.opts = oh, .used = ++g_kept_clock };
+		snprintf(k->family, sizeof k->family, "%s", family);
+		use = cairo_font_face_reference(nf);
 	}
-	*k = (struct kept_face){ .face = nf, .slant = slant, .weight = weight, .stype = stype,
-		.px = px, .opts = oh, .used = ++g_kept_clock };
-	snprintf(k->family, sizeof k->family, "%s", family);
 	pthread_mutex_unlock(&g_kept_lock);
-	cairo_set_font_face(cr, nf);
+	if (gone) {
+		cairo_font_face_destroy(gone);
+	}
+	cairo_set_font_face(cr, use);
+	cairo_font_face_destroy(use);
 }
 /* ---- end rr/shelf-perf ---- */

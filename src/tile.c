@@ -303,8 +303,6 @@ static const char *const ACT_NAMES[TILE_ACT_COUNT] = {
 	[TILE_ACT_SCREEN] = "focusscreen",
 	[TILE_ACT_TO_SCREEN] = "movetoscreen",
 	[TILE_ACT_POINTER] = "pointer",
-	[TILE_ACT_CLICK] = "click",      /* rr/shelf-perf: test-only */
-	[TILE_ACT_SCROLL] = "scroll",    /* rr/shelf-perf: test-only */
 };
 
 const char *tile_act_name(enum tile_act a)
@@ -501,29 +499,6 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 		out->num2 = py;
 		return true;
 	}
-	/* ---- rr/shelf-perf: test-only pointer actions ---- */
-	case TILE_ACT_CLICK:
-		out->arg = 0;
-		if (!arg[0] || !strcasecmp(arg, "left")) {
-			return true;
-		}
-		if (!strcasecmp(arg, "right")) {
-			out->arg = 1;
-			return true;
-		}
-		say(err, errn, "click is left or right, not \"%s\"", arg);
-		return false;
-	case TILE_ACT_SCROLL: {
-		char *e1 = NULL;
-		double d = strtod(arg, &e1);
-		if (e1 == arg || (e1 && *e1) || !isfinite(d) || d == 0.0 || fabs(d) > 1000.0) {
-			say(err, errn, "scroll takes how far, such as 15 or -15, not \"%s\"", arg);
-			return false;
-		}
-		out->num = d;
-		return true;
-	}
-	/* ---- end rr/shelf-perf ---- */
 	case TILE_ACT_RESIZE: {
 		/* "resize 80 0", "resize -80 0", Hyprland's "80 0" or "80,0" */
 		char *e1 = NULL, *e2 = NULL;
@@ -577,6 +552,59 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 		return true;
 	}
 }
+
+/* ---- rr/shelf-perf: the test-only actions, desk-ctl's alone ---- */
+int tile_test_action_parse(const char *s, struct tile_action *out, char *err, size_t errn)
+{
+	memset(out, 0, sizeof *out);
+	if (err && errn) {
+		err[0] = '\0';
+	}
+	while (s && isspace((unsigned char)*s)) {
+		s++;
+	}
+	if (!s) {
+		return 0;
+	}
+	size_t n = 0;
+	while (s[n] && !isspace((unsigned char)s[n])) {
+		n++;
+	}
+	const char *arg = s + n;
+	while (isspace((unsigned char)*arg)) {
+		arg++;
+	}
+	char a[64];
+	snprintf(a, sizeof a, "%s", arg);
+	for (size_t k = strlen(a); k > 0 && isspace((unsigned char)a[k - 1]); k--) {
+		a[k - 1] = '\0';
+	}
+	if (n == 5 && !strncasecmp(s, "click", 5)) {
+		out->act = TILE_ACT_TEST_CLICK;
+		if (!a[0] || !strcasecmp(a, "left")) {
+			return 1;
+		}
+		if (!strcasecmp(a, "right")) {
+			out->arg = 1;
+			return 1;
+		}
+		say(err, errn, "click is left or right, not \"%s\"", a);
+		return -1;
+	}
+	if (n == 6 && !strncasecmp(s, "scroll", 6)) {
+		out->act = TILE_ACT_TEST_SCROLL;
+		char *e1 = NULL;
+		double d = strtod(a, &e1);
+		if (e1 == a || (e1 && *e1) || !isfinite(d) || d == 0.0 || fabs(d) > 1000.0) {
+			say(err, errn, "scroll takes how far, such as 15 or -15, not \"%s\"", a);
+			return -1;
+		}
+		out->num = d;
+		return 1;
+	}
+	return 0;
+}
+/* ---- end rr/shelf-perf ---- */
 
 /* ---- the keys ---- */
 

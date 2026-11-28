@@ -389,6 +389,25 @@ void desk_draw_book(cairo_t *cr, int w, int h, const struct desk_book_look *look
  * way through a turn but for the tabs at its middle -- and the leaf by
  * itself, over it, with its extent (false: no leaf is going over). */
 void desk_draw_book_still(cairo_t *cr, int w, int h, const struct desk_book_look *look);
+/* ---- rr/shelf-perf: the still printed off the painting thread ----
+ * Where the book stands on the shelf, on a w by h screen (its spine's
+ * middle and height), as the room up now has it: the one thing of the
+ * room the book is drawn with. Worked out on the painting thread only (ok
+ * false anywhere else), and handed to a still printed on another
+ * (book-press.c), which must not touch the room: draw.c's rooms are let
+ * go of by the painting thread alone (room_reap). */
+struct desk_book_spine {
+	bool ok;
+	double cx, cy, sh;
+};
+void desk_book_spine(int w, int h, struct desk_book_spine *out);
+/* desk_draw_book_still with that, for a thread that is not the painter */
+void desk_draw_book_still_at(cairo_t *cr, int w, int h, const struct desk_book_look *look,
+	const struct desk_book_spine *spine);
+/* The calling thread is not the painting thread: the room is refused it
+ * (room_for* gives it nothing, and never lets a room go on it). */
+void desk_draw_off_painter(void);
+/* ---- end rr/shelf-perf ---- */
 void desk_draw_book_leaf(cairo_t *cr, int w, int h, const struct desk_book_look *look);
 bool desk_book_leaf_box(int w, int h, const struct desk_book_look *look, double box[4]);
 /* And what the hand on it changes, for a still drawn with hover and

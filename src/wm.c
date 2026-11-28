@@ -4146,8 +4146,13 @@ static uint64_t book_still_key(struct desk_server *server, const struct desk_boo
 	desk_apps_release(l);
 	int taken = server->shelf_binder, tk = server->take.base >= 0 ? server->take.idx : -1;
 	int size[2] = { server->desk_w, server->desk_h };
+	/* rr/shelf-perf: and the pixels it is printed at, which the graphics
+	 * level sets (Ultra's overlay is the screen's own) */
+	int ov[3] = { 0, 0, (int)desk_gfx_level() };
+	desk_overlay_size(server->desk_w, server->desk_h, &ov[0], &ov[1]);
 	uint64_t k = 14695981039346656037ull;
 	k = key_add(k, &gen, sizeof gen);
+	k = key_add(k, ov, sizeof ov);
 	k = key_add(k, &taken, sizeof taken);
 	k = key_add(k, &tk, sizeof tk);
 	k = key_add(k, &server->binder_t, sizeof server->binder_t);
@@ -4298,8 +4303,17 @@ static int press_ready(int fd, uint32_t mask, void *data)
 	cairo_surface_t *pic;
 	bool any = false;
 	while ((pic = desk_press_take(&pj))) {
-		if (pj.w != server->desk_w || pj.h != server->desk_h) {
-			cairo_surface_destroy(pic);   /* for a screen gone */
+		/* where it would lie now, as book_still_put's wait has it: for a
+		 * screen, an overlay, gone, it is let go of */
+		struct desk_press_still now;
+		double box[4];
+		desk_book_box(server->desk_w, server->desk_h, &pj.lk, box);
+		if (pj.w != server->desk_w || pj.h != server->desk_h
+			|| !sprite_geom(server, box, pj.shrink, &now) || pj.x0 != now.x0
+			|| pj.y0 != now.y0 || pj.bw != now.bw || pj.bh != now.bh || pj.fx != now.fx
+			|| pj.fy != now.fy || pj.x != now.x || pj.y != now.y || pj.dw != now.dw
+			|| pj.dh != now.dh || pj.ox != now.ox || pj.oy != now.oy) {
+			cairo_surface_destroy(pic);
 			continue;
 		}
 		struct desk_buf *b = buf_adopt(pic);
@@ -4365,6 +4379,7 @@ static bool book_ahead(struct desk_server *server)
 		if (sprite_geom(server, box, shrink, &job)) {
 			job.key = key;
 			job.lk = lk;
+			job.shrink = shrink;
 			if (desk_press_still(&job)) {
 				continue;   /* the next as well: they are queued, not drawn */
 			}
@@ -24995,6 +25010,51 @@ static void launcher_open(struct desk_server *server)
 static void pointer_button(struct desk_server *server, struct wlr_pointer_button_event *event);
 static void pointer_axis(struct desk_server *server, struct wlr_pointer_axis_event *event);
 
+/* ---- rr/shelf-perf: test-only, a click and a wheel where the pointer is
+ * (desk-ctl's "do click", "do scroll 15": tile_test_action_parse) ---- */
+static bool tile_test_do(struct desk_server *server, const struct tile_action *a, char *why,
+	size_t whyn)
+{
+	if (why && whyn) {
+		why[0] = '\0';
+	}
+	if (locked(server) || console_dying(server)) {
+		if (why && whyn) {
+			snprintf(why, whyn, "the desk is locked");
+		}
+		return false;
+	}
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	uint32_t now = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+	if (a->act == TILE_ACT_TEST_CLICK) {
+		struct wlr_pointer_button_event ev = {
+			.time_msec = now,
+			.button = a->arg ? BTN_RIGHT : BTN_LEFT,
+			.state = WL_POINTER_BUTTON_STATE_PRESSED,
+		};
+		pointer_button(server, &ev);
+		ev.state = WL_POINTER_BUTTON_STATE_RELEASED;
+		ev.time_msec += 40;
+		pointer_button(server, &ev);
+		return true;
+	}
+	if (a->act == TILE_ACT_TEST_SCROLL) {
+		struct wlr_pointer_axis_event ev = {
+			.time_msec = now,
+			.source = WL_POINTER_AXIS_SOURCE_WHEEL,
+			.orientation = WL_POINTER_AXIS_VERTICAL_SCROLL,
+			.relative_direction = WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL,
+			.delta = a->num,
+			.delta_discrete = (int32_t)lround(a->num / 15.0 * 120.0),
+		};
+		pointer_axis(server, &ev);
+		return true;
+	}
+	return false;
+}
+/* ---- end rr/shelf-perf ---- */
+
 static bool tile_do(struct desk_server *server, const struct tile_action *a, char *why,
 	size_t whyn)
 {
@@ -25136,38 +25196,6 @@ static bool tile_do(struct desk_server *server, const struct tile_action *a, cha
 		ok = true;
 		break;
 	}
-	/* ---- rr/shelf-perf: test-only, a click and a wheel where the pointer is ---- */
-	case TILE_ACT_CLICK: {
-		struct timespec ts;
-		clock_gettime(CLOCK_MONOTONIC, &ts);
-		struct wlr_pointer_button_event ev = {
-			.time_msec = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000),
-			.button = a->arg ? BTN_RIGHT : BTN_LEFT,
-			.state = WL_POINTER_BUTTON_STATE_PRESSED,
-		};
-		pointer_button(server, &ev);
-		ev.state = WL_POINTER_BUTTON_STATE_RELEASED;
-		ev.time_msec += 40;
-		pointer_button(server, &ev);
-		ok = true;
-		break;
-	}
-	case TILE_ACT_SCROLL: {
-		struct timespec ts;
-		clock_gettime(CLOCK_MONOTONIC, &ts);
-		struct wlr_pointer_axis_event ev = {
-			.time_msec = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000),
-			.source = WL_POINTER_AXIS_SOURCE_WHEEL,
-			.orientation = WL_POINTER_AXIS_VERTICAL_SCROLL,
-			.relative_direction = WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL,
-			.delta = a->num,
-			.delta_discrete = (int32_t)lround(a->num / 15.0 * 120.0),
-		};
-		pointer_axis(server, &ev);
-		ok = true;
-		break;
-	}
-	/* ---- end rr/shelf-perf ---- */
 	case TILE_ACT_SCREEN: {
 		struct desk_output *fo = ws_focus_out(server);
 		struct wlr_output *nx = fo ? wlr_output_layout_adjacent_output(server->output_layout,
@@ -25450,9 +25478,12 @@ static int ctl_readable(int fd, uint32_t mask, void *data)
 	} else if (!strncmp(cmd, "do ", 3)) {
 		struct tile_action a;
 		char why[200];
-		if (!tile_action_parse(cmd + 3, &a, why, sizeof why)) {
+		/* rr/shelf-perf: the test-only actions, here and nowhere else */
+		int test = tile_test_action_parse(cmd + 3, &a, why, sizeof why);
+		if (test < 0 || (!test && !tile_action_parse(cmd + 3, &a, why, sizeof why))) {
 			fprintf(f, "error: %s\n", why);
-		} else if (!tile_do(c->server, &a, why, sizeof why)) {
+		} else if (test ? !tile_test_do(c->server, &a, why, sizeof why)
+			: !tile_do(c->server, &a, why, sizeof why)) {
 			fprintf(f, "error: %s\n", why[0] ? why : "it could not be done");
 		} else {
 			fprintf(f, "ok\n");
@@ -39985,6 +40016,13 @@ int main(int argc, char **argv)
 		wl_event_source_remove(server.end_timer);
 		server.end_timer = NULL;
 	}
+	/* rr/shelf-perf: the book press ended -- what it prints finished, and
+	 * joined -- before anything it draws with goes */
+	if (server.press_src) {
+		wl_event_source_remove(server.press_src);
+		server.press_src = NULL;
+	}
+	desk_press_stop();
 	/* and the room is not left being traced into exit() */
 	desk_room_stop();
 	render_unpublish();

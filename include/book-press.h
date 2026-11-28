@@ -20,7 +20,11 @@ struct desk_press_still {
 	double fx, fy;
 	int x0, y0, bw, bh;
 	int x, y, dw, dh, ox, oy;
+	double shrink;              /* what sprite_geom was asked for it with (0: whole) */
 	struct desk_book_look lk;   /* its strings are the job's own, below */
+	/* the room's part of it, from the desk's thread (desk_press_still sets
+	 * it): the press never touches the room */
+	struct desk_book_spine spine;
 	char query[256];
 	char preedit[256];
 };
@@ -44,14 +48,20 @@ cairo_surface_t *desk_press_take(struct desk_press_still *out);
  * printed, it is waited for; only queued, it is taken off the queue and
  * NULL returned, for the caller to draw it itself. */
 cairo_surface_t *desk_press_wait(uint64_t key, struct desk_press_still *out);
-/* Every still queued and not yet started let go (the screen, the book is
- * another now). Those printed stay, for take to let go of. */
+/* Every still asked for before let go -- queued, printed and not taken,
+ * and the one being printed when it is done (the screen, the look, the
+ * book is another now): none of them is handed over after this. */
 void desk_press_forget(void);
 /* Something else to print on the press's thread, before any still: fn(arg)
- * is called there, and owns arg. False: no press, or no room (fn is not
+ * is called there, and owns arg; or, the press stopped first, drop(arg)
+ * on the thread stopping it. False: no press, or no room (neither is
  * called). */
-bool desk_press_job(void (*fn)(void *), void *arg);
+bool desk_press_job(void (*fn)(void *), void (*drop)(void *), void *arg);
 /* Nothing queued, nothing printing. */
 bool desk_press_idle(void);
+/* The thread ended and joined -- what it is printing finished first --
+ * and everything it held let go: before anything it draws with goes.
+ * desk_press_fd is -1 after, and nothing is printed again. */
+void desk_press_stop(void);
 
 #endif

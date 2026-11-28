@@ -1800,6 +1800,18 @@ void desk_apps_shutdown(void)
 }
 
 static struct desk_app_list g_empty;
+/* rr/shelf-perf: filled once, not each time it is handed out -- two threads
+ * (the desk's and the book press's) may be reading it as it is */
+static pthread_once_t g_empty_once = PTHREAD_ONCE_INIT;
+
+static void empty_fill(void)
+{
+	for (int i = 0; i < DESK_SHELF_COUNT; i++) {
+		g_empty.shelf[i] = SHELF_DEFAULT[i];
+	}
+	g_empty.shelf[DESK_SHELF_FAV] = SHELF_FAV_INFO;
+	g_empty.scan_generation = 0;
+}
 
 const struct desk_app_list *desk_apps_acquire(void)
 {
@@ -1810,11 +1822,7 @@ const struct desk_app_list *desk_apps_acquire(void)
 	}
 	pthread_mutex_unlock(&g_lock);
 	if (!s) {
-		for (int i = 0; i < DESK_SHELF_COUNT; i++) {
-			g_empty.shelf[i] = SHELF_DEFAULT[i];
-		}
-		g_empty.shelf[DESK_SHELF_FAV] = SHELF_FAV_INFO;
-		g_empty.scan_generation = 0;
+		pthread_once(&g_empty_once, empty_fill);
 		return &g_empty;
 	}
 	return &s->pub;

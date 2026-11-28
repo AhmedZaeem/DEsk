@@ -3,6 +3,7 @@
 #include "i18n.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -2145,7 +2146,13 @@ static const char *const WORDS[][DESK_LANG_COUNT] = {
 
 #define NWORDS (sizeof WORDS / sizeof WORDS[0])
 
-static enum desk_lang g_lang = DESK_LANG_EN;
+/* rr/shelf-perf: set on the desk's thread, read on the book press's too */
+static _Atomic int g_lang = DESK_LANG_EN;
+
+static enum desk_lang lang_now(void)
+{
+	return (enum desk_lang)atomic_load_explicit(&g_lang, memory_order_relaxed);
+}
 
 /* an open-addressed table of the English, built once */
 #define SLOTS 1024
@@ -2183,14 +2190,15 @@ const char *desk_tr(const char *key)
 	}
 	const char *bar = strchr(key, '|');
 	const char *english = bar ? bar + 1 : key;
-	if (g_lang == DESK_LANG_EN) {
+	enum desk_lang lang = lang_now();
+	if (lang == DESK_LANG_EN) {
 		return english;
 	}
 	pthread_once(&g_once, build);
 	unsigned k = hash(key) % SLOTS;
 	while (g_slot[k] >= 0) {
 		if (!strcmp(WORDS[g_slot[k]][DESK_LANG_EN], key)) {
-			const char *t = WORDS[g_slot[k]][g_lang];
+			const char *t = WORDS[g_slot[k]][lang];
 			return t && *t ? t : english;
 		}
 		k = (k + 1) % SLOTS;
@@ -2245,17 +2253,18 @@ void desk_font_set_region(enum desk_lang lang);
 
 void desk_lang_set(enum desk_lang l)
 {
-	g_lang = l >= 0 && l < DESK_LANG_COUNT ? l : DESK_LANG_EN;
+	l = l >= 0 && l < DESK_LANG_COUNT ? l : DESK_LANG_EN;
+	atomic_store(&g_lang, (int)l);
 	/* the Chinese, Japanese and Korean faces drawn for what is written in
 	 * them, each as it is printed there; and text set before it is known
 	 * what it says is in this language */
-	desk_font_set_region(g_lang);
-	desk_font_set_wide_default(desk_lang_wide(g_lang));
+	desk_font_set_region(l);
+	desk_font_set_wide_default(desk_lang_wide(l));
 }
 
 enum desk_lang desk_lang_get(void)
 {
-	return g_lang;
+	return lang_now();
 }
 
 bool desk_lang_wide(enum desk_lang l)
@@ -2415,7 +2424,7 @@ const char *desk_month_name(int m, enum desk_name form)
 {
 	m = ((m % 12) + 12) % 12;
 	const char *const (*t)[12] = form == DESK_NAME_WHOLE ? MONTH_WHOLE : MONTH_SHORT;
-	return name_in(t[g_lang], t[DESK_LANG_EN], m);
+	return name_in(t[lang_now()], t[DESK_LANG_EN], m);
 }
 
 const char *desk_day_name(int wd, enum desk_name form)
@@ -2423,5 +2432,5 @@ const char *desk_day_name(int wd, enum desk_name form)
 	wd = ((wd % 7) + 7) % 7;
 	const char *const (*t)[7] = form == DESK_NAME_WHOLE ? DAY_WHOLE
 		: form == DESK_NAME_SHORT ? DAY_SHORT : DAY_LETTER;
-	return name_in(t[g_lang], t[DESK_LANG_EN], wd);
+	return name_in(t[lang_now()], t[DESK_LANG_EN], wd);
 }

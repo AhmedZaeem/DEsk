@@ -115,10 +115,6 @@ enum tile_act {
 	TILE_ACT_SCREEN,         /* the keys and pointer to the screen that way */
 	TILE_ACT_TO_SCREEN,      /* the front sheet to the screen that way, into the stack shown there */
 	TILE_ACT_POINTER,        /* the pointer to X Y on the layout, as a mouse would take it (for tests) */
-	/* ---- rr/shelf-perf: test-only, to drive the bookcase from desk-ctl ---- */
-	TILE_ACT_CLICK,          /* a click where the pointer is: "click" (left) or "click right" (for tests) */
-	TILE_ACT_SCROLL,         /* a turn of the wheel where the pointer is: "scroll 15" down, "scroll -15" up (for tests) */
-	/* ---- end rr/shelf-perf ---- */
 	TILE_ACT_COUNT,
 };
 
@@ -140,6 +136,16 @@ struct tile_action {
  * false, with why in err, for anything else. */
 bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t errn);
 const char *tile_act_name(enum tile_act a);
+/* ---- rr/shelf-perf: test-only actions, desk-ctl's "do" alone ----
+ * "click" (left, or "click right") and "scroll 15" (down; -15 up) where
+ * the pointer is, to drive the desk from a test. Past TILE_ACT_COUNT, so
+ * not one of the binds' actions: no name in tile_act_name, and
+ * tile_action_parse (binds, shell.conf) never gives one. */
+#define TILE_ACT_TEST_CLICK ((enum tile_act)(TILE_ACT_COUNT + 1))
+#define TILE_ACT_TEST_SCROLL ((enum tile_act)(TILE_ACT_COUNT + 2))
+/* 1: a test action, put in out; 0: not one; -1: one, wrongly given (err) */
+int tile_test_action_parse(const char *s, struct tile_action *out, char *err, size_t errn);
+/* ---- end rr/shelf-perf ---- */
 
 /* The keys of a bind: "SUPER+SHIFT+H", "ALT+F4", "SUPER+grave". mods as
  * above; sym the key's keysym, made lower case. */

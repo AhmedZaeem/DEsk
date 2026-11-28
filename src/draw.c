@@ -10015,6 +10015,33 @@ static struct room_render *room_peek_whole(int cw, int ch, int hq)
  * inside a paint. */
 static struct room_render *g_room_retired;
 
+/* ---- rr/shelf-perf: a thread that is not the painter (the book press,
+ * book-press.c) must never take a room: room_for* reaps g_room_retired,
+ * which frees a room the painting thread may be halfway through, and the
+ * room it would hand out can be retired and freed by the painter's next
+ * room_for* while it is read. What it needs of the room is handed to it
+ * (desk_book_spine, shelf_base_src); asking anyway gets it nothing. */
+static _Thread_local bool g_off_painter;
+static _Thread_local const struct desk_book_spine *g_book_spine;   /* given, off the painter */
+
+void desk_draw_off_painter(void)
+{
+	g_off_painter = true;
+}
+
+static bool room_refused(const char *why)
+{
+	if (!g_off_painter) {
+		return false;
+	}
+	static atomic_flag said = ATOMIC_FLAG_INIT;
+	if (!atomic_flag_test_and_set(&said)) {
+		fprintf(stderr, "desk: %s asked for the room off the painting thread; refused\n", why);
+	}
+	return true;
+}
+/* ---- end rr/shelf-perf ---- */
+
 /* A room put up, with none of its views there yet (room_views_up). */
 static void room_publish(struct room_render *rr, int cw, int ch, int hq, int q)
 {
@@ -10044,6 +10071,9 @@ static void room_publish(struct room_render *rr, int cw, int ch, int hq, int q)
  * frees here is one it cannot be holding. */
 static void room_reap(void)
 {
+	if (room_refused("room_reap")) {   /* rr/shelf-perf */
+		return;
+	}
 	pthread_mutex_lock(&g_room_lock);
 	struct room_render *dead = g_room_retired;
 	g_room_retired = NULL;
@@ -10770,6 +10800,9 @@ void desk_room_stop(void)
 static struct room_render *room_for(int screen_w, int screen_h)
 {
 	int cw, ch, hq;
+	if (room_refused("room_for")) {   /* rr/shelf-perf */
+		return NULL;
+	}
 	room_reap();
 	room_canon(screen_w, screen_h, &cw, &ch, &hq);
 	struct room_render *rr = room_peek(cw, ch, hq);
@@ -10781,6 +10814,9 @@ static struct room_render *room_for(int screen_w, int screen_h)
 static struct room_render *room_for_views(int screen_w, int screen_h, unsigned views)
 {
 	int cw, ch, hq;
+	if (room_refused("room_for_views")) {   /* rr/shelf-perf */
+		return NULL;
+	}
 	room_reap();
 	room_canon(screen_w, screen_h, &cw, &ch, &hq);
 	struct room_render *rr = room_peek_views(cw, ch, hq, views);
@@ -19435,7 +19471,10 @@ static bool shelf_next_step(struct room_render *rr, unsigned gen)
 static struct {
 	pthread_mutex_t m;
 	pthread_cond_t done;
-	bool busy;                  /* being printed, for busy_* */
+	/* a job asked for and not yet done, for busy_*: one at a time, so a
+	 * newer one never writes over what an older one is printing and is
+	 * then let go of by it (printed twice) */
+	bool busy;
 	unsigned busy_room, busy_gen, busy_decor;
 	cairo_surface_t *s;         /* printed, not yet put in */
 	unsigned room, gen, decor;
@@ -19464,6 +19503,18 @@ static void shelf_press_print(void *arg)
 	g_shelf_press.room = j->room;
 	g_shelf_press.gen = j->gen;
 	g_shelf_press.decor = j->decor;
+	g_shelf_press.busy = false;
+	pthread_cond_broadcast(&g_shelf_press.done);
+	pthread_mutex_unlock(&g_shelf_press.m);
+	cairo_surface_destroy(j->src.shelf);
+	free(j);
+}
+
+/* not printed: the press stopped first (desk_press_stop) */
+static void shelf_press_drop(void *arg)
+{
+	struct shelf_press_job *j = arg;
+	pthread_mutex_lock(&g_shelf_press.m);
 	g_shelf_press.busy = false;
 	pthread_cond_broadcast(&g_shelf_press.done);
 	pthread_mutex_unlock(&g_shelf_press.m);
@@ -19520,8 +19571,9 @@ bool desk_shelf_base_ahead(int screen_w, int screen_h)
 		return false;
 	}
 	pthread_mutex_lock(&g_shelf_press.m);
-	bool asked = (g_shelf_press.busy && g_shelf_press.busy_room == rr->serial
-		&& g_shelf_press.busy_gen == gen && g_shelf_press.busy_decor == g_shelf_decor);
+	/* rr/shelf-perf: any one asked for and not done, this one or an older
+	 * (the room, the list, changed since): asked again when it is done */
+	bool asked = g_shelf_press.busy;
 	bool ready = g_shelf_press.s && g_shelf_press.room == rr->serial
 		&& g_shelf_press.gen == gen && g_shelf_press.decor == g_shelf_decor;
 	pthread_mutex_unlock(&g_shelf_press.m);
@@ -19546,7 +19598,7 @@ bool desk_shelf_base_ahead(int screen_w, int screen_h)
 	g_shelf_press.busy_gen = gen;
 	g_shelf_press.busy_decor = j->decor;
 	pthread_mutex_unlock(&g_shelf_press.m);
-	if (!desk_press_job(shelf_press_print, j)) {
+	if (!desk_press_job(shelf_press_print, shelf_press_drop, j)) {
 		pthread_mutex_lock(&g_shelf_press.m);
 		g_shelf_press.busy = false;
 		pthread_cond_broadcast(&g_shelf_press.done);
@@ -20416,6 +20468,10 @@ static struct held_light_slot {
 		{ 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } },
 };
 
+/* the scale the finest is kept at (0: none yet), written under its lock
+ * and read without it, to choose which slot to lock */
+static _Atomic double g_held_light_k0;
+
 static bool held_light_whole_target(cairo_t *cr, int dw, int dh)
 {
 	cairo_rectangle_list_t *rl = cairo_copy_clip_rectangle_list(cr);
@@ -20441,7 +20497,8 @@ static void held_face_light_kept(cairo_t *cr, const struct turn3 *t, double x, d
 	cairo_matrix_t m0;
 	cairo_get_matrix(cr, &m0);
 	struct held_light_slot *hl = &g_held_light_slots[0];
-	if (hl->s[0] && hypot(m0.xx, m0.yx) < hypot(hl->m.xx, hl->m.yx) - 1e-9) {
+	double k0 = atomic_load(&g_held_light_k0);
+	if (k0 > 0.0 && hypot(m0.xx, m0.yx) < k0 - 1e-9) {
 		hl = &g_held_light_slots[1];
 	}
 	cairo_surface_t *dst = cairo_get_target(cr);
@@ -20494,6 +20551,9 @@ static void held_face_light_kept(cairo_t *cr, const struct turn3 *t, double x, d
 		hl->m = m;
 		hl->t = *t;
 		memcpy(hl->r, r, sizeof r);
+		if (hl == &g_held_light_slots[0]) {
+			atomic_store(&g_held_light_k0, hypot(m.xx, m.yx));
+		}
 	}
 	cairo_save(cr);
 	cairo_identity_matrix(cr);
@@ -20601,7 +20661,9 @@ static void op_shelf_spine(int w, int h, double x, double hw, double ht, double 
 {
 	struct room_render *rr;
 	double ox, oy, scale;
-	if (shelf_xform(w, h, &rr, &ox, &oy, &scale)) {
+	/* rr/shelf-perf: off the painter, never the room (the press is handed
+	 * the book's: book_kind, g_book_spine) */
+	if (!g_off_painter && shelf_xform(w, h, &rr, &ox, &oy, &scale)) {
 		const vec3 p[4] = {
 			v3(x - hw, RM_BN_FOOT + ht, z), v3(x + hw, RM_BN_FOOT + ht, z),
 			v3(x + hw, RM_BN_FOOT, z), v3(x - hw, RM_BN_FOOT, z),
@@ -24173,8 +24235,15 @@ static void book_kind(int w, int h, const struct book_pics *pics, struct op_kind
 	K->ts = g.bh * (2.0 * RM_BK_HW) / RM_BK_H;
 	K->rb = K->ts * 0.20;
 	K->W0 = g.bh * RM_BK_D / RM_BK_H;
-	op_shelf_spine(w, h, RM_BK_X, RM_BK_HW, RM_BK_H, RM_BK_ZC + RM_BK_D * 0.5, &K->scx,
-		&K->scy, &K->ssh);
+	if (g_book_spine && g_book_spine->ok) {
+		/* rr/shelf-perf: worked out on the painting thread (desk_book_spine) */
+		K->scx = g_book_spine->cx;
+		K->scy = g_book_spine->cy;
+		K->ssh = g_book_spine->sh;
+	} else {
+		op_shelf_spine(w, h, RM_BK_X, RM_BK_HW, RM_BK_H, RM_BK_ZC + RM_BK_D * 0.5, &K->scx,
+			&K->scy, &K->ssh);
+	}
 	K->s1 = 0.80;
 	K->leather[0] = 0.13;
 	K->leather[1] = 0.16;
@@ -24230,6 +24299,19 @@ static void book_board_edges(cairo_t *cr, int w, int h)
 /* The book's shadow and its covers, flat, over box at k pixels to the
  * unit: they do not change as it is written in and turned, so kept, and
  * only the pages drawn again over them. */
+static cairo_surface_t *book_base_print(int w, int h, const struct desk_book_look *lk,
+	const double box[4], double k, int iw, int ih)
+{
+	cairo_surface_t *base = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
+	cairo_t *bc = cairo_create(base);
+	cairo_scale(bc, k, k);
+	cairo_translate(bc, -box[0], -box[1]);
+	book_draw_flat_parts(bc, w, h, lk, BOOK_FLAT_SHADOW | BOOK_FLAT_COVERS);
+	cairo_destroy(bc);
+	cairo_surface_flush(base);
+	return base;
+}
+
 static cairo_surface_t *book_base_get(int w, int h, const struct desk_book_look *lk,
 	const double box[4], double k, int iw, int ih, bool *built)
 {
@@ -24252,7 +24334,10 @@ static cairo_surface_t *book_base_get(int w, int h, const struct desk_book_look 
 	static pthread_cond_t done = PTHREAD_COND_INITIALIZER;
 	pthread_mutex_lock(&lock);
 	for (;;) {
-		int i = kept[0].s && k < kept[0].k - 1e-9 ? 1 : 0;
+		/* [0] the finest, as it is or as it is being printed: a smaller
+		 * one is [1] while [0] is printing too, not printed over it */
+		double k0 = kept[0].busy ? kept[0].busy_k : kept[0].s ? kept[0].k : 0.0;
+		int i = k0 > 0.0 && k < k0 - 1e-9 ? 1 : 0;
 		if (kept[i].s && kept[i].w == w && kept[i].h == h && kept[i].k == k && kept[i].iw == iw
 			&& kept[i].ih == ih) {
 			cairo_surface_t *s = cairo_surface_reference(kept[i].s);
@@ -24264,6 +24349,14 @@ static cairo_surface_t *book_base_get(int w, int h, const struct desk_book_look 
 			pthread_cond_wait(&done, &lock);
 			continue;
 		}
+		if (kept[i].busy) {
+			/* rr/shelf-perf: its place is being printed for another: this
+			 * one printed and handed out, not kept, and nothing of the
+			 * other's written over */
+			pthread_mutex_unlock(&lock);
+			*built = true;
+			return book_base_print(w, h, lk, box, k, iw, ih);
+		}
 		kept[i].busy = true;
 		kept[i].busy_w = w;
 		kept[i].busy_h = h;
@@ -24271,13 +24364,7 @@ static cairo_surface_t *book_base_get(int w, int h, const struct desk_book_look 
 		kept[i].busy_iw = iw;
 		kept[i].busy_ih = ih;
 		pthread_mutex_unlock(&lock);
-		cairo_surface_t *base = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
-		cairo_t *bc = cairo_create(base);
-		cairo_scale(bc, k, k);
-		cairo_translate(bc, -box[0], -box[1]);
-		book_draw_flat_parts(bc, w, h, lk, BOOK_FLAT_SHADOW | BOOK_FLAT_COVERS);
-		cairo_destroy(bc);
-		cairo_surface_flush(base);
+		cairo_surface_t *base = book_base_print(w, h, lk, box, k, iw, ih);
 		pthread_mutex_lock(&lock);
 		kept[i].busy = false;
 		if (kept[i].s) {
@@ -24393,6 +24480,28 @@ void desk_draw_book_still(cairo_t *cr, int w, int h, const struct desk_book_look
 {
 	book_draw(cr, w, h, lk, false);
 }
+
+/* ---- rr/shelf-perf: the still printed off the painting thread ---- */
+void desk_book_spine(int w, int h, struct desk_book_spine *out)
+{
+	memset(out, 0, sizeof *out);
+	if (g_off_painter) {
+		return;
+	}
+	op_shelf_spine(w, h, RM_BK_X, RM_BK_HW, RM_BK_H, RM_BK_ZC + RM_BK_D * 0.5, &out->cx,
+		&out->cy, &out->sh);
+	out->ok = true;
+}
+
+void desk_draw_book_still_at(cairo_t *cr, int w, int h, const struct desk_book_look *lk,
+	const struct desk_book_spine *spine)
+{
+	const struct desk_book_spine *was = g_book_spine;
+	g_book_spine = spine;
+	book_draw(cr, w, h, lk, false);
+	g_book_spine = was;
+}
+/* ---- end rr/shelf-perf ---- */
 
 /* The leaf going over in the book held open: its page (n, the spread it
  * is going over from) and how far round it has come (th, 0 to pi); false

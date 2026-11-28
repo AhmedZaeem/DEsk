@@ -1,0 +1,16 @@
+/* DEsk at night -- GTK 3 programs in lacquer, washi and brass.
+ *
+ * Adwaita's dark variant, in the desk's colours at night (../colours/ink.css),
+ * drawn by the same desk.css as by day. GTK takes this file instead of
+ * gtk.css when dark is preferred (gtk-application-prefer-dark-theme, or
+ * GTK_THEME=DEsk:dark). */
+
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained-dark.css");
+@import url("../colours/ink.css");
+@import url("desk.css");
+@import url("particular.css");
+
+/* Adwaita marks the chosen notebook tab in its blue, which at night would
+ * be the one cold thing on the desk: brass, as GTK 4's tabs are (the same
+ * selectors, so the same file). */
+@import url("../gtk-4.0/tabs.css");

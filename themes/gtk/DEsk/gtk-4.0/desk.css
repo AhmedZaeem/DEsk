@@ -1,0 +1,677 @@
+/* By VKOWinHecker201 (GitHub #17), given to DEsk under its MIT licence:
+ * written as the user's own GTK 4 stylesheet, over libadwaita's or GTK's
+ * own -- it sets colours and how things are drawn, not their shapes. */
+
+/* DEsk -- GTK 4 & Libadwaita programs dressed for the desk.
+ *
+ * Adapted from the DEsk GTK 3 stylesheet for GTK 4 and libadwaita (1.0 - 1.9+).
+ * What is drawn, in the colours of ../colours: paper.css (by day: warm paper
+ * windows, whiter paper views, ink text, brass selections, manila folder
+ * bars) or ink.css (at night: lacquer, washi, dimmed brass, persimmon-stained
+ * bars). Only named colours here: paper.css and ink.css next to this file
+ * each name their colours and import this.
+ */
+
+/* ---- 1-2. Named colours: ../colours/paper.css, ../colours/ink.css ---- */
+
+/* ---- 3. Libadwaita CSS Custom Properties (GTK 4.16+ / Libadwaita 1.6 - 1.9+) ---- */
+
+:root,
+window,
+dialog,
+popover,
+tooltip {
+	--accent-bg-color: @accent_bg_color;
+	--accent-fg-color: @accent_fg_color;
+	--accent-color: @accent_color;
+
+	--destructive-bg-color: @destructive_bg_color;
+	--destructive-fg-color: @destructive_fg_color;
+	--destructive-color: @destructive_color;
+
+	--success-bg-color: @success_bg_color;
+	--success-fg-color: @success_fg_color;
+	--success-color: @success_color;
+
+	--warning-bg-color: @warning_bg_color;
+	--warning-fg-color: @warning_fg_color;
+	--warning-color: @warning_color;
+
+	--error-bg-color: @error_bg_color;
+	--error-fg-color: @error_fg_color;
+	--error-color: @error_color;
+
+	--window-bg-color: @window_bg_color;
+	--window-fg-color: @window_fg_color;
+
+	--view-bg-color: @view_bg_color;
+	--view-fg-color: @view_fg_color;
+
+	--headerbar-bg-color: @headerbar_bg_color;
+	--headerbar-fg-color: @headerbar_fg_color;
+	--headerbar-border-color: @headerbar_border_color;
+	--headerbar-backdrop-color: @headerbar_backdrop_color;
+	--headerbar-shade-color: @headerbar_shade_color;
+	--headerbar-darker-shade-color: @headerbar_darker_shade_color;
+
+	--sidebar-bg-color: @sidebar_bg_color;
+	--sidebar-fg-color: @sidebar_fg_color;
+	--sidebar-backdrop-color: @sidebar_backdrop_color;
+	--sidebar-border-color: @sidebar_border_color;
+	--sidebar-shade-color: @sidebar_shade_color;
+
+	--secondary-sidebar-bg-color: @secondary_sidebar_bg_color;
+	--secondary-sidebar-fg-color: @secondary_sidebar_fg_color;
+	--secondary-sidebar-backdrop-color: @secondary_sidebar_backdrop_color;
+	--secondary-sidebar-border-color: @secondary_sidebar_border_color;
+	--secondary-sidebar-shade-color: @secondary_sidebar_shade_color;
+
+	--card-bg-color: @card_bg_color;
+	--card-fg-color: @card_fg_color;
+	--card-shade-color: @card_shade_color;
+
+	--dialog-bg-color: @dialog_bg_color;
+	--dialog-fg-color: @dialog_fg_color;
+
+	--popover-bg-color: @popover_bg_color;
+	--popover-fg-color: @popover_fg_color;
+	--popover-shade-color: @popover_shade_color;
+
+	--thumbnail-bg-color: @thumbnail_bg_color;
+	--thumbnail-fg-color: @thumbnail_fg_color;
+
+	--overview-bg-color: @desk_overview_bg;
+	--overview-fg-color: @desk_overview_fg;
+
+	--active-toggle-bg-color: @desk_brass_top;
+	--active-toggle-fg-color: @desk_on_brass;
+
+	--shade-color: @shade_color;
+	--scrollbar-outline-color: @scrollbar_outline_color;
+}
+
+/* ---- 4. The Paper (Windows, Views, Lists, Cards) ---- */
+
+window,
+window.background,
+.background,
+dialog,
+window.dialog,
+messagedialog,
+adw-dialog,
+sheet {
+	background-color: @theme_bg_color;
+	color: @theme_fg_color;
+}
+
+.view,
+iconview,
+.view text,
+iconview text,
+textview,
+textview text,
+treeview.view,
+listview,
+gridview,
+columnview,
+list,
+listbox,
+flowbox,
+.content-view,
+.card,
+list.boxed-list,
+list.boxed-list > row,
+list.boxed-list-separate > row {
+	background-color: @theme_base_color;
+	color: @theme_text_color;
+}
+
+.card,
+list.boxed-list,
+list.boxed-list-separate > row {
+	border: 1px solid @borders;
+}
+
+.view:selected,
+.view:selected:focus,
+.view text:selected,
+iconview:selected,
+iconview:selected:focus,
+iconview text:selected,
+textview text:selected,
+treeview.view:selected,
+treeview.view:selected:focus,
+listview > row:selected,
+gridview > child:selected,
+columnview > listview > row:selected,
+list > row:selected,
+listbox > row:selected,
+flowbox > flowboxchild:selected,
+row:selected,
+.view text selection,
+iconview text selection,
+textview text selection,
+entry selection,
+entry > text > selection,
+searchentry > text > selection,
+label selection,
+spinbutton selection,
+spinbutton > text > selection,
+editablelabel > stack > text > selection {
+	background-color: @theme_selected_bg_color;
+	color: @theme_selected_fg_color;
+}
+
+.view:selected:backdrop,
+iconview:selected:backdrop,
+treeview.view:selected:backdrop,
+listview > row:selected:backdrop,
+gridview > child:selected:backdrop,
+list > row:selected:backdrop,
+row:selected:backdrop {
+	background-color: @theme_unfocused_selected_bg_color;
+	color: @theme_unfocused_selected_fg_color;
+}
+
+treeview.view header button,
+treeview.view header button:hover,
+columnview > header > button,
+columnview > header > button:hover {
+	background-image: linear-gradient(to bottom, @desk_colhead_top, @desk_colhead_bottom);
+	border-color: @borders;
+	color: @desk_fg_muted;
+}
+
+*:link,
+link,
+button.link,
+button.link label {
+	color: @desk_link;
+}
+
+*:visited,
+link:visited {
+	color: @desk_link_visited;
+}
+
+separator {
+	background-color: alpha(@borders, 0.7);
+}
+
+/* ---- 5. The Bars of a Window: Manila Folder Headerbars & Toolbars ---- */
+
+headerbar,
+.titlebar,
+toolbarview > .top-bar,
+toolbarview > .bottom-bar,
+menubar,
+toolbar,
+.toolbar,
+.primary-toolbar,
+.inline-toolbar,
+actionbar > revealer > box,
+searchbar > revealer > box {
+	background-color: @desk_bar_bottom;
+	background-image: linear-gradient(to bottom, @desk_bar_top, @desk_bar_bottom);
+	border-color: @desk_bar_border;
+	color: @theme_fg_color;
+	box-shadow: inset 0 1px @desk_bar_gleam;
+}
+
+headerbar {
+	border-bottom: 1px solid @desk_bar_border;
+}
+
+/* Avoid double gradient/border when headerbar sits inside a libadwaita toolbarview top-bar */
+toolbarview > .top-bar > headerbar,
+toolbarview > .top-bar > windowhandle > headerbar {
+	background: transparent;
+	border-bottom: none;
+	box-shadow: none;
+}
+
+toolbarview > .top-bar {
+	border-bottom: 1px solid @desk_bar_border;
+}
+
+toolbarview > .bottom-bar,
+actionbar > revealer > box {
+	border-top: 1px solid @desk_bar_border;
+}
+
+headerbar:backdrop,
+.titlebar:backdrop,
+toolbarview > .top-bar:backdrop,
+toolbarview > .bottom-bar:backdrop,
+menubar:backdrop,
+toolbar:backdrop {
+	background-image: linear-gradient(to bottom, @desk_bar_backdrop_top, @desk_bar_backdrop_bottom);
+	color: @desk_bar_backdrop_fg;
+}
+
+menubar > item,
+menubar > menuitem {
+	color: @theme_fg_color;
+}
+
+menubar > item:hover,
+menubar > item:selected,
+menubar > menuitem:hover {
+	background-color: @theme_selected_bg_color;
+	color: @theme_selected_fg_color;
+	box-shadow: none;
+}
+
+statusbar {
+	background-color: @desk_statusbar_bg;
+	color: @desk_fg_muted;
+	border-top: 1px solid @borders;
+}
+
+/* ---- 6. Buttons: Card, Pressed In When Down, Brass When On ---- */
+
+button,
+menubutton > button,
+dropdown > button,
+splitbutton > button,
+splitbutton > menubutton > button,
+colorbutton > button,
+fontbutton > button {
+	background-image: linear-gradient(to bottom, @desk_button_top, @desk_button_bottom);
+	border: 1px solid @desk_button_border;
+	color: @theme_fg_color;
+	text-shadow: 0 1px @desk_emboss;
+	box-shadow: inset 0 1px @desk_button_gleam, 0 1px @desk_button_drop;
+}
+
+button:hover,
+menubutton > button:hover,
+dropdown > button:hover,
+splitbutton > button:hover,
+splitbutton > menubutton > button:hover {
+	background-image: linear-gradient(to bottom, @desk_button_hover_top, @desk_button_hover_bottom);
+	border-color: @desk_button_hover_border;
+}
+
+button:active,
+menubutton > button:active,
+dropdown > button:active,
+splitbutton > button:active {
+	background-image: linear-gradient(to bottom, @desk_button_active_top, @desk_button_active_bottom);
+	border-color: @desk_button_active_border;
+	box-shadow: inset 0 1px 2px @desk_press;
+}
+
+button:checked,
+togglebutton:checked,
+menubutton > button:checked,
+togglegroup > toggle:checked {
+	background-image: linear-gradient(to bottom, @desk_brass_top, @desk_brass_mid);
+	border-color: @desk_brass_border;
+	color: @desk_on_brass;
+	text-shadow: 0 -1px @desk_brass_engrave;
+	box-shadow: inset 0 1px 2px @desk_press;
+}
+
+button:disabled,
+menubutton > button:disabled,
+dropdown > button:disabled,
+splitbutton > button:disabled {
+	background-image: none;
+	background-color: @desk_button_disabled_bg;
+	border-color: @desk_button_disabled_border;
+	color: @insensitive_fg_color;
+	box-shadow: none;
+	text-shadow: none;
+}
+
+button.flat,
+menubutton.flat > button,
+splitbutton.flat > button,
+splitbutton.flat > menubutton > button,
+toolbar button,
+.toolbar button,
+headerbar button.flat,
+.path-bar button,
+placessidebar row button,
+button.image-button.flat,
+windowcontrols > button,
+windowcontrols > button > image {
+	background-image: none;
+	background-color: transparent;
+	border-color: transparent;
+	box-shadow: none;
+	text-shadow: none;
+}
+
+button.flat:hover,
+menubutton.flat > button:hover,
+splitbutton.flat > button:hover,
+toolbar button:hover,
+.toolbar button:hover,
+headerbar button.flat:hover,
+.path-bar button:hover,
+windowcontrols > button:hover > image {
+	background-image: linear-gradient(to bottom, @desk_flat_hover_top, @desk_flat_hover_bottom);
+	border-color: @desk_flat_hover_border;
+	box-shadow: inset 0 1px @desk_button_gleam;
+}
+
+button.flat:checked,
+menubutton.flat > button:checked,
+toolbar button:checked,
+.toolbar button:checked,
+headerbar button.flat:checked,
+.path-bar button:checked {
+	background-image: linear-gradient(to bottom, @desk_flat_checked_top, @desk_flat_checked_bottom);
+	border-color: @desk_flat_checked_border;
+	color: @theme_fg_color;
+	text-shadow: none;
+}
+
+button.suggested-action,
+menubutton.suggested-action > button,
+splitbutton.suggested-action > button {
+	background-image: linear-gradient(to bottom, @desk_brass_top, @desk_brass);
+	border-color: @desk_brass_border;
+	color: @desk_on_brass;
+	text-shadow: 0 -1px @desk_brass_engrave_strong;
+}
+
+button.suggested-action:hover,
+menubutton.suggested-action > button:hover {
+	background-image: linear-gradient(to bottom, @desk_brass_hover_top, @desk_brass_mid);
+	border-color: @desk_brass_hover_border;
+	color: @desk_on_brass;
+}
+
+button.destructive-action,
+menubutton.destructive-action > button,
+splitbutton.destructive-action > button {
+	background-image: linear-gradient(to bottom, @desk_shu_top, @desk_shu_bottom);
+	border-color: @desk_shu_border;
+	color: @desk_on_shu;
+}
+
+/* ---- 7. What Is Written In (Entries, Search, Spinbuttons) ---- */
+
+entry,
+searchentry,
+spinbutton:not(.vertical),
+spinbutton.vertical > text,
+row.entry {
+	background-color: @theme_base_color;
+	background-image: none;
+	border: 1px solid @desk_entry_border;
+	color: @theme_text_color;
+	box-shadow: inset 0 1px 1px @desk_well_shade;
+}
+
+entry:focus,
+entry:focus-within,
+searchentry:focus,
+searchentry:focus-within,
+spinbutton:focus,
+spinbutton:focus-within {
+	border-color: @theme_selected_bg_color;
+	box-shadow: inset 0 0 0 1px alpha(@theme_selected_bg_color, 0.6);
+	outline: none;
+}
+
+entry:disabled,
+searchentry:disabled,
+spinbutton:disabled {
+	background-color: @insensitive_base_color;
+	color: @insensitive_fg_color;
+}
+
+/* ---- 8. Menus, Popovers, Tooltips & Toasts ---- */
+
+popover.background {
+	background-color: transparent;
+}
+
+popover > contents,
+popover > arrow {
+	background-color: @desk_popover_bg;
+	border: 1px solid @desk_popover_border;
+	color: @theme_fg_color;
+}
+
+popover modelbutton:hover,
+popover modelbutton:selected,
+popover.menu modelbutton:hover,
+popover.menu modelbutton:selected,
+modelbutton.flat:hover,
+modelbutton.flat:selected,
+popover.menu row:hover,
+popover.menu row:selected {
+	background-color: @theme_selected_bg_color;
+	color: @theme_selected_fg_color;
+}
+
+popover modelbutton:disabled,
+popover.menu modelbutton:disabled {
+	color: @insensitive_fg_color;
+}
+
+tooltip,
+tooltip.background,
+tooltip > box,
+toast {
+	background-color: @desk_tooltip_bg;
+	color: @desk_tooltip_fg;
+	border: 1px solid @desk_tooltip_border;
+}
+
+tooltip *,
+toast * {
+	color: @desk_tooltip_fg;
+}
+
+/* ---- 9. The Side Pane: A Folder's Inside, A Shade Darker ---- */
+
+.sidebar,
+.sidebar-pane,
+placessidebar,
+placessidebar list,
+stacksidebar,
+stacksidebar list,
+.navigation-sidebar,
+.sidebar list,
+.sidebar row {
+	background-color: @desk_sidebar_bg;
+	color: @desk_sidebar_fg;
+	border-color: @borders;
+}
+
+.navigation-sidebar > row,
+placessidebar row,
+stacksidebar row {
+	background-color: transparent;
+	color: @desk_sidebar_fg;
+}
+
+.navigation-sidebar > row:hover:not(:selected),
+placessidebar row:hover:not(:selected),
+stacksidebar row:hover:not(:selected) {
+	background-color: alpha(@desk_brass, 0.15);
+}
+
+placessidebar row:selected,
+.sidebar row:selected,
+stacksidebar row:selected,
+.navigation-sidebar > row:selected {
+	background-color: @theme_selected_bg_color;
+	color: @theme_selected_fg_color;
+}
+
+placessidebar row:selected *,
+.navigation-sidebar > row:selected * {
+	color: @theme_selected_fg_color;
+}
+
+/* ---- 10. Tabs: Index Tabs on a Folder (Notebook & AdwTabBar) ---- */
+
+notebook > header,
+tabbar .box {
+	background-color: @desk_tabs_bg;
+	border-color: @desk_bar_border;
+}
+
+notebook > header > tabs > tab,
+tabbar tab {
+	color: @desk_tab_fg;
+	background-color: transparent;
+}
+
+notebook > header > tabs > tab:hover,
+tabbar tab:hover {
+	color: @theme_fg_color;
+	box-shadow: none;
+}
+
+notebook > header > tabs > tab:checked,
+tabbar tab:checked,
+tabbar tab:selected {
+	background-color: @theme_bg_color;
+	color: @theme_fg_color;
+	box-shadow: inset 0 3px @theme_selected_bg_color;
+}
+
+notebook > stack:not(:only-child) {
+	background-color: @theme_bg_color;
+}
+
+/* ---- 11. Scrollbars, Switches, Checks, Progressbars & Sliders ---- */
+
+scrollbar {
+	background-color: transparent;
+	border-color: transparent;
+}
+
+scrollbar slider,
+scrollbar > range > trough > slider {
+	background-color: @desk_scroll;
+	border-color: transparent;
+}
+
+scrollbar slider:hover,
+scrollbar > range > trough > slider:hover {
+	background-color: @desk_scroll_hover;
+}
+
+scrollbar slider:active,
+scrollbar > range > trough > slider:active {
+	background-color: @theme_selected_bg_color;
+}
+
+switch {
+	background-color: @desk_switch_bg;
+	border: 1px solid @desk_button_border;
+}
+
+switch:checked {
+	background-color: @theme_selected_bg_color;
+	border-color: @desk_brass_border;
+}
+
+switch > slider,
+switch slider {
+	background-image: linear-gradient(to bottom, @desk_knob_top, @desk_knob_bottom);
+	border: 1px solid @desk_knob_border;
+}
+
+checkbutton > check,
+checkbutton > radio,
+treeview.view check,
+treeview.view radio,
+columnview check,
+columnview radio,
+check,
+radio {
+	background-image: linear-gradient(to bottom, @desk_check_top, @desk_check_bottom);
+	border: 1px solid @desk_check_border;
+	color: @theme_fg_color;
+}
+
+checkbutton > check:checked,
+checkbutton > radio:checked,
+checkbutton > check:indeterminate,
+checkbutton > radio:indeterminate,
+check:checked,
+radio:checked,
+check:indeterminate,
+radio:indeterminate {
+	background-image: linear-gradient(to bottom, @desk_brass_top, @desk_brass);
+	border-color: @desk_brass_border;
+	color: @desk_on_brass;
+}
+
+progressbar > trough > progress,
+progressbar progress,
+levelbar > trough > block.filled,
+levelbar block.filled,
+scale > trough > highlight,
+scale > trough > fill,
+scale highlight,
+scale fill {
+	background-color: @theme_selected_bg_color;
+	background-image: linear-gradient(to bottom, @desk_brass_fill_top, @desk_brass);
+	border-color: @desk_brass_border;
+}
+
+progressbar > trough,
+progressbar trough,
+levelbar > trough,
+levelbar trough,
+scale > trough,
+scale trough {
+	background-color: @desk_trough_bg;
+	border: 1px solid @desk_trough_border;
+}
+
+scale > trough > slider,
+scale slider {
+	background-image: linear-gradient(to bottom, @desk_slider_top, @desk_slider_bottom);
+	border: 1px solid @desk_knob_border;
+}
+
+/* ---- 12. Drag-and-Drop, Rubberband & Info/Banner Bars ---- */
+
+.view:drop(active),
+treeview.view:drop(active),
+iconview:drop(active),
+listview:drop(active),
+gridview:drop(active),
+list:drop(active),
+row:drop(active) {
+	box-shadow: inset 0 0 0 2px @theme_selected_bg_color;
+}
+
+.view rubberband,
+iconview rubberband,
+treeview.view rubberband,
+listview rubberband,
+gridview rubberband,
+rubberband {
+	background-color: alpha(@theme_selected_bg_color, 0.25);
+	border: 1px solid @theme_selected_bg_color;
+}
+
+infobar.info > revealer > box,
+banner > revealer > widget {
+	background-color: @desk_info_bg;
+	color: @theme_fg_color;
+	border-bottom: 1px solid @borders;
+}
+
+infobar.warning > revealer > box {
+	background-color: @desk_warn_bg;
+	color: @theme_fg_color;
+}
+
+infobar.error > revealer > box {
+	background-color: @desk_error_bg;
+	color: @desk_on_error;
+}

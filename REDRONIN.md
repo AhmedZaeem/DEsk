@@ -92,6 +92,10 @@ every GPU and setup.
   ![The clock: EN beside the workspace's 壱](docs/redronin/clock.jpg)
 - **The drawer:** a look for Android Studio, a jade netsuke (`art/looks/android_netsuke.py`).
   ![The drawer, Android Studio as a jade netsuke among the desk's things](docs/redronin/drawer-netsuke.jpg)
+- **GTK programs at night:** the DEsk GTK theme has a dark variant, *ink* (urushi lacquer,
+  washi text, brass, persimmon-stained bars), taken whenever you prefer dark, unfocused windows
+  included; your own stylesheet's accent and destructive colours carry through. *Why:* a dark
+  preference or stylesheet put pale text on the paper theme's cream (`tests/redronin/gtk_contrast.py`).
 
 ### Small things
 - **Super+Escape** opens a power menu (`desk-power-menu`) instead of logging out at once.

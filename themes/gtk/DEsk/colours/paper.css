@@ -1,0 +1,182 @@
+/* DEsk -- the desk by day: paper, ink and brass.
+ *
+ * Only colours: what is drawn with them is in gtk-3.0/desk.css and
+ * gtk-4.0/desk.css, which name nothing but these. ink.css is the same desk
+ * at night and defines exactly the same names (tests/redronin/gtk_contrast.py
+ * checks that, and how legible each pair is).
+ *
+ * The first group are the names GTK, Adwaita and libadwaita know (a user's
+ * own stylesheet may set them too, and then wins); the desk_ ones are the
+ * theme's own. */
+
+/* ---- the names GTK and its themes know ---- */
+
+@define-color theme_fg_color #2e2318;
+@define-color theme_text_color #2b2116;
+@define-color theme_bg_color #efe6d3;
+@define-color theme_base_color #fbf7ee;
+@define-color theme_selected_bg_color #8a6230;
+@define-color theme_selected_fg_color #fffaf0;
+@define-color insensitive_bg_color #ebe2cf;
+@define-color insensitive_fg_color #9a8b72;
+@define-color insensitive_base_color #f3ecdd;
+@define-color theme_unfocused_fg_color #2e2318;
+@define-color theme_unfocused_text_color #2b2116;
+@define-color theme_unfocused_bg_color #efe6d3;
+@define-color theme_unfocused_base_color #fbf7ee;
+@define-color theme_unfocused_selected_bg_color #8d6c43;
+@define-color theme_unfocused_selected_fg_color #fffaf0;
+@define-color unfocused_insensitive_color #9a8b72;
+@define-color borders #c4ad86;
+@define-color unfocused_borders #cdb994;
+@define-color warning_color #905a16;
+@define-color error_color #b23a2a;
+@define-color success_color #3b7145;
+
+@define-color accent_bg_color #8a6230;
+@define-color accent_fg_color #fffaf0;
+@define-color accent_color #85592a;
+@define-color destructive_bg_color #a33826;
+@define-color destructive_fg_color #fffaf0;
+@define-color destructive_color #b23a2a;
+@define-color success_bg_color #3f7a4a;
+@define-color success_fg_color #fffaf0;
+@define-color warning_bg_color #a16418;
+@define-color warning_fg_color #fffaf0;
+@define-color error_bg_color #b23a2a;
+@define-color error_fg_color #fffaf0;
+
+@define-color window_bg_color #efe6d3;
+@define-color window_fg_color #2e2318;
+@define-color view_bg_color #fbf7ee;
+@define-color view_fg_color #2b2116;
+@define-color headerbar_bg_color #e0cca5;
+@define-color headerbar_fg_color #2e2318;
+@define-color headerbar_border_color #b89c6c;
+@define-color headerbar_backdrop_color #e5d5b4;
+@define-color headerbar_shade_color rgba(90, 60, 25, 0.18);
+@define-color headerbar_darker_shade_color rgba(90, 60, 25, 0.28);
+@define-color sidebar_bg_color #ebe1cb;
+@define-color sidebar_fg_color #3a2c1e;
+@define-color sidebar_backdrop_color #ede4d1;
+@define-color sidebar_border_color #c4ad86;
+@define-color sidebar_shade_color rgba(90, 60, 25, 0.12);
+@define-color secondary_sidebar_bg_color #efe6d3;
+@define-color secondary_sidebar_fg_color #2e2318;
+@define-color secondary_sidebar_backdrop_color #efe6d3;
+@define-color secondary_sidebar_border_color #c4ad86;
+@define-color secondary_sidebar_shade_color rgba(90, 60, 25, 0.10);
+@define-color card_bg_color #fbf7ee;
+@define-color card_fg_color #2b2116;
+@define-color card_shade_color rgba(90, 60, 25, 0.12);
+@define-color dialog_bg_color #efe6d3;
+@define-color dialog_fg_color #2e2318;
+@define-color popover_bg_color #f8f2e5;
+@define-color popover_fg_color #2e2318;
+@define-color popover_shade_color rgba(90, 60, 25, 0.15);
+@define-color thumbnail_bg_color #fbf7ee;
+@define-color thumbnail_fg_color #2b2116;
+@define-color shade_color rgba(90, 60, 25, 0.12);
+@define-color scrollbar_outline_color #fbf7ee;
+
+/* ---- the desk's own ---- */
+
+/* the bars of a window: the manila of the folders */
+@define-color desk_bar_top #efe2c6;
+@define-color desk_bar_bottom #e0cca5;
+@define-color desk_bar_border #b89c6c;
+@define-color desk_bar_gleam rgba(255, 250, 235, 0.6);
+@define-color desk_bar_backdrop_top #efe4cc;
+@define-color desk_bar_backdrop_bottom #e5d5b4;
+@define-color desk_bar_backdrop_fg #6b5a44;
+@define-color desk_statusbar_bg #e9dfca;
+@define-color desk_fg_muted #5a4630;
+@define-color desk_colhead_top #f5eedf;
+@define-color desk_colhead_bottom #e9dcc0;
+@define-color desk_link #7a4b1e;
+@define-color desk_link_visited #5e3a18;
+
+/* buttons: card, pressed in when down */
+@define-color desk_button_top #f7efdf;
+@define-color desk_button_bottom #e4d4b2;
+@define-color desk_sheen rgba(255, 250, 240, 0.62);
+@define-color desk_button_border #ad9163;
+@define-color desk_button_gleam rgba(255, 252, 242, 0.8);
+@define-color desk_button_drop rgba(90, 60, 25, 0.12);
+@define-color desk_emboss rgba(255, 250, 235, 0.6);
+@define-color desk_button_hover_top #fcf6ea;
+@define-color desk_button_hover_bottom #eadcbe;
+@define-color desk_button_hover_border #a1855a;
+@define-color desk_button_active_top #d8c39a;
+@define-color desk_button_active_bottom #e5d4b0;
+@define-color desk_button_active_border #96784a;
+@define-color desk_press rgba(80, 50, 20, 0.25);
+@define-color desk_button_disabled_bg #eee6d4;
+@define-color desk_button_disabled_border #d2c19f;
+@define-color desk_flat_hover_top #f9f2e3;
+@define-color desk_flat_hover_bottom #ebdec3;
+@define-color desk_flat_hover_border #b39769;
+@define-color desk_flat_checked_top #e6d4ad;
+@define-color desk_flat_checked_bottom #d9c393;
+@define-color desk_flat_checked_border #a1855a;
+
+/* brass, for what is chosen or on: aged a little darker than polished
+ * brass, so the paper-white written on it reads at 4.5:1 */
+@define-color desk_brass_top #936b2f;
+@define-color desk_brass_mid #8b642c;
+@define-color desk_brass #8a6230;
+@define-color desk_brass_border #6e4a1f;
+@define-color desk_brass_hover_top #936b2f;
+@define-color desk_brass_hover_border #5f3f1a;
+@define-color desk_brass_fill_top #d1a660;
+@define-color desk_on_brass #fffaf0;
+@define-color desk_brass_engrave rgba(90, 55, 15, 0.4);
+@define-color desk_brass_engrave_strong rgba(90, 55, 15, 0.5);
+
+/* vermilion (shu), for what cannot be taken back */
+@define-color desk_shu_bg #a33826;
+@define-color desk_shu_top #c04d37;
+@define-color desk_shu_bottom #a33826;
+@define-color desk_shu_border #7d2617;
+@define-color desk_on_shu #fffaf0;
+@define-color desk_on_error #fffaf0;
+
+/* what is written in */
+@define-color desk_entry_border #9b7f53;
+@define-color desk_well_shade rgba(80, 55, 25, 0.12);
+
+/* menus, what pops up, tooltips */
+@define-color desk_popover_bg #f8f2e5;
+@define-color desk_popover_border #b89c6c;
+@define-color desk_tooltip_bg rgba(46, 35, 24, 0.94);
+@define-color desk_tooltip_fg #f8f1e2;
+@define-color desk_tooltip_border rgba(0, 0, 0, 0.3);
+
+/* the side pane and the tabs */
+@define-color desk_sidebar_bg #ebe1cb;
+@define-color desk_sidebar_fg #3a2c1e;
+@define-color desk_tabs_bg #e4d6b9;
+@define-color desk_tab_fg #6b5a44;
+@define-color desk_tab_hover #d9c393;
+@define-color desk_overview_bg #e4d6b9;
+@define-color desk_overview_fg #2e2318;
+
+/* scroll bars, switches, ticks, bars and sliders */
+@define-color desk_scroll #997f56;
+@define-color desk_scroll_hover #8f7148;
+@define-color desk_switch_bg #ddcfb2;
+@define-color desk_knob_top #fbf6ea;
+@define-color desk_knob_bottom #e8dabd;
+@define-color desk_knob_border #8b6f44;
+@define-color desk_check_top #fdf9f0;
+@define-color desk_check_bottom #ece0c6;
+@define-color desk_check_border #9a7f56;
+@define-color desk_trough_bg #e1d5bb;
+@define-color desk_trough_border #bfa67c;
+@define-color desk_slider_top #fbf5e7;
+@define-color desk_slider_bottom #e5d6b6;
+
+/* the bars that bring news */
+@define-color desk_info_bg #e9dcbc;
+@define-color desk_warn_bg #e9c98a;
+@define-color desk_error_bg #c04d37;

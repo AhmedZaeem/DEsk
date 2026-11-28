@@ -49,6 +49,10 @@ every GPU and setup.
   as in Hyprland.
 - **Layer-shell:** bars and launchers such as fuzzel and waybar. *Why:* so the usual
   Wayland tools work.
+- **More of Hyprland's tiling** ([docs/TILING.md](docs/TILING.md)): glides turned mid-way,
+  Super+drag to move or size, window rules, a layout per stack, the centred master, inner and
+  outer gaps and smart gaps, pseudotiling, the scratchpad, groups (tabs), snapping, and each
+  stack at home on a screen. *Why:* the maintainer's Hyprland habits, one by one.
 
 ### Smoothness and the machine
 - **Window glides:** a window's frame and shadow are stretched while it glides, and redrawn
@@ -63,6 +67,20 @@ every GPU and setup.
   flickered and showed stale pages.
 - **Plugged in** (`screen_off_plugged`, default never): the screen doesn't dim or lock while on
   the mains.
+- **No sleep on the mains** (`sleep_plugged = never`, in Red Ronin's shell.conf): DEsk holds
+  logind's sleep block while plugged in and lets go on the battery; Sleep from the power tray
+  or the Control Panel lets go, sleeps, and takes it again after waking. *Why:* the laptop
+  must never suspend at the desk; a test desk once suspended it.
+- **Tests never reach the machine:** one gate for power (`src/sysbus.c`): `DESK_POWER_DRY`
+  and `DESK_TEST_NO_POWER` make a test desk only say what it would ask, or ask a test bus's
+  stand-in logind, and are ignored (with a warning) in a real session; every test harness
+  also plays its sounds to `/dev/null`. *Why:* the same incident.
+- **The bookcase without stalls:** the book of every program printed on a thread of its own,
+  the case redrawn only where it changed, and a sampler (`DESK_PROFILE_SAMPLE`,
+  `scripts/desk-sample-report`). *Why:* the bookcase dropped frames while it opened.
+- **A crash at window close fixed** in the explicit-sync patch: a waiting commit no longer
+  uses a client's syncobj surface after the client has destroyed it. *Why:* DEsk crashed in
+  `wlr_surface_unlock_cached` when some windows went away.
 - **Measuring tools:** a frame profiler you can switch on per login (`~/.config/desk/environment`),
   per-tick timings (`DESK_PROFILE_TICKS`), and `desk-ctl do pointer X Y` for tests. *Why:* to
   measure smoothness rather than guess.
@@ -94,12 +112,31 @@ every GPU and setup.
     shishi-odoshi, koto, mokugyo, kane or shakuhachi, each made a few ways so it is never quite
     the same twice. `desk-ctl do sound NAME` plays one; Shell Settings plays it as it is chosen.
     `sh tests/redronin/sounds.sh` writes every one out as a WAV with its spectrogram.
+- **Themes** ([docs/THEMES.md](docs/THEMES.md)): Ronin Night (the default), Dojo Morning,
+  Sakura, Yuki, Sumi and DEsk Classic, each a data file. One choice (`theme =`, Shell
+  Settings, `desk-ctl do theme`) changes the paper and inks, the light and the night, the
+  wood and mat, the lock's hour and weather, fuzzel's colours, the GTK variant (Yuki is ink),
+  the Control Panel's lacquer and brass, the system tools, the lessons and the tanzaku. Ronin
+  Night is unchanged to the bit. *Why:* one desk for every hour and season, not one look.
+- **The Control Panel** is a lacquered tansu: Wi-Fi and Bluetooth drawers that list,
+  join, pair and forget, and a stamped seal for each of sleep, lock, suspend and power.
+  *Why:* the settings that matter day to day, in the desk's own language.
+- **Tanzaku notes** ([docs/TANZAKU.md](docs/TANZAKU.md)): dyed washi strips on iron nails,
+  written across or down in a brush hand, moved, thrown away and brought back, stirring in the
+  shoji's draft. Super+Shift+N takes one out, Super+Alt+N brings the last back. *Why:* notes
+  that belong on this desk.
+- **Fewer sounds** (`sound = few`, the new default): only what tells you something plays: a
+  chime if you chose one, the lock and its refusal, the shutter and the recorder, the clock's
+  buzzer, the storm while the shoji is open. `sound = all` brings back the paper, the drawer
+  and the keys. `notification_sound` is `none` until you name one. *Why:* the maintainer
+  found the incidental sounds tiring.
 - **The lock screen:** a dojo's gate instead of a front door. Plaster and charred cedar, a
   lattice sliding door with shoji (it slides into the wall), a noren with a mitsudomoe, the
   password on black lacquer (合言葉), an andon lantern, and a hinoki name board.
   ![The dojo's gate](docs/redronin/dojo-gate.jpg)
 - **The login screen:** the SDDM theme `red-ronin-dojo` is the same gate (`scripts/redronin-greeter.sh`
-  draws it with your name), with the password typed into the lacquer board.
+  draws it with your name, in the theme you are in), with the password typed into the lacquer
+  board; on success the key turns and the door slides into the wall.
 - **The clock** shows the keyboard layout (EN / ع …) when you have two.
   ![The clock: EN beside the workspace's 壱](docs/redronin/clock.jpg)
 - **The drawer:** a look for Android Studio, a jade netsuke (`art/looks/android_netsuke.py`).
@@ -126,6 +163,27 @@ every GPU and setup.
   said "Hyprland".
 - **`desk-session`** reads `~/.config/desk/environment`, and a mistake in that file can't stop
   you from logging in.
+- **A smaller, harder ISO:** archiso's baseline profile with only the system on it; the
+  installer takes everything live-only off the disk (fatally for the live user, its sudo and
+  its autologin, and checks they are gone), asks for a root password of its own and 8
+  characters at least, and installs a default-deny firewall (nftables), zram swap, a weekly
+  fstrim and a kept, capped journal. *Why:* the published ISO left sshd and the live user's
+  ways in on installed systems.
+
+### Testing
+- `sh tests/redronin/run.sh`: builds in Docker (`desk:dev`), runs the unit tests (`meson
+  test`), then `tests/redronin/headless.sh` in `desk:baseline-film`: a headless desk driven
+  by `desk-ctl` through tiling, the stacks, the tools, the bookcase, themes, tanzaku, the
+  Control Panel against a stand-in NetworkManager, BlueZ and logind on a private bus, sound
+  (few against all, counted with `DESK_SOUND_LOG`), the lessons, three screens, the ISO's
+  config, and ending a desk while its first room is being made. Pictures and logs go to
+  `out/redronin/`.
+- On the host, only with nothing of the live session in the environment (no
+  `WAYLAND_DISPLAY`, `DISPLAY` or session buses, `DESK_SOUND=file:/dev/null`,
+  `DESK_TEST_NO_POWER=1`, private XDG directories): `tests/redronin/film-host.sh` (GLES, the
+  recorder and its seal at 1920x1080 and 1368x768), `tests/redronin/tools-2d.sh`, and
+  `sh tests/redronin/sounds.sh build-install` (every sound written out with its spectrogram).
+  `build-install/desk-gputest --room 480 300` compares the room traced on the GPU with the CPU's.
 
 ## Installing
 
@@ -218,6 +276,9 @@ untouched, but the Red Ronin additions are only tested on Arch.
 - Behind the lock screen's door you still walk into DEsk's Western study, not a dojo.
 - DEsk's CPU use while apps are redrawing constantly is higher than it should be, and is
   being measured.
+- The menkyo certificate is held up at the end of the lessons but is not yet kept rolled on
+  the bookcase (the lessons offer the drawing; the bookcase does not take it yet).
+- A theme chosen during a session reaches GTK programs at the next login.
 
 ## Credits
 

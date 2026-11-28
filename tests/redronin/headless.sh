@@ -1313,6 +1313,43 @@ grep -q 'mt1 leaves the tiling: floated' /out/desk3.log \
 	|| fail "no reason logged for the float"
 kill $t1pid $t2pid 2>/dev/null; wait $t2pid 2>/dev/null
 
+# 10. a program's own maximise, pressed by a hand (a press on it asks for
+# it): opened out; asked for by itself: refused; closed up, back in its tile.
+# A drag of a heading with another button: back in the tiling too. An edge
+# pulled past the allowance does not jump by it.
+mgo "$pC" 3
+md pointer $pC; sleep 0.3; mtc mu1 usermax; mup mu1; mtc mu2 ssd; mup mu2; sleep 3; u2pid=$!
+u1pid=$(pgrep -f "rr-tile-client mu1" | head -n 1)
+[ "$(fld "$(mj mu1)" tiled)" = true ] || fail "mu1 not tiled: $(mj mu1)"
+u0=$(mbox mu1)
+kill -ALRM $u1pid; sleep 2
+s=$(mj mu1)
+[ "$(fld "$s" tiled)" = true ] && [ "$(fld "$s" maximized)" = false ] \
+	&& pass "a tiled program asking by itself to be opened out: refused" || fail "spontaneous maximize: $s"
+md pointer $(mmid mu1); sleep 0.5; md button left click; sleep 2.5
+s=$(mj mu1)
+[ "$(fld "$s" maximized)" = true ] && [ "$(fld "$s" w)" = 1280 ] \
+	&& pass "its own maximise pressed by a hand: opened out" || fail "user maximize: $s"
+md pointer $(mmid mu1); sleep 0.5; md button left click; sleep 2.5
+s=$(mj mu1)
+[ "$(fld "$s" maximized)" = false ] && [ "$(fld "$s" tiled)" = true ] && [ "$(mbox mu1)" = "$u0" ] \
+	&& pass "... and closed up again by a press: back in its tile ($u0)" || fail "user unmaximize: $s (was $u0)"
+b2=$(mbox mu2); h=$(mhead mu2); hx=${h% *}; hy=${h#* }
+md pointer $hx $hy; sleep 0.2; md button middle down
+for k in 1 2 3 4 5 6; do md pointer $((hx - k * 15)) $((hy + k * 10)); sleep 0.05; done
+md button middle up; sleep 2
+[ "$(fld "$(mj mu2)" tiled)" = true ] && [ "$(mbox mu2)" = "$b2" ] \
+	&& pass "a heading dragged with the middle button: back in its tile" || fail "middle-button drag: $(mj mu2)"
+s=$(mj mu2); ex=$(( $(fld "$s" x) + 1 )); ey=$(( $(fld "$s" y) + $(fld "$s" h) / 2 )); w0=$(fld "$s" w)
+md pointer $ex $ey; sleep 0.2; md button left down
+for k in 1 2 3 4 5 6; do md pointer $((ex - k * 10)) $ey; sleep 0.05; done
+md button left up; sleep 2
+s=$(mj mu2); dw=$(( $(fld "$s" w) - w0 ))
+[ "$(fld "$s" floating)" = true ] && [ $dw -gt 0 ] && [ $dw -lt 60 ] \
+	&& pass "an edge pulled 60 px: floats, grown by what is past the allowance ($dw px)" \
+	|| fail "edge pull: grew $dw, $s"
+kill $u1pid $u2pid 2>/dev/null; wait $u2pid 2>/dev/null; sleep 1
+
 # 9. a stack's home screen: Super+N shows a stack with sheets in it on the
 # screen it lives on, not on the one the pointer is on; an empty one opens
 # where you are; bringworkspace takes one here, and makes it at home here;

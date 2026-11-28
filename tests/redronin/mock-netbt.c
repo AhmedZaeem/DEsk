@@ -230,6 +230,11 @@ static int act_prop(sd_bus *b, const char *path, const char *iface, const char *
 	if (!strcmp(prop, "Vpn")) {
 		return sd_bus_message_append(reply, "b", !strcmp(v->type, "vpn"));
 	}
+	if (!strcmp(prop, "Uuid")) {
+		char u[64];
+		snprintf(u, sizeof u, "0000aaaa-0000-4000-8000-%012d", (int)(v - VPNS) + 1);
+		return sd_bus_message_append(reply, "s", u);
+	}
 	return sd_bus_message_append(reply, "u", v->on ? 2u : 4u);
 }
 
@@ -240,6 +245,7 @@ static const sd_bus_vtable ACT_VT[] = {
 	SD_BUS_PROPERTY("Id", "s", act_prop, 0, 0),
 	SD_BUS_PROPERTY("State", "u", act_prop, 0, 0),
 	SD_BUS_PROPERTY("Vpn", "b", act_prop, 0, 0),
+	SD_BUS_PROPERTY("Uuid", "s", act_prop, 0, 0),
 	SD_BUS_VTABLE_END
 };
 
@@ -297,10 +303,18 @@ static void join(const char *ssid)
 	dev_changed();
 }
 
+/* rr/settings: a WireGuard tunnel that is on has a device of its own (type 29), as
+ * NetworkManager's has, whose AvailableConnections hold its profile */
+#define WG_DEV_PATH NM_PATH "/Devices/9"
+static bool wg_on(void);
+
 static int get_devices(sd_bus_message *m, void *data, sd_bus_error *err)
 {
 	(void)data;
 	(void)err;
+	if (wg_on()) {
+		return sd_bus_reply_method_return(m, "ao", 2, DEV_PATH, WG_DEV_PATH);
+	}
 	return sd_bus_reply_method_return(m, "ao", 1, DEV_PATH);
 }
 
@@ -467,6 +481,43 @@ static int dev_prop(sd_bus *b, const char *path, const char *iface, const char *
 	}
 	return sd_bus_message_append(reply, "u", dev_state);
 }
+
+static bool wg_on(void)
+{
+	for (int i = 0; i < NVPNS; i++) {
+		if (VPNS[i].on && !strcmp(VPNS[i].type, "wireguard")) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static int wg_prop(sd_bus *b, const char *path, const char *iface, const char *prop,
+	sd_bus_message *reply, void *data, sd_bus_error *err)
+{
+	(void)b, (void)path, (void)iface, (void)data, (void)err;
+	if (!strcmp(prop, "DeviceType")) {
+		return sd_bus_message_append(reply, "u", 29u);
+	}
+	if (!strcmp(prop, "AvailableConnections")) {
+		sd_bus_message_open_container(reply, 'a', "o");
+		for (int i = 0; i < NVPNS; i++) {
+			if (!strcmp(VPNS[i].type, "wireguard")) {
+				sd_bus_message_append(reply, "o", VPNS[i].path);
+			}
+		}
+		return sd_bus_message_close_container(reply);
+	}
+	return sd_bus_message_append(reply, "u", 100u);
+}
+
+static const sd_bus_vtable WG_VT[] = {
+	SD_BUS_VTABLE_START(0),
+	SD_BUS_PROPERTY("DeviceType", "u", wg_prop, 0, 0),
+	SD_BUS_PROPERTY("State", "u", wg_prop, 0, 0),
+	SD_BUS_PROPERTY("AvailableConnections", "ao", wg_prop, 0, 0),
+	SD_BUS_VTABLE_END
+};
 
 static int dev_disconnect(sd_bus_message *m, void *data, sd_bus_error *err)
 {
@@ -838,6 +889,7 @@ int main(int argc, char **argv)
 	sd_bus_add_object_vtable(bus, NULL, NM_PATH, NM, NM_VT, NULL);
 	sd_bus_add_object_vtable(bus, NULL, DEV_PATH, NM ".Device", DEV_VT, NULL);
 	sd_bus_add_object_vtable(bus, NULL, DEV_PATH, NM ".Device.Wireless", WIFI_VT, NULL);
+	sd_bus_add_object_vtable(bus, NULL, WG_DEV_PATH, NM ".Device", WG_VT, NULL);
 	sd_bus_add_object_vtable(bus, NULL, SET_PATH, NM ".Settings", SET_VT, NULL);
 	for (int i = 0; i < NAPS; i++) {
 		snprintf(APS[i].path, sizeof APS[i].path, NM_PATH "/AccessPoint/%d", i + 1);

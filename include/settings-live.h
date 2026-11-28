@@ -11,8 +11,10 @@
  * Privacy (the owner, 2026-11-28): a VPN or WireGuard profile is named and switched, never
  * read. Nothing here calls GetSettings or GetSecrets on any profile that is not one of a
  * wireless device's own AvailableConnections (which can only be Wi-Fi ones), so a VPN's
- * gateway, user and keys are never asked for; its name comes from the file NetworkManager
- * keeps it in (the Filename property), or from its ActiveConnection's Id while it is on.
+ * gateway, user and keys are never asked for. Only profiles proven to be tunnels are listed:
+ * ones seen on with an ActiveConnection of Type vpn or wireguard, named by its Id and kept in
+ * $XDG_STATE_HOME/desk/vpn-profiles, known again while off by the file NetworkManager keeps
+ * them in (the Filename property).
  * Nothing about any profile is printed. */
 #ifndef DESK_SETTINGS_LIVE_H
 #define DESK_SETTINGS_LIVE_H
@@ -39,8 +41,17 @@ struct live_vpn {
 	bool wireguard;            /* known only while it is on (its ActiveConnection's Type) */
 };
 
+/* a tunnel this machine has been seen to use (vpn-profiles; settings-live.c) */
+#define VPN_KNOWN_MAX 32
+struct vpn_rec {
+	char uuid[64], kind[16], name[96], file[512];
+};
+int vpn_known_read(struct vpn_rec *r, int max);
+bool vpn_known_write(const struct vpn_rec *r, int n);
+
 struct live_net {
 	bool present;              /* NetworkManager answered */
+	int vpn_known;             /* how many tunnels are known (0: none seen on yet) */
 	bool have_wifi, enabled;
 	char dev[128];
 	int n;

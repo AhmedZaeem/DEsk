@@ -99,6 +99,7 @@
 #include "i18n.h"
 #include "sound.h"
 #include "settings-live.h"
+#include "confput.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -134,7 +135,7 @@
 #define FORM_W 1040
 #define FORM_H_MAX 720
 #define BOOK_M 16.0         /* round the book: the boards' edge, and the leaves under */
-#define TAB_OUT 150.0       /* how far the tabs stand out of the fore-edge */
+#define TAB_OUT 166.0       /* how far the tabs stand out of the fore-edge */
 #define TAB_STEP_MAX 40.0
 #define LEAF_W_MIN 236.0    /* the left leaf; narrower than ONE_LEAF_W, it is one leaf */
 #define LEAF_W_MAX 330.0
@@ -442,8 +443,8 @@ static const char *const EDITOR_VALS[] = { "auto", "kate", "gedit", "mousepad", 
 static const char *const ONOFF_WORDS[] = { "On", "Off", NULL };
 static const char *const ONOFF_VALS[] = { "on", "off" };
 static const char *const SLEEP_VALS[] = { "never", "allow" };
-static const char *const VOLUME_WORDS[] = { "Muted", "10%", "20%", "30%", "40%", "50%", "60%",
-	"70%", "80%", "90%", "100%", NULL };
+static const char *const VOLUME_WORDS[] = { "Muted", "25%", "50%", "75%", "100%", NULL };
+#define VOLUME_STEPS 4
 static const char *const HEAR_WORDS[] = { "Hear it \xe2\x80\xba", NULL };
 static const char *const HEAR_VALS[] = { "chime" };
 static const char *const GREETER_WORDS[] = { "Make it again \xe2\x80\xba", NULL };
@@ -483,9 +484,9 @@ static const struct setting SETTINGS[] = {
 		NULL },
 	LIVE_ROW("wifi"), LIVE_ROW("wifi"), LIVE_ROW("wifi"), LIVE_ROW("wifi"), LIVE_ROW("wifi"),
 	LIVE_ROW("wifi"), LIVE_ROW("wifi"), LIVE_ROW("wifi"), LIVE_ROW("wifi"), LIVE_ROW("wifi"),
-	{ S_SECTION, NULL, "VPN", "The profiles that are for no network in reach \xe2\x80\x94 VPN and "
-		"WireGuard ones among them \xe2\x80\x94 by name, to turn on and off. Only their names are read "
-		"here: never their settings, never their secrets.", NULL, NULL, 0, NULL },
+	{ S_SECTION, NULL, "VPN", "The VPN and WireGuard tunnels this machine has been seen to use, "
+		"by name, to turn on and off. Only their names are read here: never their settings, "
+		"never their secrets.", NULL, NULL, 0, NULL },
 	LIVE_ROW("vpn"), LIVE_ROW("vpn"), LIVE_ROW("vpn"), LIVE_ROW("vpn"), LIVE_ROW("vpn"),
 	LIVE_ROW("vpn"), LIVE_ROW("vpn"), LIVE_ROW("vpn"),
 	{ S_SECTION, NULL, "EVERYTHING ELSE", NULL, NULL, NULL, 0, NULL },
@@ -1480,18 +1481,6 @@ static void words_apply(struct app *a)
 	live_apply(a);
 }
 
-static void mkdirs_for(const char *path)
-{
-	char dir[512];
-	snprintf(dir, sizeof dir, "%s", path);
-	for (char *p = dir + 1; *p; p++) {
-		if (*p == '/') {
-			*p = '\0';
-			mkdir(dir, 0755);
-			*p = '/';
-		}
-	}
-}
 
 /* The one line changed, or added; everything else as it was. */
 static bool conf_write(const char *path, const char *key, const char *value)
@@ -1499,34 +1488,8 @@ static bool conf_write(const char *path, const char *key, const char *value)
 	if (!path[0]) {
 		return false;
 	}
-	mkdirs_for(path);
-	char tmp[600];
-	snprintf(tmp, sizeof tmp, "%s.new", path);
-	FILE *in = fopen(path, "re");
-	FILE *out = fopen(tmp, "we");
-	if (!out) {
-		if (in) {
-			fclose(in);
-		}
-		fprintf(stderr, "desk-settings: cannot write %s: %s\n", tmp, strerror(errno));
-		return false;
-	}
-	bool done = false;
-	if (in) {
-		char line[512];
-		while (fgets(line, sizeof line, in)) {
-			if (line_is(line, key, NULL, 0)) {
-				if (!done) {
-					fprintf(out, "%s = %s\n", key, value);
-					done = true;
-				}
-				continue;
-			}
-			fputs(line, out);
-		}
-		fclose(in);
-	} else {
-		fputs("# DEsk's shell settings. Shell Settings writes this; so may you.\n"
+	/* (rr/settings: locked against the desk writing it too, and written whole: confput.h) */
+	static const char HEADER[] = "# DEsk's shell settings. Settings writes this; so may you.\n"
 			"#\n"
 			"#   paper_for_all_windows = yes | no   programs with frames of their own on paper\n"
 			"#   paper.<program> = yes | no         one program the other way (desktop id,\n"
@@ -1577,17 +1540,10 @@ static bool conf_write(const char *path, const char *key, const char *value)
 			"#   letter_sound = yes | no            a letter heard arriving\n"
 			"#   notification_sound = furin | rin | shishi | koto | mokugyo | kane | shakuhachi | none\n"
 			"#   rain_sound = mixed | drizzle | steady | downpour | roof | bamboo\n"
-			"#   app.terminal = auto | <desktop id> the drawer's terminal, and Super+Enter's\n",
-			out);
-	}
-	if (!done) {
-		fprintf(out, "%s = %s\n", key, value);
-	}
-	bool ok = fflush(out) == 0 && !ferror(out);
-	ok = fclose(out) == 0 && ok;
-	if (!ok || rename(tmp, path) != 0) {
-		fprintf(stderr, "desk-settings: cannot write %s\n", path);
-		unlink(tmp);
+			"#   app.terminal = auto | <desktop id> the drawer's terminal, and Super+Enter's";
+	char why[700];
+	if (!desk_conf_put(path, key, value, HEADER, why, sizeof why)) {
+		fprintf(stderr, "desk-settings: %s\n", why);
 		return false;
 	}
 	return true;
@@ -2575,36 +2531,108 @@ static void cards_paint(cairo_t *cr, struct app *a, double x, double y, double w
 		a->card_box[k][2] = cw;
 		a->card_box[k][3] = ch + lab;
 		a->ncards = k + 1;
-		/* its paper, with a heading printed and ruled, its seal, and its wood along the foot */
+		/* the room at its hour, small: the wall in its light, the shoji with the light
+		 * through it, the lamp's pool, the desk in its wood, and a sheet of its paper on it
+		 * with its ink and its seal -- each theme a scene of its own, not a swatch */
 		cairo_save(cr);
 		cairo_rectangle(cr, cx, cy, cw, ch);
-		cairo_set_source_rgb(cr, t.paper.r, t.paper.g, t.paper.b);
+		cairo_clip(cr);
+		double dk = fmin(fmax(t.darkness, 0.0), 1.0);
+		double wall[3] = { t.paper.r * 0.80 * (1.0 - dk) + t.shade.r * 0.22 * dk,
+			t.paper.g * 0.78 * (1.0 - dk) + t.shade.g * 0.22 * dk,
+			t.paper.b * 0.74 * (1.0 - dk) + t.shade.b * 0.22 * dk };
+		cairo_set_source_rgb(cr, wall[0], wall[1], wall[2]);
+		cairo_paint(cr);
+		double desk_y = cy + ch * 0.60;
+		/* the shoji: its light, and the lattice dark against it */
+		double sx0 = cx + cw * 0.54, sx1 = cx + cw * 0.92, sy0 = cy + ch * 0.08, sy1 = desk_y - 4.0;
+		double wk = t.day ? 1.0 : fmin(1.0, 0.35 + 0.55 * t.window_k);
+		cairo_rectangle(cr, sx0, sy0, sx1 - sx0, sy1 - sy0);
+		cairo_set_source_rgb(cr, fmin(t.window.r * wk + wall[0] * 0.2, 1.0),
+			fmin(t.window.g * wk + wall[1] * 0.2, 1.0), fmin(t.window.b * wk + wall[2] * 0.2, 1.0));
 		cairo_fill(cr);
-		cairo_rectangle(cr, cx + 10.0, cy + 10.0, cw * 0.42, 4.0);
-		ink(cr, t.ink, 0.9);
-		cairo_fill(cr);
-		cairo_rectangle(cr, cx + 10.0, cy + 19.0, cw * 0.62, 1.4);
-		ink(cr, t.sumi, 0.8);
-		cairo_fill(cr);
-		cairo_rectangle(cr, cx + cw - 22.0, cy + 8.0, 12.0, 12.0);
-		ink(cr, t.accent, 1.0);
-		cairo_fill(cr);
-		double wh = fmax(10.0, ch * 0.30);
+		cairo_set_line_width(cr, 1.2);
+		cairo_set_source_rgba(cr, t.lacquer.r, t.lacquer.g, t.lacquer.b, 0.85);
+		cairo_rectangle(cr, sx0, sy0, sx1 - sx0, sy1 - sy0);
+		cairo_stroke(cr);
+		for (int l = 1; l < 3; l++) {
+			cairo_move_to(cr, sx0 + (sx1 - sx0) * l / 3.0, sy0);
+			cairo_line_to(cr, sx0 + (sx1 - sx0) * l / 3.0, sy1);
+		}
+		cairo_move_to(cr, sx0, (sy0 + sy1) * 0.5);
+		cairo_line_to(cr, sx1, (sy0 + sy1) * 0.5);
+		cairo_stroke(cr);
+		if (t.snow) {
+			cairo_rectangle(cr, sx0 - 2.0, sy1 - 2.5, sx1 - sx0 + 4.0, 2.5);
+			cairo_set_source_rgb(cr, 0.96, 0.97, 1.0);
+			cairo_fill(cr);
+		}
+		/* the lamp's pool, at night */
+		if (dk > 0.05) {
+			double lxp = cx + cw * 0.24, lyp = desk_y;
+			cairo_pattern_t *pool = cairo_pattern_create_radial(lxp, lyp, 1.0, lxp, lyp, cw * 0.45);
+			cairo_pattern_add_color_stop_rgba(pool, 0.0, t.lamp.r, t.lamp.g, t.lamp.b, 0.55 * dk);
+			cairo_pattern_add_color_stop_rgba(pool, 1.0, t.lamp.r, t.lamp.g, t.lamp.b, 0.0);
+			cairo_set_source(cr, pool);
+			cairo_paint(cr);
+			cairo_pattern_destroy(pool);
+		}
+		/* the desk, in its wood */
+		double wh = cy + ch - desk_y;
 		int wood = t.wood >= 0 ? t.wood : (a->ord_wood >= 0 ? a->rows[a->ord_wood].value : 0);
 		int stain = t.stain >= 0 ? t.stain : 0;
 		cairo_surface_t *ws = desk_wood_sample(wood, stain, (int)ceil(cw), (int)ceil(wh));
 		if (ws) {
-			cairo_set_source_surface(cr, ws, cx, cy + ch - wh);
-			cairo_rectangle(cr, cx, cy + ch - wh, cw, wh);
+			cairo_set_source_surface(cr, ws, cx, desk_y);
+			cairo_rectangle(cr, cx, desk_y, cw, wh);
 			cairo_fill(cr);
 			cairo_surface_destroy(ws);
 		}
+		if (dk > 0.05) {
+			cairo_rectangle(cr, cx, desk_y, cw, wh);
+			cairo_set_source_rgba(cr, t.shade.r * 0.3, t.shade.g * 0.3, t.shade.b * 0.3, 0.35 * dk);
+			cairo_fill(cr);
+		}
+		if (t.mat_tint) {
+			cairo_rectangle(cr, cx + cw * 0.06, desk_y + wh * 0.18, cw * 0.46, wh * 0.72);
+			cairo_set_source_rgb(cr, t.mat_colour.r, t.mat_colour.g, t.mat_colour.b);
+			cairo_fill(cr);
+		}
+		/* a sheet of its paper on it: a heading in its ink, ruled in sumi, its seal */
+		double px0 = cx + cw * 0.12, py0 = desk_y + wh * 0.22, pw = cw * 0.32, ph = wh * 0.62;
+		cairo_rectangle(cr, px0, py0, pw, ph);
+		cairo_set_source_rgb(cr, t.paper.r, t.paper.g, t.paper.b);
+		cairo_fill(cr);
+		cairo_rectangle(cr, px0 + 3.0, py0 + 3.0, pw * 0.5, 2.0);
+		ink(cr, t.ink, 0.95);
+		cairo_fill(cr);
+		cairo_rectangle(cr, px0 + 3.0, py0 + 7.0, pw - 6.0, 1.0);
+		ink(cr, t.sumi, 0.8);
+		cairo_fill(cr);
+		cairo_rectangle(cr, px0 + pw - 7.0, py0 + 2.0, 4.5, 4.5);
+		ink(cr, t.accent, 1.0);
+		cairo_fill(cr);
+		if (t.petals) {
+			static const double PET[4][2] = { { 0.62, 0.30 }, { 0.75, 0.55 }, { 0.86, 0.38 },
+				{ 0.55, 0.70 } };
+			for (int q = 0; q < 4; q++) {
+				cairo_arc(cr, cx + cw * PET[q][0], desk_y + wh * PET[q][1], 1.8, 0, 2.0 * M_PI);
+				cairo_set_source_rgb(cr, 0.96, 0.74, 0.80);
+				cairo_fill(cr);
+			}
+		}
+		cairo_restore(cr);
+		cairo_save(cr);
 		const struct desk_theme *now = desk_theme_now();
 		bool is = k + 1 == chosen;
-		cairo_set_line_width(cr, is ? 2.4 : 1.0);
+		/* the chosen one framed in ink a little way out from it, the others edged */
+		cairo_set_line_width(cr, is ? 2.0 : 1.0);
 		ink(cr, now->ink, is ? 0.95 : 0.35);
-		cairo_rectangle(cr, cx + (is ? 1.2 : 0.5), cy + (is ? 1.2 : 0.5), cw - (is ? 2.4 : 1.0),
-			ch - (is ? 2.4 : 1.0));
+		if (is) {
+			cairo_rectangle(cr, cx - 3.0, cy - 3.0, cw + 6.0, ch + 6.0);
+		} else {
+			cairo_rectangle(cr, cx + 0.5, cy + 0.5, cw - 1.0, ch - 1.0);
+		}
 		cairo_stroke(cr);
 		const char *name = THEME_WORDS[k + 1];
 		desk_font_select(cr, DESK_FONT_UI, name, is, false);
@@ -2789,40 +2817,64 @@ static void boards_paint(cairo_t *cr, const struct app *a, const struct spread *
 static void tabs_paint(cairo_t *cr, struct app *a, const struct spread *sp, bool hand)
 {
 	const struct desk_theme *t = desk_theme_now();
+	/* one size for every label, as big as lets the longest fit, and the same margin */
+	double lx = sp->bx + sp->bw + 16.0, room = sp->tx + TAB_OUT - 10.0 - 14.0 - lx;
+	double size = sp->th < 26.0 ? 12.0 : 13.0;
+	desk_font_select(cr, DESK_FONT_UI, "Ag", true, false);
 	for (int pg = 0; pg < a->npages; pg++) {
-		bool open = pg == a->page;
-		double ty = sp->ty + pg * sp->tstep, out = TAB_OUT - (open ? 0.0 : 10.0);
-		double x0 = sp->tx, x1 = sp->tx + out, r = 4.0;
-		cairo_new_path(cr);
-		cairo_move_to(cr, x0, ty);
-		cairo_line_to(cr, x1 - r, ty);
-		cairo_arc(cr, x1 - r, ty + r, r, -M_PI / 2.0, 0.0);
-		cairo_arc(cr, x1 - r, ty + sp->th - r, r, 0.0, M_PI / 2.0);
-		cairo_line_to(cr, x0, ty + sp->th);
-		cairo_close_path(cr);
-		struct desk_rgb c = open ? t->accent : t->lacquer;
-		cairo_pattern_t *g = cairo_pattern_create_linear(0, ty, 0, ty + sp->th);
-		cairo_pattern_add_color_stop_rgb(g, 0.0, fmin(c.r + 0.07, 1.0), fmin(c.g + 0.06, 1.0),
-			fmin(c.b + 0.06, 1.0));
-		cairo_pattern_add_color_stop_rgb(g, 0.5, c.r, c.g, c.b);
-		cairo_pattern_add_color_stop_rgb(g, 1.0, c.r * 0.82, c.g * 0.82, c.b * 0.82);
-		cairo_set_source(cr, g);
-		cairo_fill(cr);
-		cairo_pattern_destroy(g);
 		const char *word = TR(SETTINGS[a->pg_chapter[pg]].label);
-		desk_font_select(cr, DESK_FONT_UI, word, open, false);
-		double size = sp->th < 26.0 ? 12.0 : 13.0;
+		desk_font_select(cr, DESK_FONT_UI, word, true, false);
 		cairo_set_font_size(cr, size);
 		cairo_text_extents_t e;
 		cairo_text_extents(cr, word, &e);
-		double lx = sp->bx + sp->bw + 14.0;
-		double room = x1 - lx - 10.0;
-		while (e.x_advance > room && size > 9.5) {
-			size -= 0.5;
+		while (e.x_advance > room && size > 10.0) {
+			size -= 0.25;
 			cairo_set_font_size(cr, size);
 			cairo_text_extents(cr, word, &e);
 		}
-		double ly = ty + sp->th * 0.5 + size * 0.36;
+	}
+	for (int pg = 0; pg < a->npages; pg++) {
+		bool open = pg == a->page;
+		double ty = sp->ty + pg * sp->tstep, th = sp->th;
+		double x0 = sp->tx, x1 = sp->tx + TAB_OUT - (open ? 0.0 : 10.0);
+		/* the tab: square where it goes under the leaves, its free end shaped as a
+		 * lacquerer's tag is -- the corners cut round and the end a little full */
+		double r = fmin(7.0, th * 0.3);
+		cairo_new_path(cr);
+		cairo_move_to(cr, x0, ty);
+		cairo_line_to(cr, x1 - r - 3.0, ty);
+		cairo_curve_to(cr, x1 - 1.0, ty, x1, ty + r * 0.4, x1, ty + r + 1.0);
+		cairo_curve_to(cr, x1 + 1.2, ty + th * 0.5 - 2.0, x1 + 1.2, ty + th * 0.5 + 2.0,
+			x1, ty + th - r - 1.0);
+		cairo_curve_to(cr, x1, ty + th - r * 0.4, x1 - 1.0, ty + th, x1 - r - 3.0, ty + th);
+		cairo_line_to(cr, x0, ty + th);
+		cairo_close_path(cr);
+		struct desk_rgb c = open ? t->accent : t->lacquer;
+		/* lacquer: deep, a sheen along the upper third where the lamp catches it */
+		cairo_pattern_t *g = cairo_pattern_create_linear(0, ty, 0, ty + th);
+		cairo_pattern_add_color_stop_rgb(g, 0.0, fmin(c.r + 0.10, 1.0), fmin(c.g + 0.09, 1.0),
+			fmin(c.b + 0.09, 1.0));
+		cairo_pattern_add_color_stop_rgb(g, 0.22, fmin(c.r + 0.20, 1.0), fmin(c.g + 0.17, 1.0),
+			fmin(c.b + 0.17, 1.0));
+		cairo_pattern_add_color_stop_rgb(g, 0.42, c.r, c.g, c.b);
+		cairo_pattern_add_color_stop_rgb(g, 1.0, c.r * 0.70, c.g * 0.70, c.b * 0.70);
+		cairo_set_source(cr, g);
+		cairo_fill_preserve(cr);
+		cairo_pattern_destroy(g);
+		/* its edge, and the lamp's line along the top */
+		cairo_set_line_width(cr, 1.0);
+		cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45);
+		cairo_stroke(cr);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, open ? 0.30 : 0.16);
+		cairo_move_to(cr, x0, ty + 1.5);
+		cairo_line_to(cr, x1 - r - 3.0, ty + 1.5);
+		cairo_stroke(cr);
+		const char *word = TR(SETTINGS[a->pg_chapter[pg]].label);
+		desk_font_select(cr, DESK_FONT_UI, word, open, false);
+		cairo_set_font_size(cr, size);
+		cairo_text_extents_t e;
+		cairo_text_extents(cr, word, &e);
+		double ly = ty + th * 0.5 + size * 0.36;
 		cairo_set_source_rgb(cr, t->paper.r, t->paper.g, t->paper.b);
 		cairo_move_to(cr, lx, ly);
 		cairo_show_text(cr, word);
@@ -3273,10 +3325,13 @@ static bool greeter_script(char *out, size_t n)
 		snprintf(out, n, "%s", env);
 		return true;
 	}
+	if (find_program("redronin-greeter", out, n)) {
+		return true;   /* installed with the desk */
+	}
 #ifdef DESK_SOURCE_ROOT
 	snprintf(out, n, "%s/scripts/redronin-greeter.sh", DESK_SOURCE_ROOT);
 	if (access(out, X_OK) == 0) {
-		return true;
+		return true;   /* a desk run from where it was built */
 	}
 #endif
 	out[0] = '\0';
@@ -3350,8 +3405,9 @@ static void live_apply(struct app *a)
 			}
 			r->label = d && d->volume >= 0.0 ? TR(st->label) : NULL;
 			if (d) {
-				int v = d->muted ? 0 : (int)lround(d->volume * 10.0);
-				r->value = v < 0 ? 0 : v > 10 ? 10 : v;
+				int v = d->muted ? 0 : (int)lround(d->volume * VOLUME_STEPS);
+				v = !d->muted && v == 0 && d->volume > 0.0 ? 1 : v;   /* (quiet is not muted) */
+				r->value = v < 0 ? 0 : v > VOLUME_STEPS ? VOLUME_STEPS : v;
 			}
 		} else if (st->kind == S_LIVE) {
 			int s = a->slot[i];
@@ -3364,12 +3420,12 @@ static void live_apply(struct app *a)
 			if (!strcmp(k, "wifi") && net->enabled && s < net->n) {
 				const struct live_ap *ap = &net->ap[s];
 				snprintf(a->live_label[i], sizeof a->live_label[i], "%s", ap->ssid);
-				snprintf(a->live_note[i], sizeof a->live_note[i], "%s%s \xc2\xb7 %s",
+				bool ask = !ap->active && !ap->saved && ap->secured;
+				snprintf(a->live_note[i], sizeof a->live_note[i], "%s%s \xc2\xb7 %s%s",
 					ap->active ? TR("Connected \xc2\xb7 ") : ap->saved ? TR("Saved \xc2\xb7 ") : "",
-					signal_word(ap->strength), ap->secured ? TR("secured") : TR("open"));
-				word = ap->active ? TR("Disconnect \xe2\x80\xba")
-					: ap->saved || !ap->secured ? TR("Connect \xe2\x80\xba")
-					: TR("Password on the Control Panel \xe2\x80\xba");
+					signal_word(ap->strength), ap->secured ? TR("secured") : TR("open"),
+					ask ? TR(" \xc2\xb7 its password on the Control Panel") : "");
+				word = ap->active ? TR("Disconnect \xe2\x80\xba") : TR("Connect \xe2\x80\xba");
 			} else if (!strcmp(k, "vpn") && s < net->nvpn) {
 				const struct live_vpn *v = &net->vpn[s];
 				snprintf(a->live_label[i], sizeof a->live_label[i], "%s", v->name);
@@ -3444,8 +3500,11 @@ static void live_apply(struct app *a)
 				? TR("This machine has no wireless device.") : !net->enabled
 				? TR("Wi-Fi is off.") : net->n == 0 ? TR("No network in reach.") : NULL;
 		} else if (!strcmp(g, "vpn")) {
-			say = net->present && net->nvpn == 0 ? TR("No VPN or WireGuard profile. One is made "
-				"in Network connections, or imported there from a file.") : NULL;
+			say = net->present && net->vpn_known == 0 ? TR("No VPN or WireGuard tunnel has been "
+				"seen on here yet. Make or import one in Network connections, below, and turn it on "
+				"once there: from then on it is listed here by name, to turn on and off.")
+				: net->present && net->nvpn == 0 ? TR("The tunnels seen here before are not in "
+				"NetworkManager now.") : NULL;
 			if (!net->present) {
 				say = TR("NetworkManager is not answering.");
 			}
@@ -3472,9 +3531,9 @@ static void live_apply(struct app *a)
 	}
 	if (gr >= 0) {
 		char p[600];
-		a->rows[gr].value = greeter_script(p, sizeof p);
-		a->opt[gr][1] = TR("needs DEsk's source: scripts/redronin-greeter.sh");
-		a->opt[gr][2] = NULL;
+		/* not there to run: not offered */
+		a->rows[gr].label = greeter_script(p, sizeof p) ? TR(SETTINGS[gr].label) : NULL;
+		a->rows[gr].value = 1;
 	}
 	/* what the last thing asked said back, over its leaf's form */
 	for (int pg = 0; pg < a->npages; pg++) {
@@ -3563,7 +3622,7 @@ static void live_set(struct app *a, int i, int v)
 	} else if (!strcmp(k, "@source") && v >= 0 && v < a->snd.nsource) {
 		ok = live_sound_default(a->snd.source[v].id);
 	} else if (!strcmp(k, "@volume") || !strcmp(k, "@mic")) {
-		ok = live_sound_volume(k[1] == 'm', v / 10.0, v == 0);
+		ok = live_sound_volume(k[1] == 'm', (double)v / VOLUME_STEPS, v == 0);
 	}
 	live_said(a, i, ok ? NULL : TR("That could not be done: the service did not take it."));
 	if (ok) {
@@ -4937,18 +4996,40 @@ int main(int argc, char **argv)
 		char lock_path[512];
 		snprintf(lock_path, sizeof lock_path, "%s/desk-settings.lock", run);
 		snprintf(turn_path, sizeof turn_path, "%s/desk-settings.turn", run);
-		lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-		if (lock_fd >= 0 && flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
-			FILE *f = fopen(turn_path, "we");
+		lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+		for (int tries = 0; lock_fd >= 0; tries++) {
+			if (flock(lock_fd, LOCK_EX | LOCK_NB) == 0) {
+				break;   /* the one Settings: this */
+			}
+			if (errno != EWOULDBLOCK || tries >= 3) {
+				/* cannot tell, or the one there will neither answer nor go: open anyway */
+				close(lock_fd);
+				lock_fd = -1;
+				break;
+			}
+			/* another is open: it is asked to turn to the leaf (written whole, then put in
+			 * place), and if it takes the word within a moment this one is not needed -- if it
+			 * does not, it is on its way out, and the lock is tried again */
+			char tmp[600];
+			snprintf(tmp, sizeof tmp, "%s.%ld", turn_path, (long)getpid());
+			FILE *f = fopen(tmp, "we");
 			if (f) {
 				fprintf(f, "%s\n", section ? section : "");
 				fclose(f);
+				rename(tmp, turn_path);
 			}
-			fprintf(stderr, "desk-settings: already open%s%s\n", section ? "; turned to " : "",
-				section ? section : "");
-			return 0;
+			for (int k = 0; k < 15 && access(turn_path, F_OK) == 0; k++) {
+				usleep(100000);
+			}
+			if (access(turn_path, F_OK) != 0) {
+				fprintf(stderr, "desk-settings: already open%s%s\n",
+					section ? "; turned to " : "", section ? section : "");
+				return 0;
+			}
 		}
-		unlink(turn_path);
+		if (lock_fd >= 0) {
+			unlink(turn_path);
+		}
 	}
 	const char *slow = getenv("DESK_SLOW");
 	if (slow && atof(slow) > 0.0) {
@@ -5157,16 +5238,19 @@ int main(int argc, char **argv)
 			}
 		}
 		/* another Settings asked for: this one turned to the leaf it wanted */
-		if (turn_path[0] && access(turn_path, R_OK) == 0) {
+		char taking[600];
+		snprintf(taking, sizeof taking, "%s.taking", turn_path);
+		if (turn_path[0] && lock_fd >= 0 && rename(turn_path, taking) == 0) {
+			/* (taken out of the way first: a word that comes meanwhile is the next one) */
 			char want[64] = "";
-			FILE *f = fopen(turn_path, "re");
+			FILE *f = fopen(taking, "re");
 			if (f) {
 				if (fgets(want, sizeof want, f)) {
 					want[strcspn(want, "\r\n")] = '\0';
 				}
 				fclose(f);
 			}
-			unlink(turn_path);
+			unlink(taking);
 			fprintf(stderr, "desk-settings: asked to turn to %s\n", want);
 			for (int pg = 0; want[0] && pg < a.npages; pg++) {
 				if (!strcasecmp(chapter_key(&a, pg), want)) {
@@ -5186,10 +5270,12 @@ int main(int argc, char **argv)
 		}
 	}
 
-	leaf_end(&a);
+	/* closing: the next Settings asked for is its own at once */
 	if (lock_fd >= 0) {
 		close(lock_fd);
+		lock_fd = -1;
 	}
+	leaf_end(&a);
 	buffer_free(&a.buf[0]);
 	buffer_free(&a.buf[1]);
 	if (a.deco) {

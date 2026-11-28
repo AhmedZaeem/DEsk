@@ -351,7 +351,7 @@ endif
 # NetworkManager and BlueZ on the system bus (each a thread of its own); without libsystemd
 # the drawers say there is nothing to ask. desk-mock-netbt stands in for both on a private
 # bus in tests/redronin/headless.sh, and is not installed.
-wm_sources += ['src/netman.c', 'src/bluez.c', 'src/sysbus.c']
+wm_sources += ['src/netman.c', 'src/bluez.c', 'src/sysbus.c', 'src/confput.c']   # (confput: rr/settings)
 if sdbus.found()
   executable('desk-mock-netbt', 'tests/redronin/mock-netbt.c',
     dependencies: sdbus,
@@ -409,7 +409,7 @@ if wayland_client.found()
     settings_live_deps += sdbus
   endif
   executable('desk-settings',
-    ['src/settings.c', 'src/settings-live.c', 'src/sysbus.c'] + client_protos,
+    ['src/settings.c', 'src/settings-live.c', 'src/sysbus.c', 'src/confput.c'] + client_protos,
     c_args: settings_live_args,
     include_directories: include_directories('include'),
     link_with: [draw_lib, sound_lib],
@@ -530,6 +530,9 @@ install_data('scripts/desk-session-helper', 'scripts/desk-screenshot', 'scripts/
 
 # DEsk nested in the session you are already in, and something to double
 # click to get it.
+# rr/settings: the login door made again from the desk's own (Settings > Users and login)
+install_data('scripts/redronin-greeter.sh', rename: 'redronin-greeter',
+  install_dir: get_option('bindir'), install_mode: 'rwxr-xr-x')
 install_data('scripts/desk-window',
   install_dir: get_option('bindir'),
   install_mode: 'rwxr-xr-x',
@@ -617,6 +620,9 @@ test('shelf', executable('shelf-test', ['tests/shelf-test.c'],
   dependencies: [cairo, fontconfig, math, threads] + sound_deps,
   install: false),
   timeout: 120)
+# rr/settings: shell.conf written by Settings and the desk at once (src/confput.c)
+test('confput', executable('confput-test', ['tests/confput-test.c', 'src/confput.c'],
+  include_directories: include_directories('include')))
 test('tile', executable('tile-test', ['tests/tile-test.c', 'src/tile.c'],
   include_directories: include_directories('include'),
   dependencies: [xkbcommon, math],

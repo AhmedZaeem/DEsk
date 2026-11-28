@@ -54,6 +54,7 @@
 #include "touch.h"
 /* laying sheets out side by side, the stacks, and key binds (Red Ronin) */
 #include "tile.h"
+#include "confput.h"
 #include "tools.h"   /* Red Ronin: the study's system tools */
 #include "prof-sample.h"   /* rr/shelf-perf */
 #include "lessons.h"   /* Red Ronin: the dojo's lessons */
@@ -15110,50 +15111,12 @@ static bool shell_conf_put(const char *key, const char *value)
 	if (!path[0]) {
 		return false;
 	}
-	conf_dirs_for(path);
-	char tmp[600];
-	snprintf(tmp, sizeof tmp, "%s.new", path);
-	FILE *in = fopen(path, "re");
-	FILE *out = fopen(tmp, "we");
-	if (!out) {
-		if (in) {
-			fclose(in);
-		}
-		wlr_log(WLR_ERROR, "cannot write %s", tmp);
-		return false;
-	}
-	bool done = false;
-	if (in) {
-		char line[512];
-		while (fgets(line, sizeof line, in)) {
-			char look[512];
-			snprintf(look, sizeof look, "%s", line);
-			char *s = conf_trim(look);
-			char *eq = *s == '#' ? NULL : strchr(s, '=');
-			if (eq) {
-				*eq = '\0';
-			}
-			if (eq && !strcmp(conf_trim(s), key)) {
-				if (!done) {
-					fprintf(out, "%s = %s\n", key, value);
-					done = true;
-				}
-				continue;
-			}
-			fputs(line, out);
-		}
-		fclose(in);
-	} else {
-		fputs("# DEsk's shell settings. Shell Settings writes this; so may you.\n", out);
-	}
-	if (!done) {
-		fprintf(out, "%s = %s\n", key, value);
-	}
-	bool ok = fflush(out) == 0 && !ferror(out);
-	ok = fclose(out) == 0 && ok;
-	if (!ok || rename(tmp, path) != 0) {
-		wlr_log(WLR_ERROR, "cannot write %s", path);
-		unlink(tmp);
+	/* rr/settings: one writer at a time with Settings, read again under the lock, written
+	 * whole beside it and synced, through a symlink to its file (confput.h) */
+	char why[700];
+	if (!desk_conf_put(path, key, value, "# DEsk's shell settings. Settings writes this; "
+			"so may you.", why, sizeof why)) {
+		wlr_log(WLR_ERROR, "%s", why);
 		return false;
 	}
 	return true;
@@ -29258,6 +29221,38 @@ static bool focus_last(struct desk_server *server, bool urgent)
 	return true;
 }
 
+/* rr/settings: Settings, if it is open, brought to the front with the keys -- out of the
+ * scratchpad (put by, or minimised) onto this stack, its stack gone to, unfolded if it was
+ * folded. False when there is none open. */
+static bool settings_raise(struct desk_server *server)
+{
+	struct desk_toplevel *v, *found = NULL;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (v->scene_tree && !v->unmanaged && v->xdg_toplevel && v->xdg_toplevel->app_id
+			&& !strcmp(v->xdg_toplevel->app_id, "desk-settings")) {
+			found = v;
+			break;
+		}
+	}
+	if (!found) {
+		return false;
+	}
+	v = found;
+	if (v->ws == TILE_WS_SPECIAL && !server->special_shown) {
+		v->ws = server->ws;
+		v->ws_auto = false;
+		server->tile_sig = 0;
+		server->special_sig = 0;
+	}
+	tile_bring(v);
+	if (v->sheet.phase != SHEET_IDLE && v->sheet.phase != SHEET_UNFOLDING) {
+		sheet_begin_unfold(server, &v->sheet);
+	}
+	ws_enforce(server);
+	focus_toplevel(v);
+	return true;
+}
+
 /* minimize: put by in the scratchpad, out of sight, the stack it came from
  * kept; restorelast brings the last put by back to it, with the keys */
 static bool tile_minimize(struct desk_server *server)
@@ -31197,7 +31192,9 @@ static bool tile_do_act(struct desk_server *server, const struct tile_action *a,
 	case TILE_ACT_SETTINGS:
 		/* rr/settings: Settings, at the leaf asked for (one Settings at a time: one already
 		 * open turns to it) */
-		settings_open_at(a->cmd);
+		if (!settings_raise(server) || a->cmd[0]) {
+			settings_open_at(a->cmd);   /* (one already open turns to the leaf, and stays) */
+		}
 		break;
 	case TILE_ACT_RESIZE:
 		ok = at_desk && tile_resize(server, a->num, a->num2);

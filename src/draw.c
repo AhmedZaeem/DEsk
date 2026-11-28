@@ -26529,6 +26529,24 @@ void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_she
 	cairo_restore(cr);
 	/* more of the form below the fold of the window */
 	if (L->total - f->scroll > h + 2.0) {
+		if (f->on_paper && f->quiet_hover) {
+			/* rr/settings: what runs under the fold fades into the paper there, so the
+			 * word never sits on a line of the form */
+			cairo_save(cr);
+			cairo_rectangle(cr, 0, h - 34.0, w, 34.0);
+			cairo_clip(cr);
+			cairo_push_group(cr);
+			desk_draw_pad_paper(cr);
+			cairo_pattern_t *paper = cairo_pop_group(cr);
+			cairo_pattern_t *fade = cairo_pattern_create_linear(0, h - 34.0, 0, h - 16.0);
+			cairo_pattern_add_color_stop_rgba(fade, 0.0, 0, 0, 0, 0.0);
+			cairo_pattern_add_color_stop_rgba(fade, 1.0, 0, 0, 0, 1.0);
+			cairo_set_source(cr, paper);
+			cairo_mask(cr, fade);
+			cairo_pattern_destroy(fade);
+			cairo_pattern_destroy(paper);
+			cairo_restore(cr);
+		}
 		form_caps(cr, TR("MORE"), w - m - 46.0, h - 9.0, 9.0);
 		cairo_set_source_rgba(cr, 0.36, 0.29, 0.21, 0.80);
 		cairo_move_to(cr, w - m - 4.0, h - 15.0);

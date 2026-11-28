@@ -48,10 +48,16 @@ printf 'state = done\n' > "$XDG_STATE_HOME/desk/lessons"
 [ "$(command -v wpctl)" = "$root/tests/redronin/fake-bin/wpctl" ] || { echo "no stand-in wpctl"; exit 1; }
 
 pids=""
+# this test's Settings only: those running with its own runtime dir, never somebody's own
+settings_pids() {
+	for p in $(pgrep -U "$(id -u)" -x desk-settings 2>/dev/null); do
+		tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "XDG_RUNTIME_DIR=$t/r" && echo "$p"
+	done
+}
 cleanup() {
 	for p in $pids; do kill "$p" 2>/dev/null; done
 	[ -f "$t/bus.pid" ] && kill "$(cat "$t/bus.pid")" 2>/dev/null
-	pkill -f "$b/desk-settings" -U "$(id -u)" 2>/dev/null
+	for p in $(settings_pids); do kill "$p" 2>/dev/null; done
 	sleep 0.3
 	rm -rf "$t"
 }
@@ -106,7 +112,7 @@ EOF
 	sleep 2
 }
 desk_down() {
-	pkill -f "$b/desk-settings" -U "$(id -u)" 2>/dev/null
+	for p in $(settings_pids); do kill "$p" 2>/dev/null; done
 	kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 	rm -f "$XDG_RUNTIME_DIR"/desk-* "$XDG_RUNTIME_DIR"/wayland-* "$t/map"
 	unset WAYLAND_DISPLAY
@@ -197,6 +203,7 @@ for size in $sizes; do
 	dctl do settings >/dev/null
 	i=0; while ! settings_box && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
 	settings_box || echo "windows: $(dctl query | grep -o '"windows":\[[^]]*' | head -c 600)"
+	sleep 2; settings_box   # (its size once it has come down onto the desk)
 	settings_box && pass "$size: Settings opens (dctl do settings, as Super+I does): ${ww}x${wh} at $wx,$wy" \
 		|| { fail "$size: no Settings window"; desk_down; continue; }
 	page_is network && pass "$size: it opens at Network" || fail "$size: opened at $(grep ^page "$t/map")"
@@ -214,8 +221,8 @@ for size in $sizes; do
 		fi
 	done
 	[ -n "${TURNS_ONLY:-}" ] && { desk_down; continue; }
-	[ "$(pgrep -fc "$b/desk-settings")" = 1 ] && pass "$size: still one Settings" \
-		|| fail "$size: $(pgrep -fc "$b/desk-settings") Settings running"
+	[ "$(settings_pids | wc -w)" = 1 ] && pass "$size: still one Settings" \
+		|| fail "$size: $(settings_pids | wc -w) Settings running"
 	tgrim "$out/$size-whole-desk.png" 2>/dev/null
 	if [ "$size" = "$first_size" ]; then
 		# a tab, taken hold of with the pointer: the leaf turns
@@ -245,25 +252,49 @@ for size in $sizes; do
 			|| fail "theme card: $(grep '^theme' "$XDG_CONFIG_HOME/desk/shell.conf")"
 		sleep 3
 		shoot "$out/$size-appearance-sakura.png"
-		click_map "^card [0-9]* ronin-night " && sleep 2
-		# Network: the VPN by name, on and off; never its settings
+		# back to Ronin Night, and the room traced again in its wood before anything else
+		# is taken hold of (while the new wood comes in the desk holds the old room)
+		views=$(grep -c 'room: the views' "$out/desk-$size.log")
+		click_map "^card [0-9]* ronin-night "
+		i=0; while [ "$(grep -c 'room: the views' "$out/desk-$size.log")" -le "$views" ] && [ $i -lt 180 ]; do
+			sleep 0.5; i=$((i + 1)); done
+		sleep 3
+		# Network: no tunnel listed till one has been seen on; then by name, on and off --
+		# with the WireGuard device it makes while on -- and never its settings
 		dctl do settings network >/dev/null; page_is network; sleep 1.5
-		grep -q '^row .* vpn ' "$t/map" && pass "Network: the VPN profiles are listed" \
-			|| fail "no VPN rows: $(grep '^row' "$t/map" | tr '\n' ';')"
-		click_map "^row [0-9]* vpn " && grep -q 'NM ActivateConnection vpn=Dojo WireGuard device=/' "$t/mock.log" \
-			&& pass "Network: a VPN turned on by ActivateConnection, by its profile alone" \
-			|| fail "VPN on: $(grep 'NM Activate' "$t/mock.log" | tail -2 | tr '\n' ';')"
-		sleep 1.5
+		! grep -q '^row .* vpn ' "$t/map" && pass "Network: no profile taken for a VPN before one is seen on" \
+			|| fail "VPN rows before any tunnel was on: $(grep '^row .* vpn ' "$t/map" | tr '\n' ';')"
+		# (turned on elsewhere, as in Network connections: on the test bus, never the machine's)
+		busctl --address="$DESK_SYSTEM_BUS_ADDRESS" call org.freedesktop.NetworkManager \
+			/org/freedesktop/NetworkManager org.freedesktop.NetworkManager ActivateConnection ooo \
+			/org/freedesktop/NetworkManager/Settings/V2 / / >/dev/null
+		i=0; while ! grep -q '^row .* vpn ' "$t/map" && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
+		[ "$(grep -c '^row .* vpn ' "$t/map")" = 1 ] \
+			&& pass "Network: the WireGuard tunnel, seen on, is listed (and its own device does not hide it)" \
+			|| fail "VPN rows with the tunnel on: $(grep '^row' "$t/map" | tr '\n' ';')"
+		vf="$XDG_STATE_HOME/desk/vpn-profiles"
+		[ "$(stat -c %a "$vf" 2>/dev/null)" = 600 ] && grep -q "	wireguard	Dojo WireGuard	" "$vf" \
+			&& pass "Network: it is kept in vpn-profiles (0600): uuid, kind, name" \
+			|| fail "vpn-profiles: $(stat -c %a "$vf" 2>/dev/null) $(grep -v '^#' "$vf" 2>/dev/null)"
 		shoot "$out/$size-network-vpn-on.png"
 		click_map "^row [0-9]* vpn " && grep -q 'NM DeactivateConnection vpn=Dojo WireGuard' "$t/mock.log" \
-			&& pass "Network: and off by DeactivateConnection" \
-			|| fail "VPN off: $(grep 'NM Deactivate' "$t/mock.log" | tr '\n' ';')"
-		! grep -q 'GetSettings VPN\|GetSecrets' "$t/mock.log" \
+			&& pass "Network: a running WireGuard tunnel turned off (DeactivateConnection)" \
+			|| fail "VPN off: $(grep 'NM Deactivate' "$t/mock.log" | tr '\n' ';') [$(win)] [$(grep -E '^(size|page|row .* vpn)' "$t/map" | tr '\n' ';')] [$sx,$sy]"
+		sleep 1.5
+		click_map "^row [0-9]* vpn " && grep -q 'NM ActivateConnection vpn=Dojo WireGuard device=/' "$t/mock.log" \
+			&& pass "Network: and on again by its profile alone, though off it has no device" \
+			|| fail "VPN on again: $(grep 'NM Activate' "$t/mock.log" | tail -2 | tr '\n' ';')"
+		sleep 1
+		! grep -q 'Kaisha VPN' "$vf" && ! grep -q 'GetSettings VPN\|GetSecrets' "$t/mock.log" \
 			&& pass "nothing asked for a VPN profile's settings or secrets (Settings or the desk)" \
 			|| fail "a VPN's settings were asked for: $(grep 'GetSettings VPN' "$t/mock.log" | head -2)"
 		click_map "^row [0-9]* @wifi " && grep -q 'NM WirelessEnabled 0' "$t/mock.log" \
 			&& pass "Network: the Wi-Fi radio off" || fail "wifi radio: $(tail -3 "$t/mock.log")"
-		sleep 1; click_map "^row [0-9]* @wifi "
+		sleep 1.5
+		[ "$(grep -c '^row .* vpn ' "$t/map")" = 1 ] \
+			&& pass "Network: with Wi-Fi off, no saved Wi-Fi network shows up as a VPN" \
+			|| fail "VPN rows with Wi-Fi off: $(grep -c '^row .* vpn ' "$t/map")"
+		click_map "^row [0-9]* @wifi "
 		# Bluetooth: a paired device connected
 		dctl do settings bluetooth >/dev/null; page_is bluetooth; sleep 1.5
 		click_map "^row [0-9]* bt " && grep -q 'BZ Disconnect name=Kiseru Earbuds' "$t/mock.log" \
@@ -273,10 +304,19 @@ for size in $sizes; do
 		click_map "^opt [0-9]* @sink 1 " && grep -q 'wpctl set-default 48' "$WPCTL_LOG" \
 			&& pass "Sound: the earbuds made the speakers (wpctl set-default)" \
 			|| fail "sink: $(grep -v get-volume "$WPCTL_LOG" | tail -3) map: $(grep -E '^(page|opt [0-9]* @sink)' "$t/map" | tr '\n' ';')"
-		click_map "^opt [0-9]* @volume 7 " && grep -q 'wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.70' "$WPCTL_LOG" \
-			&& pass "Sound: volume 70%" || fail "volume: $(tail -3 "$WPCTL_LOG")"
+		click_map "^opt [0-9]* @volume 3 " && grep -q 'wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.75' "$WPCTL_LOG" \
+			&& pass "Sound: volume 75%" || fail "volume: $(tail -3 "$WPCTL_LOG")"
 		scroll_to "^opt [0-9]* sound 3 "; click_map "^opt [0-9]* sound 3 " && conf_has sound all && pass "Sound: Sounds All written as sound = all" \
 			|| fail "sound level: $(grep '^sound' "$XDG_CONFIG_HOME/desk/shell.conf")"
+		# Super+I with Settings put by out of sight: it is brought back with the keys
+		dctl do minimize >/dev/null; sleep 1.5
+		win | grep -q '"minimized":true\|"hidden":true' && pass "Settings put by (minimised)" \
+			|| fail "minimise: $(win)"
+		dctl do settings >/dev/null; sleep 2
+		win | grep -q '"hidden":false' && win | grep -q '"focused":true' && win | grep -q '"minimized":false' \
+			&& [ "$(settings_pids | wc -w)" = 1 ] \
+			&& pass "Super+I brings the open Settings back, focused, and starts no other" \
+			|| fail "raise: $(win) ($(settings_pids | wc -w) running)"
 	fi
 	grep -c -i -E 'segfault|AddressSanitizer|assert' "$out/desk-$size.log" | grep -q '^0$' \
 		&& pass "$size: no crash in the desk's log" || fail "$size: crash in the log"

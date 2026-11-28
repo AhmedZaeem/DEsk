@@ -81,7 +81,7 @@ foreach spec : [
   )
 endforeach
 
-draw_sources = ['src/draw.c', 'src/apps.c', 'src/panel.c', 'src/agenda.c', 'src/fonts.c', 'src/i18n.c',
+draw_sources = ['src/draw.c', 'src/book-press.c', 'src/apps.c', 'src/panel.c', 'src/agenda.c', 'src/fonts.c', 'src/i18n.c',
   'src/memo.c', 'src/user.c', 'src/calc.c', 'src/calcart.c', 'src/keyboardart.c', 'src/notebook.c', 'src/nbink.c', 'src/phone.c',
   'src/looks.c', 'src/lookfile.c', 'src/clipart.c']
 draw_deps = [cairo, pangocairo, fontconfig, math, threads]
@@ -242,7 +242,8 @@ executable('desk-preview',
 wm_sources = proto_headers + ['src/wm.c', 'src/touch.c', 'src/things.c', 'src/thing-phone.c', 'src/thing-notebook.c', 'src/thing-calc.c', 'src/thing-keyboard.c', 'src/thing-mat.c', 'src/thing-clipboard.c', 'src/clips.c', 'src/handwriting.c', 'src/power.c', 'src/session.c', 'src/lock.c', 'src/orient.c',
   'src/camera.c', 'src/occasion.c', 'src/cards.c', 'src/rec.c', 'src/tile.c',
   # Red Ronin: the study's system tools, drawn (src/tools.c, docs/redronin/TOOLS.md)
-  'src/tools.c']
+  'src/tools.c',
+  'src/prof-sample.c']  # rr/shelf-perf: DESK_PROFILE_SAMPLE
 wm_deps = [wlroots, wayland_server, xkbcommon, cairo, fontconfig, freetype, pixman, libdrm, math, threads]
 if have_gpu
   # the release fence for explicit sync (wm.c syncobj_release_fence), and
@@ -535,7 +536,7 @@ if gtk3.found()
   executable('desk-look',
     ['src/look.c', 'src/lookfile.c', 'src/i18n.c', 'src/fonts.c'],
     include_directories: include_directories('include'),
-    dependencies: [gtk3, fontconfig, cairo],
+    dependencies: [gtk3, fontconfig, cairo, math],
     c_args: ['-DDESK_DATADIR="' + (get_option('prefix') / get_option('datadir')) + '"'],
     install: true,
   )
@@ -570,6 +571,13 @@ test('handwriting', executable('handwriting-test', ['tests/handwriting-test.c', 
   install: false,
 ), timeout: 120)
 # and sheets are laid out, found and bound as they should be (tests/tile-test.c)
+# rr/shelf-perf: the bookcase's speed-ups leave its pixels as they were
+test('shelf', executable('shelf-test', ['tests/shelf-test.c'],
+  include_directories: include_directories('include'),
+  link_with: [draw_lib, sound_lib],
+  dependencies: [cairo, fontconfig, math, threads] + sound_deps,
+  install: false),
+  timeout: 120)
 test('tile', executable('tile-test', ['tests/tile-test.c', 'src/tile.c'],
   include_directories: include_directories('include'),
   dependencies: [xkbcommon, math],

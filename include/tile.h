@@ -138,6 +138,16 @@ struct tile_action {
  * false, with why in err, for anything else. */
 bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t errn);
 const char *tile_act_name(enum tile_act a);
+/* ---- rr/shelf-perf: test-only actions, desk-ctl's "do" alone ----
+ * "click" (left, or "click right") and "scroll 15" (down; -15 up) where
+ * the pointer is, to drive the desk from a test. Past TILE_ACT_COUNT, so
+ * not one of the binds' actions: no name in tile_act_name, and
+ * tile_action_parse (binds, shell.conf) never gives one. */
+#define TILE_ACT_TEST_CLICK ((enum tile_act)(TILE_ACT_COUNT + 1))
+#define TILE_ACT_TEST_SCROLL ((enum tile_act)(TILE_ACT_COUNT + 2))
+/* 1: a test action, put in out; 0: not one; -1: one, wrongly given (err) */
+int tile_test_action_parse(const char *s, struct tile_action *out, char *err, size_t errn);
+/* ---- end rr/shelf-perf ---- */
 
 /* The keys of a bind: "SUPER+SHIFT+H", "ALT+F4", "SUPER+grave". mods as
  * above; sym the key's keysym, made lower case. */

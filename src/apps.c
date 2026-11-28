@@ -1588,10 +1588,13 @@ static void do_scan(void)
 	publish(&sc, 0);
 }
 
+static void icons_ahead(void);   /* rr/shelf-perf */
+
 static void *worker(void *arg)
 {
 	(void)arg;
 	do_scan();
+	icons_ahead();   /* rr/shelf-perf: before it says it is done */
 	atomic_store(&g_worker_done, true);
 	return NULL;
 }
@@ -1797,6 +1800,18 @@ void desk_apps_shutdown(void)
 }
 
 static struct desk_app_list g_empty;
+/* rr/shelf-perf: filled once, not each time it is handed out -- two threads
+ * (the desk's and the book press's) may be reading it as it is */
+static pthread_once_t g_empty_once = PTHREAD_ONCE_INIT;
+
+static void empty_fill(void)
+{
+	for (int i = 0; i < DESK_SHELF_COUNT; i++) {
+		g_empty.shelf[i] = SHELF_DEFAULT[i];
+	}
+	g_empty.shelf[DESK_SHELF_FAV] = SHELF_FAV_INFO;
+	g_empty.scan_generation = 0;
+}
 
 const struct desk_app_list *desk_apps_acquire(void)
 {
@@ -1807,11 +1822,7 @@ const struct desk_app_list *desk_apps_acquire(void)
 	}
 	pthread_mutex_unlock(&g_lock);
 	if (!s) {
-		for (int i = 0; i < DESK_SHELF_COUNT; i++) {
-			g_empty.shelf[i] = SHELF_DEFAULT[i];
-		}
-		g_empty.shelf[DESK_SHELF_FAV] = SHELF_FAV_INFO;
-		g_empty.scan_generation = 0;
+		pthread_once(&g_empty_once, empty_fill);
 		return &g_empty;
 	}
 	return &s->pub;
@@ -2525,33 +2536,64 @@ static struct icon_cache_entry *g_icons;
 static int g_nicons, g_icons_cap;
 static pthread_mutex_t g_icon_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* ---- rr/shelf-perf: decoded off the desk's thread, and ahead ----
+ * A PNG of a program's mark was decoded the first time a page showed it,
+ * on the desk's thread, inside the lock: twenty marks a spread made the
+ * first still of the ALL APPS book a 90 ms frame (2026-11-27, sampled).
+ * Decoded now outside the lock -- whoever finds it missing decodes it, and
+ * the first to put it in keeps it -- and every program's ahead, on the
+ * scan's own thread, once the list is published (icons_ahead). */
+static cairo_surface_t *icon_cached(const char *file, bool *found)
+{
+	*found = false;
+	for (int i = 0; i < g_nicons; i++) {
+		if (strcmp(g_icons[i].file, file) == 0) {
+			*found = true;
+			return g_icons[i].surf;
+		}
+	}
+	return NULL;
+}
+
 cairo_surface_t *desk_app_icon(const struct desk_app *app)
 {
 	if (!app || !app->icon_file[0]) {
 		return NULL;
 	}
+	bool found;
 	pthread_mutex_lock(&g_icon_lock);
-	for (int i = 0; i < g_nicons; i++) {
-		if (strcmp(g_icons[i].file, app->icon_file) == 0) {
-			cairo_surface_t *s = g_icons[i].surf;
-			pthread_mutex_unlock(&g_icon_lock);
-			return s;
+	cairo_surface_t *s = icon_cached(app->icon_file, &found);
+	pthread_mutex_unlock(&g_icon_lock);
+	if (found) {
+		return s;
+	}
+	s = cairo_image_surface_create_from_png(app->icon_file);
+	if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) {
+		cairo_surface_destroy(s);
+		s = NULL;
+	}
+	pthread_mutex_lock(&g_icon_lock);
+	cairo_surface_t *there = icon_cached(app->icon_file, &found);
+	if (found) {
+		/* another thread put it in meanwhile: that one stays */
+		pthread_mutex_unlock(&g_icon_lock);
+		if (s) {
+			cairo_surface_destroy(s);
 		}
+		return there;
 	}
 	if (g_nicons == g_icons_cap) {
 		int cap = g_icons_cap ? g_icons_cap * 2 : 64;
 		struct icon_cache_entry *n = realloc(g_icons, (size_t)cap * sizeof *n);
 		if (!n) {
 			pthread_mutex_unlock(&g_icon_lock);
+			if (s) {
+				cairo_surface_destroy(s);
+			}
 			return NULL;
 		}
 		g_icons = n;
 		g_icons_cap = cap;
-	}
-	cairo_surface_t *s = cairo_image_surface_create_from_png(app->icon_file);
-	if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) {
-		cairo_surface_destroy(s);
-		s = NULL;
 	}
 	str_copy(g_icons[g_nicons].file, 512, app->icon_file);
 	g_icons[g_nicons].surf = s;
@@ -2559,3 +2601,17 @@ cairo_surface_t *desk_app_icon(const struct desk_app *app)
 	pthread_mutex_unlock(&g_icon_lock);
 	return s;
 }
+
+static void icons_ahead(void)
+{
+	const char *e = getenv("DESK_ICONS_AHEAD");
+	if (e && !strcmp(e, "0")) {
+		return;
+	}
+	const struct desk_app_list *l = desk_apps_acquire();
+	for (int i = 0; l && i < l->n; i++) {
+		desk_app_icon(&l->apps[i]);
+	}
+	desk_apps_release(l);
+}
+/* ---- end rr/shelf-perf ---- */

@@ -104,7 +104,7 @@ static bool g_thread_on;
 static char g_app[64] = "DEsk";
 
 enum backend { B_NONE, B_PULSE, B_ALSA, B_FILE };
-static enum backend g_backend;
+static _Atomic enum backend g_backend;   /* rr/shelf-perf: set on the sound thread, read on the desk's (desk_sound_awake) */
 static char g_file[512];
 
 /* DESK_SOUND_DEBUG: for each sound, how long after it was played it is

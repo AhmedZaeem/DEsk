@@ -27,6 +27,9 @@ bind = SUPER+Y exec true
 bind = SUPER+nosuchkey close
 EOF
 
+# rr/shelf-perf (3): the case drawn again only where it changed is checked
+# against it drawn whole, and the count of pixels that differ logged
+export DESK_CASE_CHECK=1
 DESK_TEST_NO_POWER=1 desk --headless --size 1600x1000 > /out/desk.log 2>&1 &
 desk_pid=$!
 i=0
@@ -229,6 +232,84 @@ else
 	echo "NOTE: the screen cannot be recorded here (no ffmpeg/desk-record): the seal is not checked"
 fi
 # ==== (the study's tools end here) =====================================
+
+# ---- rr/shelf-perf: the bookcase driven from desk-ctl, the apps book browsed ----
+desk-ctl do click middle >/dev/null 2>&1; [ $? -ne 0 ] && pass "click is left or right only" \
+	|| fail "click middle accepted"
+desk-ctl do scroll sideways >/dev/null 2>&1; [ $? -ne 0 ] && pass "scroll wants how far" \
+	|| fail "scroll sideways accepted"
+desk-ctl do shelf >/dev/null; settle 3
+shot 20-shelf
+# the book of every program stands at the end of the row
+desk-ctl do pointer 1283 278 >/dev/null; settle 1
+desk-ctl do click >/dev/null && pass "a click from desk-ctl" || fail "click refused"
+settle 3
+shot 21-book-open
+for i in 1 2 3; do desk-ctl do scroll 15 >/dev/null || fail "scroll refused"; sleep 0.3; done
+for y in 360 420 480 540 600; do desk-ctl do pointer 520 $y >/dev/null; sleep 0.1; done
+settle 2
+shot 22-book-turned
+desk-ctl do scroll -15 >/dev/null; settle 1
+desk-ctl do shelf >/dev/null; settle 2
+kill -0 "$desk_pid" 2>/dev/null && pass "the desk came through the bookcase" \
+	|| fail "the desk died in the bookcase"
+# ---- end rr/shelf-perf ----
+
+# ---- rr/shelf-perf (2): what is printed ahead is what would have been drawn ----
+# With the hand resting on the shelf, the case without what it is on, the
+# pictures the book is taken down from and the still of it lying open are
+# printed ahead; the book that lands must be the same pixels either way.
+desk-ctl do shelf >/dev/null; settle 3
+# the binder at 1283 278 again, taken down at once and then after a rest
+desk-ctl do pointer 1283 278 >/dev/null; settle 6
+desk-ctl do click >/dev/null; settle 3
+shot 23-binder-again
+desk-ctl do shelf >/dev/null; settle 2
+desk-ctl do shelf >/dev/null; settle 3
+# the book of every program (its spine at 1335 300 here): opened straight
+# away, put back, and opened again after the hand has rested on the shelf
+desk-ctl do pointer 1335 300 >/dev/null; sleep 0.05
+desk-ctl do click >/dev/null; settle 4
+shot 25-book-first
+desk-ctl do shelf >/dev/null; settle 2
+desk-ctl do shelf >/dev/null; settle 3
+desk-ctl do pointer 1335 300 >/dev/null; settle 8
+desk-ctl do click >/dev/null; settle 4
+shot 23-book-open-again
+cmp -s /out/25-book-first.png /out/23-book-open-again.png \
+	&& pass "the book opened at once and after a rest (printed ahead) is the same pixels" \
+	|| fail "the book opened again differs (25-book-first, 23-book-open-again)"
+# turned and back, the stills drawn smaller as the leaf goes are not left up
+for i in 1 2 3 4; do desk-ctl do scroll 15 >/dev/null; sleep 0.1; done
+settle 2
+for i in 1 2 3 4 5 6; do desk-ctl do scroll -15 >/dev/null; sleep 0.1; done
+settle 3
+shot 24-book-back
+cmp -s /out/23-book-open-again.png /out/24-book-back.png \
+	&& pass "turned and back, the book is whole again" \
+	|| fail "the book turned and back differs (23, 24)"
+desk-ctl do shelf >/dev/null; settle 2
+kill -0 "$desk_pid" 2>/dev/null && pass "the desk came through the bookcase again" \
+	|| fail "the desk died in the bookcase the second time"
+# ---- end rr/shelf-perf (2) ----
+
+# ---- rr/shelf-perf (3): the case drawn again only where it changed ----
+# Taking a binder or the book off the shelf, and putting it back, copies the
+# case up and draws it again only where the thing stood (sh_case_derive);
+# with DESK_CASE_CHECK=1 each time is checked against the case drawn whole.
+n=$(grep -c 'case check: ' /out/desk.log)
+# pixman steps along a row from where it starts, so a patch started part
+# way along can round a channel a step differently than the whole did (it
+# does in this image, not on the owner's machine): a step or two is let by,
+# a pixel more off than that is not
+worst=$(grep -o 'by up to [0-9]*' /out/desk.log | awk '{ if ($4 > m) m = $4 } END { print m + 0 }')
+[ "$n" -ge 2 ] && pass "the case was drawn again in part $n times" \
+	|| fail "the case was not drawn again in part (only $n times)"
+[ "$worst" -le 2 ] && pass "and each time it is the case drawn whole, to within $worst/255" \
+	|| fail "the case drawn in part differs from it drawn whole by up to $worst/255"
+# the book of every program printed on the press's thread (book-press.c)
+# opened at once and after a rest above: the same pixels, checked there
+# ---- end rr/shelf-perf (3) ----
 
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"

@@ -570,6 +570,59 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 	}
 }
 
+/* ---- rr/shelf-perf: the test-only actions, desk-ctl's alone ---- */
+int tile_test_action_parse(const char *s, struct tile_action *out, char *err, size_t errn)
+{
+	memset(out, 0, sizeof *out);
+	if (err && errn) {
+		err[0] = '\0';
+	}
+	while (s && isspace((unsigned char)*s)) {
+		s++;
+	}
+	if (!s) {
+		return 0;
+	}
+	size_t n = 0;
+	while (s[n] && !isspace((unsigned char)s[n])) {
+		n++;
+	}
+	const char *arg = s + n;
+	while (isspace((unsigned char)*arg)) {
+		arg++;
+	}
+	char a[64];
+	snprintf(a, sizeof a, "%s", arg);
+	for (size_t k = strlen(a); k > 0 && isspace((unsigned char)a[k - 1]); k--) {
+		a[k - 1] = '\0';
+	}
+	if (n == 5 && !strncasecmp(s, "click", 5)) {
+		out->act = TILE_ACT_TEST_CLICK;
+		if (!a[0] || !strcasecmp(a, "left")) {
+			return 1;
+		}
+		if (!strcasecmp(a, "right")) {
+			out->arg = 1;
+			return 1;
+		}
+		say(err, errn, "click is left or right, not \"%s\"", a);
+		return -1;
+	}
+	if (n == 6 && !strncasecmp(s, "scroll", 6)) {
+		out->act = TILE_ACT_TEST_SCROLL;
+		char *e1 = NULL;
+		double d = strtod(a, &e1);
+		if (e1 == a || (e1 && *e1) || !isfinite(d) || d == 0.0 || fabs(d) > 1000.0) {
+			say(err, errn, "scroll takes how far, such as 15 or -15, not \"%s\"", a);
+			return -1;
+		}
+		out->num = d;
+		return 1;
+	}
+	return 0;
+}
+/* ---- end rr/shelf-perf ---- */
+
 /* ---- the keys ---- */
 
 bool tile_combo_parse(const char *s, uint32_t *mods, uint32_t *sym, char *err, size_t errn)

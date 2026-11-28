@@ -32,6 +32,7 @@
 #include "i18n.h"
 #include "memo.h"
 #include "desk.h"
+#include "book-press.h"   /* rr/shelf-perf */
 #include "agenda.h"
 #include "apps.h"
 #include "panel.h"
@@ -9826,6 +9827,33 @@ static struct room_render *room_peek_whole(int cw, int ch, int hq)
  * inside a paint. */
 static struct room_render *g_room_retired;
 
+/* ---- rr/shelf-perf: a thread that is not the painter (the book press,
+ * book-press.c) must never take a room: room_for* reaps g_room_retired,
+ * which frees a room the painting thread may be halfway through, and the
+ * room it would hand out can be retired and freed by the painter's next
+ * room_for* while it is read. What it needs of the room is handed to it
+ * (desk_book_spine, shelf_base_src); asking anyway gets it nothing. */
+static _Thread_local bool g_off_painter;
+static _Thread_local const struct desk_book_spine *g_book_spine;   /* given, off the painter */
+
+void desk_draw_off_painter(void)
+{
+	g_off_painter = true;
+}
+
+static bool room_refused(const char *why)
+{
+	if (!g_off_painter) {
+		return false;
+	}
+	static atomic_flag said = ATOMIC_FLAG_INIT;
+	if (!atomic_flag_test_and_set(&said)) {
+		fprintf(stderr, "desk: %s asked for the room off the painting thread; refused\n", why);
+	}
+	return true;
+}
+/* ---- end rr/shelf-perf ---- */
+
 /* A room put up, with none of its views there yet (room_views_up). */
 static void room_publish(struct room_render *rr, int cw, int ch, int hq, int q)
 {
@@ -9855,6 +9883,9 @@ static void room_publish(struct room_render *rr, int cw, int ch, int hq, int q)
  * frees here is one it cannot be holding. */
 static void room_reap(void)
 {
+	if (room_refused("room_reap")) {   /* rr/shelf-perf */
+		return;
+	}
 	pthread_mutex_lock(&g_room_lock);
 	struct room_render *dead = g_room_retired;
 	g_room_retired = NULL;
@@ -10583,6 +10614,9 @@ void desk_room_stop(void)
 static struct room_render *room_for(int screen_w, int screen_h)
 {
 	int cw, ch, hq;
+	if (room_refused("room_for")) {   /* rr/shelf-perf */
+		return NULL;
+	}
 	room_reap();
 	room_canon(screen_w, screen_h, &cw, &ch, &hq);
 	struct room_render *rr = room_peek(cw, ch, hq);
@@ -10594,6 +10628,9 @@ static struct room_render *room_for(int screen_w, int screen_h)
 static struct room_render *room_for_views(int screen_w, int screen_h, unsigned views)
 {
 	int cw, ch, hq;
+	if (room_refused("room_for_views")) {   /* rr/shelf-perf */
+		return NULL;
+	}
 	room_reap();
 	room_canon(screen_w, screen_h, &cw, &ch, &hq);
 	struct room_render *rr = room_peek_views(cw, ch, hq, views);
@@ -12272,6 +12309,7 @@ static void show_text_as(cairo_t *cr, enum desk_font role, const char *s, double
 	cairo_save(cr);
 	desk_font_select(cr, role, s, bold, false);
 	cairo_set_font_size(cr, size);
+	desk_font_keep(cr);   /* rr/shelf-perf */
 	cairo_text_extents_t ext;
 	cairo_text_extents(cr, s, &ext);
 	double tx = x;
@@ -12302,10 +12340,12 @@ static void show_text_fit_to(cairo_t *cr, enum desk_font role, const char *s, do
 	char clean[1024];
 	s = utf8_clean(s, clean, sizeof clean);
 	cairo_save(cr);
-	desk_font_select(cr, role, s, bold, false);
 	double use = size;
 	for (int i = 0; i < 24; i++) {
+		/* rr/shelf-perf: chosen again for each size, and kept (desk_font_keep) */
+		desk_font_select(cr, role, s, bold, false);
 		cairo_set_font_size(cr, use);
+		desk_font_keep(cr);
 		cairo_text_extents_t ext;
 		cairo_text_extents(cr, s, &ext);
 		if (ext.width <= max_w || use < size * least) {
@@ -12372,8 +12412,12 @@ struct lamp_px {
 	double kmin, kmax;    /* the shortest and longest shadow, against the height */
 };
 static struct lamp_px g_desk_lamp = { 1080.0, 733.0, 660.0, 0.10, 1.40 };
-static struct lamp_px g_light = { 1080.0, 733.0, 660.0, 0.10, 1.40 };
-static double g_paint_ox, g_paint_oy;
+/* rr/shelf-perf: the light a picture is being drawn in, and where it is
+ * drawn from, are the drawing thread's own -- the book is printed ahead on
+ * a thread of its own (book-press.c), and the light it sets for the view
+ * (lamp_view) is not the desk's being drawn meanwhile. */
+static _Thread_local struct lamp_px g_light = { 1080.0, 733.0, 660.0, 0.10, 1.40 };
+static _Thread_local double g_paint_ox, g_paint_oy;
 
 static struct lamp_px lamp_view(int screen_w, int screen_h)
 {
@@ -18965,55 +19009,81 @@ static void book_spine_face(cairo_t *cr, double W, double H, int count)
 /* Painted in the sheet's own coordinates, not the screen's: the id buffer
  * is in sheet space, so a binder cut out of this carries its printed label
  * with it. */
-static void shelf_base_paint(cairo_t *cr, struct room_render *rr)
+/* ---- rr/shelf-perf: the case's labels printed a step at a time ----
+ * Printing them all is most of a tenth of a second on the desk's thread,
+ * and a program installed or taken away prints them again: the frame the
+ * bookcase opened on after it, 67 to 107 ms (review, 2026-11-27). So the
+ * printing goes in steps -- the bake, each label, the book's spine --
+ * which the compositor takes one a frame ahead of the bookcase opening
+ * (desk_shelf_base_step); the same steps, all at once, are the old
+ * printing, to the pixel. */
+#define SHELF_BASE_STEPS (SHELF_ROW + 2)
+
+/* what printing the base needs of the room, apart from it: the room may
+ * be let go of meanwhile (room_reap) while the press prints it */
+struct shelf_base_src {
+	cairo_surface_t *shelf;
+	struct room_cam shelf_cam;
+	int w, h;
+};
+
+static void shelf_base_paint_step(cairo_t *cr, const struct shelf_base_src *rr, int step)
 {
 	double ox = 0.0, oy = 0.0, scale = 1.0;
 	(void)scale;
-	cairo_set_source_surface(cr, rr->shelf, 0, 0);
-	/* as the desk and the post box do -- left on the default, this one
-	 * sheet took cairo's slow resampling path */
-	cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-	cairo_paint(cr);
+	if (step == 0) {
+		cairo_set_source_surface(cr, rr->shelf, 0, 0);
+		/* as the desk and the post box do -- left on the default, this one
+		 * sheet took cairo's slow resampling path */
+		cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+		cairo_paint(cr);
+		return;
+	}
 
 	/* the labels are printed over the bake rather than in it, so that
 	 * installing a package changes what the spine says without re-baking a
 	 * bookcase */
 	const struct desk_app_list *apps = desk_apps_acquire();
-	const double LH = 280.0;
-	cairo_surface_t *face = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
-		132, (int)LH);
-	cairo_t *fc = cairo_create(face);
-	for (int r = 0; r < SHELF_ROW; r++) {
-		int i = shelf_row_thing(r);
-		double LW = binder_label_w(i);
-		vec3 q[4];
-		binder_label_quad(i, q);
-		cairo_matrix_t m;
-		if (!quad_matrix(&rr->shelf_cam, q, LW, LH, ox, oy,
-			rr->w, rr->h, &m)) {
-			continue;
-		}
-		cairo_save(fc);
-		cairo_set_operator(fc, CAIRO_OPERATOR_CLEAR);
-		cairo_paint(fc);
-		cairo_restore(fc);
-		cairo_save(fc);
-		cairo_rectangle(fc, 0, 0, LW, LH);
-		cairo_clip(fc);
-		binder_label_face(fc, LW, LH, shelf_label(&apps->shelf[i]), apps->shelf[i].count,
-			(unsigned)(i * 37 + 11), i == DESK_SHELF_FAV);
-		cairo_restore(fc);
-		cairo_surface_flush(face);
+	if (step <= SHELF_ROW) {
+		int r = step - 1;
+		const double LH = 280.0;
+		cairo_surface_t *face = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+			132, (int)LH);
+		cairo_t *fc = cairo_create(face);
+		do {
+			int i = shelf_row_thing(r);
+			double LW = binder_label_w(i);
+			vec3 q[4];
+			binder_label_quad(i, q);
+			cairo_matrix_t m;
+			if (!quad_matrix(&rr->shelf_cam, q, LW, LH, ox, oy,
+				rr->w, rr->h, &m)) {
+				break;
+			}
+			cairo_save(fc);
+			cairo_set_operator(fc, CAIRO_OPERATOR_CLEAR);
+			cairo_paint(fc);
+			cairo_restore(fc);
+			cairo_save(fc);
+			cairo_rectangle(fc, 0, 0, LW, LH);
+			cairo_clip(fc);
+			binder_label_face(fc, LW, LH, shelf_label(&apps->shelf[i]), apps->shelf[i].count,
+				(unsigned)(i * 37 + 11), i == DESK_SHELF_FAV);
+			cairo_restore(fc);
+			cairo_surface_flush(face);
 
-		cairo_save(cr);
-		cairo_transform(cr, &m);
-		cairo_set_source_surface(cr, face, 0, 0);
-		cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
-		cairo_paint_with_alpha(cr, 0.97);
-		cairo_restore(cr);
+			cairo_save(cr);
+			cairo_transform(cr, &m);
+			cairo_set_source_surface(cr, face, 0, 0);
+			cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+			cairo_paint_with_alpha(cr, 0.97);
+			cairo_restore(cr);
+		} while (0);
+		cairo_destroy(fc);
+		cairo_surface_destroy(face);
+		desk_apps_release(apps);
+		return;
 	}
-	cairo_destroy(fc);
-	cairo_surface_destroy(face);
 
 	/* and the book at the end of the row, its spine tooled in gold */
 	{
@@ -19043,6 +19113,8 @@ static void shelf_base_paint(cairo_t *cr, struct room_render *rr)
 	}
 	desk_apps_release(apps);
 }
+
+/* ---- end rr/shelf-perf ---- */
 
 /* One binder's own pixels, cut out of the painted case. Kept, because the
  * hover animates and scanning a megapixel of ids for a bounding box on
@@ -19138,32 +19210,268 @@ static cairo_surface_t *shelf_cut(struct room_render *rr, cairo_surface_t *base,
 /* The case with every label printed on it, for this room and this list of
  * applications. Printing eight spines is most of a tenth of a second, so it
  * is done once, and ahead of time when it can be (desk_shelf_prewarm). */
+/* rr/shelf-perf: the base being printed in steps (desk_shelf_base_step) */
+static struct {
+	cairo_surface_t *s;
+	cairo_t *cr;
+	unsigned room, gen, decor;
+	int step;   /* the next */
+} g_shelf_next;
+
+static void shelf_next_drop(void)
+{
+	if (g_shelf_next.cr) {
+		cairo_destroy(g_shelf_next.cr);
+	}
+	if (g_shelf_next.s) {
+		cairo_surface_destroy(g_shelf_next.s);
+	}
+	memset(&g_shelf_next, 0, sizeof g_shelf_next);
+}
+
+static unsigned shelf_apps_gen(void)
+{
+	const struct desk_app_list *a = desk_apps_acquire();
+	unsigned gen = a->generation;
+	desk_apps_release(a);
+	return gen;
+}
+
+static bool shelf_base_current(struct room_render *rr, unsigned gen)
+{
+	return g_shelf_base && g_shelf_base_room == rr->serial && g_shelf_base_gen == gen
+		&& g_shelf_base_decor == g_shelf_decor;
+}
+
+static void shelf_base_install(struct room_render *rr, cairo_surface_t *s, unsigned room,
+	unsigned gen, unsigned decor);
+
+/* The next step of the base as it will be; true: it is there now */
+static bool shelf_next_step(struct room_render *rr, unsigned gen)
+{
+	if (!g_shelf_next.s || g_shelf_next.room != rr->serial || g_shelf_next.gen != gen
+		|| g_shelf_next.decor != g_shelf_decor) {
+		shelf_next_drop();
+		g_shelf_next.s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, rr->w, rr->h);
+		g_shelf_next.cr = cairo_create(g_shelf_next.s);
+		g_shelf_next.room = rr->serial;
+		g_shelf_next.gen = gen;
+		g_shelf_next.decor = g_shelf_decor;
+	}
+	if (g_shelf_next.step < SHELF_BASE_STEPS) {
+		struct shelf_base_src src = { rr->shelf, rr->shelf_cam, rr->w, rr->h };
+		shelf_base_paint_step(g_shelf_next.cr, &src, g_shelf_next.step++);
+		if (g_shelf_next.step < SHELF_BASE_STEPS) {
+			return false;
+		}
+	}
+	cairo_destroy(g_shelf_next.cr);
+	g_shelf_next.cr = NULL;
+	cairo_surface_flush(g_shelf_next.s);
+	cairo_surface_t *ns = g_shelf_next.s;
+	g_shelf_next.s = NULL;
+	shelf_base_install(rr, ns, g_shelf_next.room, g_shelf_next.gen, g_shelf_next.decor);
+	shelf_next_drop();
+	return true;
+}
+
+/* The case with every label printed on it, for this room and this list of
+ * applications. Printing eight spines is most of a tenth of a second, so it
+ * is done once, and ahead of time when it can be (desk_shelf_prewarm, and
+ * a step a frame: desk_shelf_base_step). */
+/* ---- rr/shelf-perf: the base printed whole on the press's thread ----
+ * (book-press.c, desk_press_job): from a snapshot of the room, into a
+ * picture of its own, put in by the desk's thread when it next wants it. */
+static struct {
+	pthread_mutex_t m;
+	pthread_cond_t done;
+	/* a job asked for and not yet done, for busy_*: one at a time, so a
+	 * newer one never writes over what an older one is printing and is
+	 * then let go of by it (printed twice) */
+	bool busy;
+	unsigned busy_room, busy_gen, busy_decor;
+	cairo_surface_t *s;         /* printed, not yet put in */
+	unsigned room, gen, decor;
+} g_shelf_press = { .m = PTHREAD_MUTEX_INITIALIZER, .done = PTHREAD_COND_INITIALIZER };
+
+struct shelf_press_job {
+	struct shelf_base_src src;
+	unsigned room, gen, decor;
+};
+
+static void shelf_press_print(void *arg)
+{
+	struct shelf_press_job *j = arg;
+	cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, j->src.w, j->src.h);
+	cairo_t *c = cairo_create(s);
+	for (int step = 0; step < SHELF_BASE_STEPS; step++) {
+		shelf_base_paint_step(c, &j->src, step);
+	}
+	cairo_destroy(c);
+	cairo_surface_flush(s);
+	pthread_mutex_lock(&g_shelf_press.m);
+	if (g_shelf_press.s) {
+		cairo_surface_destroy(g_shelf_press.s);
+	}
+	g_shelf_press.s = s;
+	g_shelf_press.room = j->room;
+	g_shelf_press.gen = j->gen;
+	g_shelf_press.decor = j->decor;
+	g_shelf_press.busy = false;
+	pthread_cond_broadcast(&g_shelf_press.done);
+	pthread_mutex_unlock(&g_shelf_press.m);
+	cairo_surface_destroy(j->src.shelf);
+	free(j);
+}
+
+/* not printed: the press stopped first (desk_press_stop) */
+static void shelf_press_drop(void *arg)
+{
+	struct shelf_press_job *j = arg;
+	pthread_mutex_lock(&g_shelf_press.m);
+	g_shelf_press.busy = false;
+	pthread_cond_broadcast(&g_shelf_press.done);
+	pthread_mutex_unlock(&g_shelf_press.m);
+	cairo_surface_destroy(j->src.shelf);
+	free(j);
+}
+
+static void shelf_base_install(struct room_render *rr, cairo_surface_t *s, unsigned room,
+	unsigned gen, unsigned decor)
+{
+	if (decor & DESK_DECOR_HALLOWEEN) {
+		shelf_fall_paint(rr, s);
+	}
+	if (g_shelf_base) {
+		cairo_surface_destroy(g_shelf_base);
+	}
+	g_shelf_base = s;
+	g_shelf_base_room = room;
+	g_shelf_base_gen = gen;
+	g_shelf_base_decor = decor;
+	shelf_cuts_drop();
+}
+
+/* the press's, if it has printed this one or is printing it (waited for) */
+static bool shelf_base_from_press(struct room_render *rr, unsigned gen)
+{
+	pthread_mutex_lock(&g_shelf_press.m);
+	while (g_shelf_press.busy && g_shelf_press.busy_room == rr->serial
+		&& g_shelf_press.busy_gen == gen && g_shelf_press.busy_decor == g_shelf_decor) {
+		pthread_cond_wait(&g_shelf_press.done, &g_shelf_press.m);
+	}
+	cairo_surface_t *s = NULL;
+	if (g_shelf_press.s && g_shelf_press.room == rr->serial && g_shelf_press.gen == gen
+		&& g_shelf_press.decor == g_shelf_decor) {
+		s = g_shelf_press.s;
+		g_shelf_press.s = NULL;
+	}
+	pthread_mutex_unlock(&g_shelf_press.m);
+	if (s) {
+		shelf_base_install(rr, s, rr->serial, gen, g_shelf_decor);
+	}
+	return s;
+}
+
+bool desk_shelf_base_ahead(int screen_w, int screen_h)
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (!shelf_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
+		return false;
+	}
+	unsigned gen = shelf_apps_gen();
+	if (shelf_base_current(rr, gen)) {
+		return false;
+	}
+	pthread_mutex_lock(&g_shelf_press.m);
+	/* rr/shelf-perf: any one asked for and not done, this one or an older
+	 * (the room, the list, changed since): asked again when it is done */
+	bool asked = g_shelf_press.busy;
+	bool ready = g_shelf_press.s && g_shelf_press.room == rr->serial
+		&& g_shelf_press.gen == gen && g_shelf_press.decor == g_shelf_decor;
+	pthread_mutex_unlock(&g_shelf_press.m);
+	if (ready) {
+		return !shelf_base_from_press(rr, gen);
+	}
+	if (asked) {
+		return true;
+	}
+	struct shelf_press_job *j = calloc(1, sizeof *j);
+	if (!j) {
+		return false;
+	}
+	j->src = (struct shelf_base_src){ cairo_surface_reference(rr->shelf), rr->shelf_cam, rr->w,
+		rr->h };
+	j->room = rr->serial;
+	j->gen = gen;
+	j->decor = g_shelf_decor;
+	pthread_mutex_lock(&g_shelf_press.m);
+	g_shelf_press.busy = true;
+	g_shelf_press.busy_room = j->room;
+	g_shelf_press.busy_gen = gen;
+	g_shelf_press.busy_decor = j->decor;
+	pthread_mutex_unlock(&g_shelf_press.m);
+	if (!desk_press_job(shelf_press_print, shelf_press_drop, j)) {
+		pthread_mutex_lock(&g_shelf_press.m);
+		g_shelf_press.busy = false;
+		pthread_cond_broadcast(&g_shelf_press.done);
+		pthread_mutex_unlock(&g_shelf_press.m);
+		cairo_surface_destroy(j->src.shelf);
+		free(j);
+		return false;
+	}
+	return true;
+}
+/* ---- end rr/shelf-perf ---- */
+
 static void shelf_base_ensure(struct room_render *rr)
 {
-	unsigned gen = 0;
-	{
-		const struct desk_app_list *a = desk_apps_acquire();
-		gen = a->generation;
-		desk_apps_release(a);
-	}
-	if (!g_shelf_base || g_shelf_base_room != rr->serial || g_shelf_base_gen != gen
-		|| g_shelf_base_decor != g_shelf_decor) {
-		if (g_shelf_base) {
-			cairo_surface_destroy(g_shelf_base);
+	unsigned gen = shelf_apps_gen();
+	if (!shelf_base_current(rr, gen) && !shelf_base_from_press(rr, gen)) {
+		/* what of it is printed already, and the rest now */
+		while (!shelf_next_step(rr, gen)) {
 		}
-		g_shelf_base = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, rr->w, rr->h);
-		cairo_t *bc = cairo_create(g_shelf_base);
-		shelf_base_paint(bc, rr);
-		cairo_destroy(bc);
-		cairo_surface_flush(g_shelf_base);
-		if (g_shelf_decor & DESK_DECOR_HALLOWEEN) {
-			shelf_fall_paint(rr, g_shelf_base);
-		}
-		g_shelf_base_room = rr->serial;
-		g_shelf_base_gen = gen;
-		g_shelf_base_decor = g_shelf_decor;
-		shelf_cuts_drop();
 	}
+}
+
+bool desk_shelf_base_step(int screen_w, int screen_h)
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (!shelf_xform(screen_w, screen_h, &rr, &ox, &oy, &scale)) {
+		return false;
+	}
+	unsigned gen = shelf_apps_gen();
+	if (shelf_base_current(rr, gen)) {
+		return false;
+	}
+	shelf_next_step(rr, gen);
+	return true;
+}
+
+/* rr/shelf-perf: where a thing on the shelf can change the case when it is
+ * taken (its own pixels gone dark, desk_draw_shelf): the box of its pixels
+ * in the room's picture, and the room pixel the mask is spread over either
+ * side as it is laid up to the screen's size, on the screen */
+bool desk_shelf_thing_box(int screen_w, int screen_h, int thing, double out[4])
+{
+	struct room_render *rr;
+	double ox, oy, scale;
+	if (thing < 0 || thing >= DESK_SHELF_THINGS
+		|| !shelf_xform(screen_w, screen_h, &rr, &ox, &oy, &scale) || !rr->shelf_ids) {
+		return false;
+	}
+	shelf_base_ensure(rr);
+	int bx0, by0, bw, bh;
+	if (!shelf_cut(rr, g_shelf_base, thing, &bx0, &by0, &bw, &bh)) {
+		return false;
+	}
+	out[0] = ox + (bx0 - 2.0) * scale;
+	out[1] = oy + (by0 - 2.0) * scale;
+	out[2] = (bw + 4.0) * scale;
+	out[3] = (bh + 4.0) * scale;
+	return true;
 }
 
 bool desk_shelf_prewarm(int screen_w, int screen_h)
@@ -19551,78 +19859,34 @@ static void warp_run_exact(const double *m, double bu, double bv, double bw, int
 	}
 }
 
-/* Lay picture src -- its pixel (0, 0) at x0, y0 of the flat drawing, kx
- * pixels to its unit -- into cr's target through map (flat drawing to
- * cr's user space), faded by alpha. Each pixel of the target looks back
- * through the map into the picture and takes it there, bilinearly; past
- * its edge the picture is clear, which gives its edges their softness. */
-static void warp_paint(cairo_t *cr, cairo_surface_t *src, double x0, double y0, double kx,
-	const struct hmat *map, double alpha)
+/* ---- rr/shelf-perf: the warp's rows, shared out ------------------------
+ *
+ * Each row of the target looks back into the picture by itself, so the
+ * rows are handed out a band at a time to helpers as well as the thread
+ * that asked (2026-11-26: laying the book held open into the view was a
+ * third of drawing it, 25 ms of the 80, and two thirds of each frame of a
+ * leaf going over). Which thread does a row changes nothing in it. */
+struct warp_job {
+	const double *m;
+	int x_0, x_1, y_0, y_1;
+	const unsigned char *sp;
+	int ss, iw, ih;
+	unsigned ka;
+	unsigned char *dp;
+	int ds;
+	bool exact;
+	atomic_int next;
+};
+
+static void warp_rows(const struct warp_job *j, int ya, int yb)
 {
-	cairo_surface_t *dst = cairo_get_target(cr);
-	if (cairo_surface_get_type(dst) != CAIRO_SURFACE_TYPE_IMAGE
-		|| cairo_image_surface_get_format(dst) != CAIRO_FORMAT_ARGB32
-		|| cairo_image_surface_get_format(src) != CAIRO_FORMAT_ARGB32 || alpha <= 0.0) {
-		return;
-	}
-	int iw = cairo_image_surface_get_width(src), ih = cairo_image_surface_get_height(src);
-	int dw = cairo_image_surface_get_width(dst), dh = cairo_image_surface_get_height(dst);
-	/* picture pixels -> flat drawing -> user space -> device: one map */
-	cairo_matrix_t u2d;
-	cairo_get_matrix(cr, &u2d);
-	double dxo, dyo;
-	cairo_surface_get_device_offset(dst, &dxo, &dyo);
-	struct hmat pic = { { 1.0 / kx, 0.0, x0, 0.0, 1.0 / kx, y0, 0.0, 0.0, 1.0 } };
-	struct hmat dev = { { u2d.xx, u2d.xy, u2d.x0 + dxo, u2d.yx, u2d.yy, u2d.y0 + dyo,
-		0.0, 0.0, 1.0 } };
-	struct hmat t1, all;
-	for (int r = 0; r < 3; r++) {
-		for (int c = 0; c < 3; c++) {
-			t1.m[r * 3 + c] = map->m[r * 3] * pic.m[c] + map->m[r * 3 + 1] * pic.m[3 + c]
-				+ map->m[r * 3 + 2] * pic.m[6 + c];
-		}
-	}
-	for (int r = 0; r < 3; r++) {
-		for (int c = 0; c < 3; c++) {
-			all.m[r * 3 + c] = dev.m[r * 3] * t1.m[c] + dev.m[r * 3 + 1] * t1.m[3 + c]
-				+ dev.m[r * 3 + 2] * t1.m[6 + c];
-		}
-	}
-	struct hmat inv;
-	if (!hmat_invert(&all, &inv)) {
-		return;
-	}
-	/* where the picture lands, to the pixel */
-	double bx0 = 1e30, by0 = 1e30, bx1 = -1e30, by1 = -1e30;
-	const double cu[4] = { 0, iw, iw, 0 }, cv[4] = { 0, 0, ih, ih };
-	for (int i = 0; i < 4; i++) {
-		double X, Y;
-		hmat_apply(&all, cu[i], cv[i], &X, &Y);
-		bx0 = fmin(bx0, X);
-		by0 = fmin(by0, Y);
-		bx1 = fmax(bx1, X);
-		by1 = fmax(by1, Y);
-	}
-	int x_0 = (int)floor(bx0) - 1, y_0 = (int)floor(by0) - 1;
-	int x_1 = (int)ceil(bx1) + 1, y_1 = (int)ceil(by1) + 1;
-	x_0 = x_0 < 0 ? 0 : x_0;
-	y_0 = y_0 < 0 ? 0 : y_0;
-	x_1 = x_1 > dw ? dw : x_1;
-	y_1 = y_1 > dh ? dh : y_1;
-	if (x_1 <= x_0 || y_1 <= y_0) {
-		return;
-	}
-	cairo_surface_flush(dst);
-	cairo_surface_flush(src);
-	const unsigned char *sp = cairo_image_surface_get_data(src);
-	unsigned char *dp = cairo_image_surface_get_data(dst);
-	int ss = cairo_image_surface_get_stride(src), ds = cairo_image_surface_get_stride(dst);
-	unsigned ka = (unsigned)lround(clampf(alpha, 0.0, 1.0) * 256.0);
-	const double *m = inv.m;
-	/* DESK_WARP_EXACT: every pixel worked out on its own, as it was, to
-	 * hold the stepped one against */
-	bool exact = getenv("DESK_WARP_EXACT") != NULL;
-	for (int y = y_0; y < y_1; y++) {
+	const double *m = j->m;
+	const int x_0 = j->x_0, x_1 = j->x_1, iw = j->iw, ih = j->ih, ss = j->ss, ds = j->ds;
+	const unsigned char *sp = j->sp;
+	unsigned char *dp = j->dp;
+	const unsigned ka = j->ka;
+	const bool exact = j->exact;
+	for (int y = ya; y < yb; y++) {
 		uint32_t *row = (uint32_t *)(dp + (size_t)y * ds);
 		double Y = y + 0.5;
 		/* Along a row each of u, v and w goes in a straight line, so where
@@ -19692,6 +19956,196 @@ static void warp_paint(cairo_t *cr, cairo_surface_t *src, double x0, double y0, 
 			}
 		}
 	}
+}
+
+#define WARP_BAND 16
+#define WARP_HELPERS_MAX 6
+
+static struct {
+	pthread_once_t once;
+	pthread_mutex_t m;     /* what follows */
+	pthread_mutex_t use;   /* one warp shared out at a time */
+	pthread_cond_t go, done;
+	struct warp_job *job;
+	unsigned gen;
+	int helpers, joined, busy;
+} g_warp = { PTHREAD_ONCE_INIT, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
+	PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, NULL, 0, 0, 0, 0 };
+
+/* bands of the job's rows, until there are none left */
+static void warp_take(struct warp_job *j)
+{
+	int rows = j->y_1 - j->y_0;
+	for (;;) {
+		int y = atomic_fetch_add(&j->next, WARP_BAND);
+		if (y >= rows) {
+			return;
+		}
+		int yb = j->y_0 + y + WARP_BAND;
+		warp_rows(j, j->y_0 + y, yb < j->y_1 ? yb : j->y_1);
+	}
+}
+
+static void *warp_helper(void *arg)
+{
+	(void)arg;
+	unsigned seen = 0;
+	pthread_mutex_lock(&g_warp.m);
+	for (;;) {
+		while (g_warp.gen == seen) {
+			pthread_cond_wait(&g_warp.go, &g_warp.m);
+		}
+		seen = g_warp.gen;
+		struct warp_job *j = g_warp.job;
+		g_warp.joined++;
+		g_warp.busy++;
+		pthread_mutex_unlock(&g_warp.m);
+		warp_take(j);
+		pthread_mutex_lock(&g_warp.m);
+		g_warp.busy--;
+		if (g_warp.joined == g_warp.helpers && g_warp.busy == 0) {
+			pthread_cond_broadcast(&g_warp.done);
+		}
+	}
+	return NULL;
+}
+
+/* as many helpers as there are processors to spare, up to six;
+ * DESK_WARP_THREADS says how many (0: none) */
+static void warp_pool_start(void)
+{
+	long n = sysconf(_SC_NPROCESSORS_ONLN) - 1;
+	const char *e = getenv("DESK_WARP_THREADS");
+	if (e && *e) {
+		n = strtol(e, NULL, 10);
+	}
+	n = n < 0 ? 0 : n > WARP_HELPERS_MAX ? WARP_HELPERS_MAX : n;
+	int up = 0;
+	for (long i = 0; i < n; i++) {
+		pthread_attr_t at;
+		pthread_attr_init(&at);
+		pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+		pthread_attr_setstacksize(&at, 256 * 1024);
+		pthread_t th;
+		/* helpers hear nothing of the desk's signals */
+		sigset_t all, was;
+		sigfillset(&all);
+		pthread_sigmask(SIG_SETMASK, &all, &was);
+		if (pthread_create(&th, &at, warp_helper, NULL) == 0) {
+			up++;
+		}
+		pthread_sigmask(SIG_SETMASK, &was, NULL);
+		pthread_attr_destroy(&at);
+	}
+	pthread_mutex_lock(&g_warp.m);
+	g_warp.helpers = up;
+	pthread_mutex_unlock(&g_warp.m);
+}
+
+static void warp_run(struct warp_job *j)
+{
+	long px = (long)(j->x_1 - j->x_0) * (j->y_1 - j->y_0);
+	atomic_init(&j->next, 0);
+	if (px < 65536) {
+		warp_rows(j, j->y_0, j->y_1);
+		return;
+	}
+	pthread_once(&g_warp.once, warp_pool_start);
+	/* a warp already shared out (from another thread): this one alone */
+	if (g_warp.helpers <= 0 || pthread_mutex_trylock(&g_warp.use) != 0) {
+		warp_rows(j, j->y_0, j->y_1);
+		return;
+	}
+	pthread_mutex_lock(&g_warp.m);
+	g_warp.job = j;
+	g_warp.joined = 0;
+	g_warp.gen++;
+	pthread_cond_broadcast(&g_warp.go);
+	pthread_mutex_unlock(&g_warp.m);
+	warp_take(j);
+	/* every helper has seen this one before it is let go */
+	pthread_mutex_lock(&g_warp.m);
+	while (g_warp.joined < g_warp.helpers || g_warp.busy > 0) {
+		pthread_cond_wait(&g_warp.done, &g_warp.m);
+	}
+	g_warp.job = NULL;
+	pthread_mutex_unlock(&g_warp.m);
+	pthread_mutex_unlock(&g_warp.use);
+}
+/* ---- end rr/shelf-perf ---- */
+
+/* Lay picture src -- its pixel (0, 0) at x0, y0 of the flat drawing, kx
+ * pixels to its unit -- into cr's target through map (flat drawing to
+ * cr's user space), faded by alpha. Each pixel of the target looks back
+ * through the map into the picture and takes it there, bilinearly; past
+ * its edge the picture is clear, which gives its edges their softness. */
+static void warp_paint(cairo_t *cr, cairo_surface_t *src, double x0, double y0, double kx,
+	const struct hmat *map, double alpha)
+{
+	cairo_surface_t *dst = cairo_get_target(cr);
+	if (cairo_surface_get_type(dst) != CAIRO_SURFACE_TYPE_IMAGE
+		|| cairo_image_surface_get_format(dst) != CAIRO_FORMAT_ARGB32
+		|| cairo_image_surface_get_format(src) != CAIRO_FORMAT_ARGB32 || alpha <= 0.0) {
+		return;
+	}
+	int iw = cairo_image_surface_get_width(src), ih = cairo_image_surface_get_height(src);
+	int dw = cairo_image_surface_get_width(dst), dh = cairo_image_surface_get_height(dst);
+	/* picture pixels -> flat drawing -> user space -> device: one map */
+	cairo_matrix_t u2d;
+	cairo_get_matrix(cr, &u2d);
+	double dxo, dyo;
+	cairo_surface_get_device_offset(dst, &dxo, &dyo);
+	struct hmat pic = { { 1.0 / kx, 0.0, x0, 0.0, 1.0 / kx, y0, 0.0, 0.0, 1.0 } };
+	struct hmat dev = { { u2d.xx, u2d.xy, u2d.x0 + dxo, u2d.yx, u2d.yy, u2d.y0 + dyo,
+		0.0, 0.0, 1.0 } };
+	struct hmat t1, all;
+	for (int r = 0; r < 3; r++) {
+		for (int c = 0; c < 3; c++) {
+			t1.m[r * 3 + c] = map->m[r * 3] * pic.m[c] + map->m[r * 3 + 1] * pic.m[3 + c]
+				+ map->m[r * 3 + 2] * pic.m[6 + c];
+		}
+	}
+	for (int r = 0; r < 3; r++) {
+		for (int c = 0; c < 3; c++) {
+			all.m[r * 3 + c] = dev.m[r * 3] * t1.m[c] + dev.m[r * 3 + 1] * t1.m[3 + c]
+				+ dev.m[r * 3 + 2] * t1.m[6 + c];
+		}
+	}
+	struct hmat inv;
+	if (!hmat_invert(&all, &inv)) {
+		return;
+	}
+	/* where the picture lands, to the pixel */
+	double bx0 = 1e30, by0 = 1e30, bx1 = -1e30, by1 = -1e30;
+	const double cu[4] = { 0, iw, iw, 0 }, cv[4] = { 0, 0, ih, ih };
+	for (int i = 0; i < 4; i++) {
+		double X, Y;
+		hmat_apply(&all, cu[i], cv[i], &X, &Y);
+		bx0 = fmin(bx0, X);
+		by0 = fmin(by0, Y);
+		bx1 = fmax(bx1, X);
+		by1 = fmax(by1, Y);
+	}
+	int x_0 = (int)floor(bx0) - 1, y_0 = (int)floor(by0) - 1;
+	int x_1 = (int)ceil(bx1) + 1, y_1 = (int)ceil(by1) + 1;
+	x_0 = x_0 < 0 ? 0 : x_0;
+	y_0 = y_0 < 0 ? 0 : y_0;
+	x_1 = x_1 > dw ? dw : x_1;
+	y_1 = y_1 > dh ? dh : y_1;
+	if (x_1 <= x_0 || y_1 <= y_0) {
+		return;
+	}
+	cairo_surface_flush(dst);
+	cairo_surface_flush(src);
+	const unsigned char *sp = cairo_image_surface_get_data(src);
+	unsigned char *dp = cairo_image_surface_get_data(dst);
+	int ss = cairo_image_surface_get_stride(src), ds = cairo_image_surface_get_stride(dst);
+	unsigned ka = (unsigned)lround(clampf(alpha, 0.0, 1.0) * 256.0);
+	/* DESK_WARP_EXACT: every pixel worked out on its own, as it was, to
+	 * hold the stepped one against */
+	struct warp_job job = { inv.m, x_0, x_1, y_0, y_1, sp, ss, iw, ih, ka, dp, ds,
+		getenv("DESK_WARP_EXACT") != NULL, 0 };
+	warp_run(&job);   /* rr/shelf-perf: shared out */
 	cairo_surface_mark_dirty_rectangle(dst, x_0, y_0, x_1 - x_0, y_1 - y_0);
 }
 
@@ -19752,8 +20206,19 @@ static void held_board_edges(cairo_t *cr, const struct turn3 *t, double x, doubl
 /* A face held up, x, y, w by h of its flat drawing, in the lamps' light:
  * darker or lighter as it is turned from square to them, and its foot a
  * little darker than its head. */
+/* rr/shelf-perf: which of its two fills (1 the shade, 2 the shine), so
+ * each can be kept by itself (held_face_light_kept) */
+static void held_face_light_parts(cairo_t *cr, const struct turn3 *t, double x, double y,
+	double w, double h, double foot, int parts);
+
 static void held_face_light(cairo_t *cr, const struct turn3 *t, double x, double y, double w,
 	double h, double foot)
+{
+	held_face_light_parts(cr, t, x, y, w, h, foot, 3);
+}
+
+static void held_face_light_parts(cairo_t *cr, const struct turn3 *t, double x, double y,
+	double w, double h, double foot, int parts)
 {
 	double lit = turn3_lit(t, 0.0, 0.0, -1.0, HELD_LIGHT_X, HELD_LIGHT_Y, HELD_LIGHT_Z);
 	double lit0 = fmax(-HELD_LIGHT_Z / sqrt(HELD_LIGHT_X * HELD_LIGHT_X
@@ -19776,15 +20241,144 @@ static void held_face_light(cairo_t *cr, const struct turn3 *t, double x, double
 	cairo_pattern_add_color_stop_rgba(gr, 0.0, 0.0, 0.0, 0.0, a0);
 	cairo_pattern_add_color_stop_rgba(gr, 1.0, 0.0, 0.0, 0.0, a1);
 	cairo_set_source(cr, gr);
-	cairo_fill_preserve(cr);
+	if (parts & 1) {
+		cairo_fill_preserve(cr);
+	}
 	cairo_pattern_destroy(gr);
-	if (dark < 0.0) {
+	if (dark < 0.0 && (parts & 2)) {
 		cairo_set_source_rgba(cr, 1.0, 0.97, 0.90, -dark * 0.20);
 		cairo_fill(cr);
 	}
 	cairo_new_path(cr);
 	cairo_restore(cr);
 }
+
+/* ---- rr/shelf-perf: the held book's light, kept --------------------------
+ *
+ * The book held open is lit the same way whatever is on its pages: the
+ * same quad, the same gradient, through the same transform onto a target
+ * the same size. Filled with a gradient a pixel at a time, it was a third
+ * of each still of the book (2026-11-26: 25 ms of 80 at 1920x1080). So it
+ * is filled once onto clear, at the target's own pixels, and laid over
+ * after that: the gradient's colour at a pixel, cut by the quad's edge
+ * there, over what is under; a face turned towards the lamp has its shine
+ * kept the same way and laid over that. Inside the quad it is the same
+ * sum the fill does and the same pixels; on its edge, where a pixel is
+ * only partly in it, cairo rounds the two ways differently -- at 1920x1080
+ * five pixels of the two million, by 4 in 255 at most (tests/shelf-test.c
+ * holds it to that). Not through a clip, or onto a target moved by a
+ * device offset; those are filled as before. */
+static struct held_light_slot {
+	pthread_mutex_t lock;
+	cairo_surface_t *s[2];   /* the shade, and the shine (or none) */
+	cairo_matrix_t m;
+	int dw, dh;
+	struct turn3 t;
+	double r[5];
+} g_held_light_slots[2] = {   /* rr/shelf-perf: the finest, and one smaller (motion) */
+	{ PTHREAD_MUTEX_INITIALIZER, { NULL, NULL }, { 0, 0, 0, 0, 0, 0 }, 0, 0,
+		{ 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } },
+	{ PTHREAD_MUTEX_INITIALIZER, { NULL, NULL }, { 0, 0, 0, 0, 0, 0 }, 0, 0,
+		{ 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } },
+};
+
+/* the scale the finest is kept at (0: none yet), written under its lock
+ * and read without it, to choose which slot to lock */
+static _Atomic double g_held_light_k0;
+
+static bool held_light_whole_target(cairo_t *cr, int dw, int dh)
+{
+	cairo_rectangle_list_t *rl = cairo_copy_clip_rectangle_list(cr);
+	bool whole = false;
+	if (rl->status == CAIRO_STATUS_SUCCESS && rl->num_rectangles == 1) {
+		double x0 = rl->rectangles[0].x, y0 = rl->rectangles[0].y;
+		double x1 = x0 + rl->rectangles[0].width, y1 = y0 + rl->rectangles[0].height;
+		cairo_user_to_device(cr, &x0, &y0);
+		cairo_user_to_device(cr, &x1, &y1);
+		whole = fmin(x0, x1) <= 0.0 && fmin(y0, y1) <= 0.0 && fmax(x0, x1) >= dw
+			&& fmax(y0, y1) >= dh;
+	}
+	cairo_rectangle_list_destroy(rl);
+	return whole;
+}
+
+static void held_face_light_kept(cairo_t *cr, const struct turn3 *t, double x, double y,
+	double w, double h, double foot)
+{
+	/* rr/shelf-perf: a slot of its own for one drawn smaller than the
+	 * finest kept (the book under a leaf going over, in motion), so the
+	 * one for the book at rest is not printed again after it */
+	cairo_matrix_t m0;
+	cairo_get_matrix(cr, &m0);
+	struct held_light_slot *hl = &g_held_light_slots[0];
+	double k0 = atomic_load(&g_held_light_k0);
+	if (k0 > 0.0 && hypot(m0.xx, m0.yx) < k0 - 1e-9) {
+		hl = &g_held_light_slots[1];
+	}
+	cairo_surface_t *dst = cairo_get_target(cr);
+	bool image = cairo_surface_get_type(dst) == CAIRO_SURFACE_TYPE_IMAGE;
+	double dxo = 0.0, dyo = 0.0;
+	if (image) {
+		cairo_surface_get_device_offset(dst, &dxo, &dyo);
+	}
+	int dw = image ? cairo_image_surface_get_width(dst) : 0;
+	int dh = image ? cairo_image_surface_get_height(dst) : 0;
+	/* DESK_HELD_LIGHT=fill: filled every time, as it was, to hold the kept
+	 * one against */
+	const char *how = getenv("DESK_HELD_LIGHT");
+	if (!image || dxo != 0.0 || dyo != 0.0 || (how && !strcmp(how, "fill"))
+		|| cairo_image_surface_get_format(dst) != CAIRO_FORMAT_ARGB32
+		|| (long)dw * dh < 65536 || cairo_get_operator(cr) != CAIRO_OPERATOR_OVER
+		|| !held_light_whole_target(cr, dw, dh)
+		|| pthread_mutex_trylock(&hl->lock) != 0) {
+		held_face_light(cr, t, x, y, w, h, foot);
+		return;
+	}
+	cairo_matrix_t m;
+	cairo_get_matrix(cr, &m);
+	double r[5] = { x, y, w, h, foot };
+	if (!hl->s[0] || hl->dw != dw || hl->dh != dh
+		|| memcmp(&hl->m, &m, sizeof m) != 0
+		|| memcmp(&hl->t, t, sizeof *t) != 0
+		|| memcmp(hl->r, r, sizeof r) != 0) {
+		for (int i = 0; i < 2; i++) {
+			if (hl->s[i]) {
+				cairo_surface_destroy(hl->s[i]);
+				hl->s[i] = NULL;
+			}
+		}
+		double lit = turn3_lit(t, 0.0, 0.0, -1.0, HELD_LIGHT_X, HELD_LIGHT_Y, HELD_LIGHT_Z);
+		double lit0 = fmax(-HELD_LIGHT_Z / sqrt(HELD_LIGHT_X * HELD_LIGHT_X
+			+ HELD_LIGHT_Y * HELD_LIGHT_Y + HELD_LIGHT_Z * HELD_LIGHT_Z), 1e-3);
+		bool shine = clampf(1.0 - lit / lit0, -0.6, 0.6) < 0.0;
+		for (int i = 0; i < (shine ? 2 : 1); i++) {
+			cairo_surface_t *ls = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, dw, dh);
+			cairo_t *lc = cairo_create(ls);
+			cairo_set_matrix(lc, &m);
+			held_face_light_parts(lc, t, x, y, w, h, foot, 1 << i);
+			cairo_destroy(lc);
+			cairo_surface_flush(ls);
+			hl->s[i] = ls;
+		}
+		hl->dw = dw;
+		hl->dh = dh;
+		hl->m = m;
+		hl->t = *t;
+		memcpy(hl->r, r, sizeof r);
+		if (hl == &g_held_light_slots[0]) {
+			atomic_store(&g_held_light_k0, hypot(m.xx, m.yx));
+		}
+	}
+	cairo_save(cr);
+	cairo_identity_matrix(cr);
+	for (int i = 0; i < 2 && hl->s[i]; i++) {
+		cairo_set_source_surface(cr, hl->s[i], 0.0, 0.0);
+		cairo_paint(cr);
+	}
+	cairo_restore(cr);
+	pthread_mutex_unlock(&hl->lock);
+}
+/* ---- end rr/shelf-perf ---- */
 
 /* ---- taken off the shelf and opened ----
  *
@@ -19881,7 +20475,9 @@ static void op_shelf_spine(int w, int h, double x, double hw, double ht, double 
 {
 	struct room_render *rr;
 	double ox, oy, scale;
-	if (shelf_xform(w, h, &rr, &ox, &oy, &scale)) {
+	/* rr/shelf-perf: off the painter, never the room (the press is handed
+	 * the book's: book_kind, g_book_spine) */
+	if (!g_off_painter && shelf_xform(w, h, &rr, &ox, &oy, &scale)) {
 		const vec3 p[4] = {
 			v3(x - hw, RM_BN_FOOT + ht, z), v3(x + hw, RM_BN_FOOT + ht, z),
 			v3(x + hw, RM_BN_FOOT, z), v3(x - hw, RM_BN_FOOT, z),
@@ -21854,7 +22450,7 @@ static void book_trim(const char *in, char *out, size_t n)
  * On a list the caller holds, so the places are places in that list. */
 static int book_matches_in(const struct desk_app_list *l, const char *q, int *out, int max)
 {
-	static int idx[BOOK_MAX], rank[BOOK_MAX];
+	static _Thread_local int idx[BOOK_MAX], rank[BOOK_MAX];   /* rr/shelf-perf */
 	int n = 0;
 	for (int i = 0; i < l->n && n < BOOK_MAX; i++) {
 		const struct desk_app *a = &l->apps[i];
@@ -21942,8 +22538,9 @@ struct book_index {
 
 static const struct book_index *book_index(int w, int h, const char *query)
 {
-	static struct book_index bi;
-	static bool ok;
+	/* rr/shelf-perf: each drawing thread its own (book-press.c) */
+	static _Thread_local struct book_index bi;
+	static _Thread_local bool ok;
 	char q[256];
 	book_trim(query ? query : "", q, sizeof q);
 	const struct desk_app_list *l = desk_apps_acquire();
@@ -22060,6 +22657,7 @@ static void book_font_as(cairo_t *cr, const char *family, double size, bool bold
 	cairo_select_font_face(cr, family, italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
 		bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
 	cairo_set_font_size(cr, size);
+	desk_font_keep(cr);   /* rr/shelf-perf */
 }
 
 static void book_font(cairo_t *cr, double size, bool bold, bool italic)
@@ -22768,11 +23366,16 @@ static uint64_t key_mix(uint64_t h, const void *p, size_t n);
  * it was a page of the index set again each frame. Two kept, the front and
  * the back; only the thread that draws the shelf comes here. */
 static cairo_surface_t *book_leaf_page(int w, int h, const struct book_geom *g,
-	const struct desk_book_look *lk, int from, bool back, double k)
+	const struct desk_book_look *lk, int from, bool back, double *kp)
 {
-	static struct {
+	/* rr/shelf-perf: k in, and out the k it is printed at -- one printed
+	 * finer is laid down smaller rather than printed again (the leaf drawn
+	 * smaller while it moves, motion_res) */
+	double k = *kp;
+	static _Thread_local struct {   /* rr/shelf-perf: each drawing thread its own */
 		cairo_surface_t *s;
 		uint64_t key;
+		double k;
 	} kept[2];
 	const struct desk_app_list *apps = desk_apps_acquire();
 	unsigned gen = apps->generation;
@@ -22784,12 +23387,14 @@ static cairo_surface_t *book_leaf_page(int w, int h, const struct book_geom *g,
 	key = (key ^ (uint64_t)back) * 1099511628211ull;
 	key = key_mix(key, q, strlen(q));
 	key = key_mix(key, pre, strlen(pre));
-	int ints[9] = { w, h, (int)lround(k * 4096.0), lk->caret, lk->preedit_caret, lk->hover,
-		lk->sel, (int)gen, lang };
+	int ints[9] = { w, h, 0, lk->caret, lk->preedit_caret, lk->hover,
+		lk->sel, (int)gen, lang };   /* (rr/shelf-perf: k apart, kept[].k) */
 	key = key_mix(key, ints, sizeof ints);
 	key = key_mix(key, &lk->ime, sizeof lk->ime);
 	int slot = back ? 1 : 0;
-	if (kept[slot].s && kept[slot].key == key) {
+	if (kept[slot].s && kept[slot].key == key && kept[slot].k >= k - 1e-9
+		&& kept[slot].k <= k * 2.5) {
+		*kp = kept[slot].k;
 		return kept[slot].s;
 	}
 	double pw = g->px1 - g->gx, ph = g->py1 - g->py0;
@@ -22802,6 +23407,7 @@ static cairo_surface_t *book_leaf_page(int w, int h, const struct book_geom *g,
 	}
 	kept[slot].s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
 	kept[slot].key = key;
+	kept[slot].k = k;
 	cairo_t *c = cairo_create(kept[slot].s);
 	cairo_scale(c, k, k);
 	/* the page drawn where it would lie, moved to the picture's corner */
@@ -22828,7 +23434,7 @@ static void book_leaf(cairo_t *cr, int w, int h, const struct book_geom *g,
 	double kx = 1.0, ky = 0.0;
 	cairo_user_to_device_distance(cr, &kx, &ky);
 	double k = fmax(hypot(kx, ky), 0.25);
-	cairo_surface_t *img = book_leaf_page(w, h, g, lk, from, back, k);
+	cairo_surface_t *img = book_leaf_page(w, h, g, lk, from, back, &k);   /* rr/shelf-perf: k as printed */
 	if (!img) {
 		return;
 	}
@@ -23188,9 +23794,42 @@ static uint64_t book_pics_key(int w, int h, const struct desk_book_look *lo, dou
 	return key | 1;
 }
 
+/* ---- rr/shelf-perf: the pictures printed on two threads ----
+ * They are printed ahead on the press's thread (book-press.c) and drawn
+ * from on the desk's as the book comes down. Kept under g_bpics_lock,
+ * each printed outside it into a picture of its own and put in only if
+ * the book is still the one it was printed for; one being printed by the
+ * other thread is waited for (wait) rather than printed twice, the rest
+ * printed meanwhile -- the two at once, on a click before they are all
+ * there. The desk's thread holds the lock while it draws from them. */
+static pthread_mutex_t g_bpics_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_bpics_done = PTHREAD_COND_INITIALIZER;
+static unsigned g_bpics_busy;   /* which are being printed, by bit (BP_*) */
+static uint64_t g_bpics_busy_for[5];   /* and for which book (key ^ key_fixed) */
+enum { BP_LEFT, BP_BOARD, BP_PAGES, BP_COVER, BP_SPINE, BP_N };
+
+static bool bp_there(int i)
+{
+	switch (i) {
+	case BP_LEFT:
+		return g_bpics.left.s;
+	case BP_BOARD:
+		return g_bpics.board.s;
+	case BP_PAGES:
+		return g_bpics.pages.s;
+	case BP_COVER:
+		return g_bpics.cover;
+	default:
+		return g_bpics.spine[0];
+	}
+}
+
 /* Print the pictures for the book as lk has it: all that are missing, or
- * (one) just the next of them. True when they are all there. */
-static bool book_pics_step(int w, int h, const struct desk_book_look *lk, double k, bool one)
+ * (one) just the next of them; wait: for those the other thread is
+ * printing too. True when they are all there. g_bpics_lock held, and
+ * let go of while printing. */
+static bool book_pics_step(int w, int h, const struct desk_book_look *lk, double k, bool one,
+	bool wait)
 {
 	struct desk_book_look lo;
 	book_pics_look(lk, &lo);
@@ -23209,62 +23848,111 @@ static bool book_pics_step(int w, int h, const struct desk_book_look *lk, double
 	struct lamp_px lamp_was = lamp_view(w, h);
 	struct book_geom g;
 	book_geom(w, h, &g);
-	bool done = false;
-	for (int step = 0; !done; step++) {
-		if (!g_bpics.left.s) {
-			g_bpics.left = book_pic(w, h, &lo, k, g.bx, g.by, g.gx - g.bx, g.bh,
+	for (;;) {
+		int i = 0, busy = 0;
+		for (; i < BP_N; i++) {
+			if (!bp_there(i)) {
+				if (!(g_bpics_busy & (1u << i)) || g_bpics_busy_for[i] != (key ^ fixed)) {
+					break;   /* not there, nor being printed for this book */
+				}
+				busy++;
+			}
+		}
+		if (i == BP_N) {
+			if (!busy || !wait) {
+				break;
+			}
+			pthread_cond_wait(&g_bpics_done, &g_bpics_lock);
+			if (g_bpics.key_fixed != fixed || g_bpics.key != key) {
+				break;   /* another book now: the caller asks again */
+			}
+			continue;
+		}
+		g_bpics_busy |= 1u << i;
+		g_bpics_busy_for[i] = key ^ fixed;
+		pthread_mutex_unlock(&g_bpics_lock);
+		struct book_pic pic = { 0 };
+		cairo_surface_t *one_s = NULL, *spine[OP_SPINE_N] = { NULL };
+		if (i == BP_LEFT) {
+			pic = book_pic(w, h, &lo, k, g.bx, g.by, g.gx - g.bx, g.bh,
 				BOOK_FLAT_COVERS | BOOK_FLAT_PAGES);
-		} else if (!g_bpics.board.s) {
-			g_bpics.board = book_pic(w, h, &lo, k, g.gx, g.by, g.bx + g.bw - g.gx, g.bh,
+		} else if (i == BP_BOARD) {
+			pic = book_pic(w, h, &lo, k, g.gx, g.by, g.bx + g.bw - g.gx, g.bh,
 				BOOK_FLAT_COVERS);
-		} else if (!g_bpics.pages.s) {
+		} else if (i == BP_PAGES) {
 			/* the pages, the tabs in their fore edge and the ribbon hanging
 			 * out over the foot */
-			g_bpics.pages = book_pic(w, h, &lo, k, g.gx, g.by, g.bx + g.bw - g.gx, g.bh * 1.04,
+			pic = book_pic(w, h, &lo, k, g.gx, g.by, g.bx + g.bw - g.gx, g.bh * 1.04,
 				BOOK_FLAT_PAGES);
-		} else if (!g_bpics.cover) {
+		} else if (i == BP_COVER) {
 			/* the front board, outside */
 			double cw = g.bw * 0.5;
 			int iw = (int)ceil(cw * k), ih = (int)ceil(g.bh * k);
-			g_bpics.cover = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
-			cairo_t *c = cairo_create(g_bpics.cover);
+			one_s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
+			cairo_t *c = cairo_create(one_s);
 			cairo_scale(c, k, k);
 			book_cover_face(c, cw, g.bh, g.bw * 0.012, count);
 			cairo_destroy(c);
-			cairo_surface_flush(g_bpics.cover);
-		} else if (!g_bpics.spine[0]) {
+			cairo_surface_flush(one_s);
+		} else {
 			/* the spine's tooling, in strips across it (its back on the left) */
 			double ts = g.bh * (2.0 * RM_BK_HW) / RM_BK_H;
 			double y1f = 1.0 - BK_SPINE_Y1 / RM_BK_H;
 			double span = (BK_SPINE_Y1 - BK_SPINE_Y0) / RM_BK_H;
 			double sw = ts / OP_SPINE_N;
-			for (int i = 0; i < OP_SPINE_N; i++) {
+			for (int j = 0; j < OP_SPINE_N; j++) {
 				int sw_px = (int)ceil(sw * k), sh_px = (int)ceil(g.bh * k);
-				g_bpics.spine[i] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sw_px, sh_px);
-				cairo_t *sc = cairo_create(g_bpics.spine[i]);
+				spine[j] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sw_px, sh_px);
+				cairo_t *sc = cairo_create(spine[j]);
 				cairo_scale(sc, k, k);
-				cairo_translate(sc, -sw * i + ts * 0.05, g.bh * y1f);
+				cairo_translate(sc, -sw * j + ts * 0.05, g.bh * y1f);
 				book_spine_face(sc, ts * 0.90, g.bh * span, count);
 				cairo_destroy(sc);
-				cairo_surface_flush(g_bpics.spine[i]);
+				cairo_surface_flush(spine[j]);
 			}
+		}
+		pthread_mutex_lock(&g_bpics_lock);
+		g_bpics_busy &= ~(1u << i);
+		pthread_cond_broadcast(&g_bpics_done);
+		bool same = g_bpics.key_fixed == fixed && g_bpics.key == key && !bp_there(i);
+		if (same && i == BP_LEFT) {
+			g_bpics.left = pic;
+		} else if (same && i == BP_BOARD) {
+			g_bpics.board = pic;
+		} else if (same && i == BP_PAGES) {
+			g_bpics.pages = pic;
+		} else if (same && i == BP_COVER) {
+			g_bpics.cover = one_s;
+		} else if (same) {
+			memcpy(g_bpics.spine, spine, sizeof spine);
 		} else {
-			done = true;
+			/* printed for a book that is not the one now: let go */
+			if (pic.s) {
+				cairo_surface_destroy(pic.s);
+			}
+			if (one_s) {
+				cairo_surface_destroy(one_s);
+			}
+			for (int j = 0; j < OP_SPINE_N; j++) {
+				if (spine[j]) {
+					cairo_surface_destroy(spine[j]);
+				}
+			}
 			break;
 		}
-		if (one && step == 0) {
+		if (one) {
 			break;
 		}
 	}
 	g_light = lamp_was;
-	return done || (g_bpics.left.s && g_bpics.board.s && g_bpics.pages.s && g_bpics.cover
-		&& g_bpics.spine[0]);
+	return g_bpics.key_fixed == fixed && g_bpics.key == key && g_bpics.left.s
+		&& g_bpics.board.s && g_bpics.pages.s && g_bpics.cover && g_bpics.spine[0];
 }
 
 static const struct book_pics *book_pics_for(int w, int h, const struct desk_book_look *lk,
 	double k)
 {
-	book_pics_step(w, h, lk, k, false);
+	book_pics_step(w, h, lk, k, false, true);
 	return &g_bpics;
 }
 
@@ -23279,8 +23967,28 @@ bool desk_book_warm(int w, int h)
 	lk.query = "";
 	lk.preedit = "";
 	lk.sel = -1;
-	return !book_pics_step(w, h, &lk, (double)ow / w, true);
+	pthread_mutex_lock(&g_bpics_lock);
+	bool all = book_pics_step(w, h, &lk, (double)ow / w, true, false);
+	pthread_mutex_unlock(&g_bpics_lock);
+	return !all;
 }
+
+/* All of them, on the press's thread (book-press.c): those the desk's
+ * thread is printing meanwhile are left to it. */
+void desk_book_warm_all(int w, int h)
+{
+	int ow, oh;
+	desk_overlay_size(w, h, &ow, &oh);
+	struct desk_book_look lk;
+	memset(&lk, 0, sizeof lk);
+	lk.query = "";
+	lk.preedit = "";
+	lk.sel = -1;
+	pthread_mutex_lock(&g_bpics_lock);
+	book_pics_step(w, h, &lk, (double)ow / w, false, false);
+	pthread_mutex_unlock(&g_bpics_lock);
+}
+/* ---- end rr/shelf-perf ---- */
 
 /* Its shadow on the desk, as the flat book has it (book_draw_flat_parts),
  * laid where the book open will be: the rounded rectangles drawn straight
@@ -23341,8 +24049,15 @@ static void book_kind(int w, int h, const struct book_pics *pics, struct op_kind
 	K->ts = g.bh * (2.0 * RM_BK_HW) / RM_BK_H;
 	K->rb = K->ts * 0.20;
 	K->W0 = g.bh * RM_BK_D / RM_BK_H;
-	op_shelf_spine(w, h, RM_BK_X, RM_BK_HW, RM_BK_H, RM_BK_ZC + RM_BK_D * 0.5, &K->scx,
-		&K->scy, &K->ssh);
+	if (g_book_spine && g_book_spine->ok) {
+		/* rr/shelf-perf: worked out on the painting thread (desk_book_spine) */
+		K->scx = g_book_spine->cx;
+		K->scy = g_book_spine->cy;
+		K->ssh = g_book_spine->sh;
+	} else {
+		op_shelf_spine(w, h, RM_BK_X, RM_BK_HW, RM_BK_H, RM_BK_ZC + RM_BK_D * 0.5, &K->scx,
+			&K->scy, &K->ssh);
+	}
 	K->s1 = 0.80;
 	K->leather[0] = 0.13;
 	K->leather[1] = 0.16;
@@ -23368,10 +24083,23 @@ static void book_anim_draw(cairo_t *cr, int w, int h, const struct desk_book_loo
 	double kx = 1.0, ky = 0.0;
 	cairo_user_to_device_distance(cr, &kx, &ky);
 	double k = fmax(hypot(kx, ky), 0.25);
+	pthread_mutex_lock(&g_bpics_lock);   /* rr/shelf-perf: the press prints them too */
+	/* ---- rr/shelf-perf: drawn smaller as it moves, from the pictures it has ----
+	 * The pictures it is drawn from were printed ahead at the screen's own
+	 * pixels (desk_book_warm); drawn smaller while it moves (motion_res),
+	 * they were all printed again at the smaller size, on the frames of
+	 * the move itself -- 40 to 90 ms each (2026-11-27). Finer than needed,
+	 * they are only laid down smaller. */
+	if (g_bpics.k > k && g_bpics.k <= k * 2.5
+		&& g_bpics.key_fixed == book_pics_key(w, h, NULL, g_bpics.k, book_count())) {
+		k = g_bpics.k;
+	}
+	/* ---- end rr/shelf-perf ---- */
 	const struct book_pics *pc = book_pics_for(w, h, lk, k);
 	struct op_kind K;
 	book_kind(w, h, pc, &K);
 	op_draw(cr, &K, u);
+	pthread_mutex_unlock(&g_bpics_lock);
 }
 
 /* The board's edges, round the book held open. */
@@ -23385,31 +24113,127 @@ static void book_board_edges(cairo_t *cr, int w, int h)
 /* The book's shadow and its covers, flat, over box at k pixels to the
  * unit: they do not change as it is written in and turned, so kept, and
  * only the pages drawn again over them. */
+static cairo_surface_t *book_base_print(int w, int h, const struct desk_book_look *lk,
+	const double box[4], double k, int iw, int ih)
+{
+	cairo_surface_t *base = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
+	cairo_t *bc = cairo_create(base);
+	cairo_scale(bc, k, k);
+	cairo_translate(bc, -box[0], -box[1]);
+	book_draw_flat_parts(bc, w, h, lk, BOOK_FLAT_SHADOW | BOOK_FLAT_COVERS);
+	cairo_destroy(bc);
+	cairo_surface_flush(base);
+	return base;
+}
+
+static cairo_surface_t *book_base_get(int w, int h, const struct desk_book_look *lk,
+	const double box[4], double k, int iw, int ih, bool *built)
+{
+	/* rr/shelf-perf: two kept -- the finest, for the book at rest, and
+	 * one smaller, for it drawn smaller while a leaf goes over (motion);
+	 * one alone was printed again at each change, 90 ms and more.
+	 * Printed ahead on the press's thread (book-press.c) and drawn from on
+	 * the desk's: kept under a lock, printed outside it, handed out with a
+	 * reference of the caller's own; one printing what another is waiting
+	 * for is waited for, not printed twice. */
+	static struct {
+		cairo_surface_t *s;
+		int w, h, iw, ih;
+		double k;
+		bool busy;   /* being printed, for busy_* */
+		int busy_w, busy_h, busy_iw, busy_ih;
+		double busy_k;
+	} kept[2];
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	static pthread_cond_t done = PTHREAD_COND_INITIALIZER;
+	pthread_mutex_lock(&lock);
+	for (;;) {
+		/* [0] the finest, as it is or as it is being printed: a smaller
+		 * one is [1] while [0] is printing too, not printed over it */
+		double k0 = kept[0].busy ? kept[0].busy_k : kept[0].s ? kept[0].k : 0.0;
+		int i = k0 > 0.0 && k < k0 - 1e-9 ? 1 : 0;
+		if (kept[i].s && kept[i].w == w && kept[i].h == h && kept[i].k == k && kept[i].iw == iw
+			&& kept[i].ih == ih) {
+			cairo_surface_t *s = cairo_surface_reference(kept[i].s);
+			pthread_mutex_unlock(&lock);
+			return s;
+		}
+		if (kept[i].busy && kept[i].busy_w == w && kept[i].busy_h == h && kept[i].busy_k == k
+			&& kept[i].busy_iw == iw && kept[i].busy_ih == ih) {
+			pthread_cond_wait(&done, &lock);
+			continue;
+		}
+		if (kept[i].busy) {
+			/* rr/shelf-perf: its place is being printed for another: this
+			 * one printed and handed out, not kept, and nothing of the
+			 * other's written over */
+			pthread_mutex_unlock(&lock);
+			*built = true;
+			return book_base_print(w, h, lk, box, k, iw, ih);
+		}
+		kept[i].busy = true;
+		kept[i].busy_w = w;
+		kept[i].busy_h = h;
+		kept[i].busy_k = k;
+		kept[i].busy_iw = iw;
+		kept[i].busy_ih = ih;
+		pthread_mutex_unlock(&lock);
+		cairo_surface_t *base = book_base_print(w, h, lk, box, k, iw, ih);
+		pthread_mutex_lock(&lock);
+		kept[i].busy = false;
+		if (kept[i].s) {
+			cairo_surface_destroy(kept[i].s);
+		}
+		kept[i].s = base;
+		kept[i].w = w;
+		kept[i].h = h;
+		kept[i].k = k;
+		kept[i].iw = iw;
+		kept[i].ih = ih;
+		pthread_cond_broadcast(&done);
+		pthread_mutex_unlock(&lock);
+		*built = true;
+		return cairo_surface_reference(base);
+	}
+}
+
+/* (a reference of the caller's own: let go of it after) */
 static cairo_surface_t *book_base(int w, int h, const struct desk_book_look *lk,
 	const double box[4], double k, int iw, int ih)
 {
-	static cairo_surface_t *base;
-	static int base_w, base_h, base_iw, base_ih;
-	static double base_k;
-	if (!base || base_w != w || base_h != h || base_k != k || base_iw != iw || base_ih != ih) {
-		if (base) {
-			cairo_surface_destroy(base);
-		}
-		base = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
-		cairo_t *bc = cairo_create(base);
-		cairo_scale(bc, k, k);
-		cairo_translate(bc, -box[0], -box[1]);
-		book_draw_flat_parts(bc, w, h, lk, BOOK_FLAT_SHADOW | BOOK_FLAT_COVERS);
-		cairo_destroy(bc);
-		cairo_surface_flush(base);
-		base_w = w;
-		base_h = h;
-		base_k = k;
-		base_iw = iw;
-		base_ih = ih;
-	}
-	return base;
+	bool built = false;
+	return book_base_get(w, h, lk, box, k, iw, ih, &built);
 }
+
+/* ---- rr/shelf-perf: the covers under the book held open, printed ahead ----
+ * What the still of the book lying open is drawn on (book_base), at the
+ * size the shelf draws it at rest: false when it was there already. */
+bool desk_book_base_warm(int w, int h)
+{
+	int ow, oh;
+	desk_overlay_size(w, h, &ow, &oh);
+	double k = fmax((double)ow / w, 0.25);
+	double box[4];
+	book_flat_box(w, h, box);
+	int iw = (int)ceil(box[2] * k), ih = (int)ceil(box[3] * k);
+	if (iw < 2 || ih < 2) {
+		return false;
+	}
+	struct desk_book_look lk;
+	memset(&lk, 0, sizeof lk);
+	lk.query = "";
+	lk.preedit = "";
+	lk.sel = -1;
+	lk.hover = -1;
+	lk.hover_tab = -1;
+	lk.open_t = 1.0;
+	struct lamp_px lamp_was = lamp_view(w, h);
+	bool built = false;
+	cairo_surface_destroy(book_base_get(w, h, &lk, box, k, iw, ih, &built));
+	g_light = lamp_was;
+	return built;
+}
+/* ---- end rr/shelf-perf ---- */
 
 /* The book held open: the spread, with the leaf going over in it -- or,
  * leaf false, without it, the leaf being laid on over it by itself
@@ -23440,6 +24264,7 @@ static void book_draw(cairo_t *cr, int w, int h, const struct desk_book_look *lk
 		cairo_set_source_surface(c, base, 0, 0);
 		cairo_set_operator(c, CAIRO_OPERATOR_SOURCE);
 		cairo_paint(c);
+		cairo_surface_destroy(base);   /* rr/shelf-perf: the reference book_base gave */
 		cairo_set_operator(c, CAIRO_OPERATOR_OVER);
 		cairo_scale(c, k, k);
 		cairo_translate(c, -box[0], -box[1]);
@@ -23454,7 +24279,7 @@ static void book_draw(cairo_t *cr, int w, int h, const struct desk_book_look *lk
 		if (turn3_hmat(&t, box[0], box[1], box[2], box[3], &map)) {
 			warp_paint(cr, img, box[0], box[1], k, &map, 1.0);
 		}
-		held_face_light(cr, &t, g.bx, g.by, g.bw, g.bh, 0.06);
+		held_face_light_kept(cr, &t, g.bx, g.by, g.bw, g.bh, 0.06);   /* rr/shelf-perf */
 		cairo_surface_destroy(img);
 	}
 	g_light = lamp_was;
@@ -23469,6 +24294,28 @@ void desk_draw_book_still(cairo_t *cr, int w, int h, const struct desk_book_look
 {
 	book_draw(cr, w, h, lk, false);
 }
+
+/* ---- rr/shelf-perf: the still printed off the painting thread ---- */
+void desk_book_spine(int w, int h, struct desk_book_spine *out)
+{
+	memset(out, 0, sizeof *out);
+	if (g_off_painter) {
+		return;
+	}
+	op_shelf_spine(w, h, RM_BK_X, RM_BK_HW, RM_BK_H, RM_BK_ZC + RM_BK_D * 0.5, &out->cx,
+		&out->cy, &out->sh);
+	out->ok = true;
+}
+
+void desk_draw_book_still_at(cairo_t *cr, int w, int h, const struct desk_book_look *lk,
+	const struct desk_book_spine *spine)
+{
+	const struct desk_book_spine *was = g_book_spine;
+	g_book_spine = spine;
+	book_draw(cr, w, h, lk, false);
+	g_book_spine = was;
+}
+/* ---- end rr/shelf-perf ---- */
 
 /* The leaf going over in the book held open: its page (n, the spread it
  * is going over from) and how far round it has come (th, 0 to pi); false
@@ -23565,12 +24412,13 @@ void desk_draw_book_leaf(cairo_t *cr, int w, int h, const struct desk_book_look 
 	cairo_restore(cr);
 	/* the leaf, its page laid straight onto the screen: the turn of the leaf
 	 * and the turn of the book one map, so the page is resampled once */
-	cairo_surface_t *img = book_leaf_page(w, h, &g, lk, n, back, k);
+	double pk = k;   /* rr/shelf-perf: the k the page is printed at */
+	cairo_surface_t *img = book_leaf_page(w, h, &g, lk, n, back, &pk);
 	struct hmat onto, both;
-	if (img && hmat_rect_to_quad(0.0, 0.0, cairo_image_surface_get_width(img) / k,
-			cairo_image_surface_get_height(img) / k, q, &onto)) {
+	if (img && hmat_rect_to_quad(0.0, 0.0, cairo_image_surface_get_width(img) / pk,
+			cairo_image_surface_get_height(img) / pk, q, &onto)) {
 		hmat_then(&onto, &held, &both);
-		warp_paint(cr, img, 0.0, 0.0, k, &both, 1.0);
+		warp_paint(cr, img, 0.0, 0.0, pk, &both, 1.0);
 	}
 	/* in its own shade as it stands up off the page */
 	cairo_save(cr);
@@ -23810,6 +24658,7 @@ void desk_draw_book_hot(cairo_t *cr, int w, int h, const struct desk_book_look *
 	cairo_set_source_surface(c, base, 0, 0);
 	cairo_set_operator(c, CAIRO_OPERATOR_SOURCE);
 	cairo_paint(c);
+	cairo_surface_destroy(base);   /* rr/shelf-perf: the reference book_base gave */
 	cairo_set_operator(c, CAIRO_OPERATOR_OVER);
 	cairo_scale(c, k, k);
 	cairo_translate(c, -box[0], -box[1]);
@@ -23876,6 +24725,43 @@ void desk_book_box(int w, int h, const struct desk_book_look *lk, double out[4])
 	out[2] = fmin(ceil(x1) + 2.0, (double)w) - out[0];
 	out[3] = fmin(ceil(y1) + 2.0, (double)h) - out[1];
 }
+
+/* ---- rr/shelf-perf: what the book held open hides ----
+ * True when the book held open covers all of box: its boards, turned as
+ * it is held, round it with a margin -- the boards and the pages on them
+ * are drawn solid, so what is under them there never shows. */
+bool desk_book_covers(int w, int h, const double box[4])
+{
+	struct book_geom g;
+	book_geom(w, h, &g);
+	struct turn3 t;
+	book_turn3(w, h, &t);
+	double m = g.bw * 0.03;
+	const double cx[4] = { g.bx + m, g.bx + g.bw - m, g.bx + g.bw - m, g.bx + m };
+	const double cy[4] = { g.by + m, g.by + m, g.by + g.bh - m, g.by + g.bh - m };
+	double q[4][2];
+	for (int i = 0; i < 4; i++) {
+		turn3_point(&t, cx[i], cy[i], &q[i][0], &q[i][1], NULL);
+	}
+	/* each corner of box on the inside of every edge of q, wound either way */
+	double sgn = 0.0;
+	for (int i = 0; i < 4; i++) {
+		double ex = q[(i + 1) % 4][0] - q[i][0], ey = q[(i + 1) % 4][1] - q[i][1];
+		for (int c = 0; c < 4; c++) {
+			double px = box[0] + ((c & 1) ? box[2] : 0.0) - q[i][0];
+			double py = box[1] + ((c & 2) ? box[3] : 0.0) - q[i][1];
+			double cr = ex * py - ey * px;
+			if (sgn == 0.0) {
+				sgn = cr >= 0.0 ? 1.0 : -1.0;
+			}
+			if (cr * sgn <= 0.0) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+/* ---- end rr/shelf-perf ---- */
 
 static void book_unturn(int w, int h, double *x, double *y)
 {
@@ -43884,9 +44770,12 @@ void desk_draw_forget_words(void)
 		g_shelf_base = NULL;
 	}
 	g_shelf_base_room = 0;
+	shelf_next_drop();   /* rr/shelf-perf */
 	shelf_cuts_drop();
 	g_cuts_room = 0;
+	pthread_mutex_lock(&g_bpics_lock);   /* rr/shelf-perf */
 	book_pics_drop(true);
+	pthread_mutex_unlock(&g_bpics_lock);
 	binder_pics_drop(true);
 }
 

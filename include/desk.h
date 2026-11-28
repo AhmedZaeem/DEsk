@@ -107,6 +107,14 @@ bool desk_shelf_hover_box(int w, int h, int hover, double box[4]);
 /* Print the case's labels now, while nobody is looking, rather than on
  * the first look up at it. False while the room has no shelf yet. */
 bool desk_shelf_prewarm(int w, int h);
+/* rr/shelf-perf: one step of printing the case's labels again, after the
+ * programs changed; false: nothing (left) to print */
+bool desk_shelf_base_step(int w, int h);
+/* rr/shelf-perf: the same, printed on the press's thread (book-press.c);
+ * true while it is being printed, false once it is there */
+bool desk_shelf_base_ahead(int w, int h);
+/* rr/shelf-perf: all of the case a thing taken off the shelf changes */
+bool desk_shelf_thing_box(int w, int h, int thing, double box[4]);
 bool desk_shelf_gadget_box(int w, int h, int gadget, double box[4]);
 void desk_draw_shelf_gadget(cairo_t *cr, int w, int h, int gadget, time_t now);
 uint64_t desk_shelf_gadget_key(int gadget, time_t now);
@@ -474,6 +482,25 @@ void desk_draw_book(cairo_t *cr, int w, int h, const struct desk_book_look *look
  * way through a turn but for the tabs at its middle -- and the leaf by
  * itself, over it, with its extent (false: no leaf is going over). */
 void desk_draw_book_still(cairo_t *cr, int w, int h, const struct desk_book_look *look);
+/* ---- rr/shelf-perf: the still printed off the painting thread ----
+ * Where the book stands on the shelf, on a w by h screen (its spine's
+ * middle and height), as the room up now has it: the one thing of the
+ * room the book is drawn with. Worked out on the painting thread only (ok
+ * false anywhere else), and handed to a still printed on another
+ * (book-press.c), which must not touch the room: draw.c's rooms are let
+ * go of by the painting thread alone (room_reap). */
+struct desk_book_spine {
+	bool ok;
+	double cx, cy, sh;
+};
+void desk_book_spine(int w, int h, struct desk_book_spine *out);
+/* desk_draw_book_still with that, for a thread that is not the painter */
+void desk_draw_book_still_at(cairo_t *cr, int w, int h, const struct desk_book_look *look,
+	const struct desk_book_spine *spine);
+/* The calling thread is not the painting thread: the room is refused it
+ * (room_for* gives it nothing, and never lets a room go on it). */
+void desk_draw_off_painter(void);
+/* ---- end rr/shelf-perf ---- */
 void desk_draw_book_leaf(cairo_t *cr, int w, int h, const struct desk_book_look *look);
 bool desk_book_leaf_box(int w, int h, const struct desk_book_look *look, double box[4]);
 /* And what the hand on it changes, for a still drawn with hover and
@@ -485,6 +512,10 @@ void desk_draw_book_hot(cairo_t *cr, int w, int h, const struct desk_book_look *
 bool desk_book_hot_box(int w, int h, const struct desk_book_look *look, int part, double box[4]);
 /* all that is drawn of it, x, y, w, h */
 void desk_book_box(int w, int h, const struct desk_book_look *look, double box[4]);
+/* rr/shelf-perf: whether the book held open hides all of box */
+bool desk_book_covers(int w, int h, const double box[4]);
+/* rr/shelf-perf: what the book lying open is drawn on, printed ahead; false: there already */
+bool desk_book_base_warm(int w, int h);
 int desk_book_hit(int w, int h, const struct desk_book_look *look, double x, double y,
 	int *arg);
 /* The index for what is written: the programs that answer to it, as places
@@ -506,6 +537,8 @@ bool desk_book_find_box(int w, int h, const struct desk_book_look *look, double 
 /* What it is drawn from as it is taken down and opened, printed ahead a
  * piece a call while the pointer is on it: true while there is more. */
 bool desk_book_warm(int w, int h);
+/* rr/shelf-perf: all of them at once, on a thread of its own (book-press.c) */
+void desk_book_warm_all(int w, int h);
 
 /* A sheet taken out of a binder, in the hand: middle (cx, cy), turned by
  * angle, height 0 (on the desk) to 1 (held up), which sets its shadow. */

@@ -38,6 +38,7 @@
 #include "occasion.h"
 #include "fonts.h"
 #include "desk.h"
+#include "book-press.h"   /* rr/shelf-perf */
 #include "apps.h"
 #include "panel.h"
 #ifdef DESK_HAVE_GPU
@@ -53,6 +54,7 @@
 /* laying sheets out side by side, the stacks, and key binds (Red Ronin) */
 #include "tile.h"
 #include "tools.h"   /* Red Ronin: the study's system tools */
+#include "prof-sample.h"   /* rr/shelf-perf */
 #include <wlr/types/wlr_layer_shell_v1.h>
 /* What a letter is, bus or no bus: without one the box is simply empty. */
 #include "post.h"
@@ -435,10 +437,11 @@ struct desk_sprite {
 	int dw, dh;      /* how big it is shown there */
 	int ox, oy;      /* the overlay's pixel its picture's first pixel is */
 	int bw, bh;      /* and the picture's size */
+	bool empty;      /* rr/shelf-perf: drawn for this key, and it was nothing */
 };
 
 /* The book of every program lying still, drawn ahead and kept (book_ahead). */
-#define BOOK_AHEAD 6
+#define BOOK_AHEAD 8   /* rr/shelf-perf: and the motion stills at half, and the book as it lands */
 struct book_kept {
 	struct desk_buf *buf;   /* held by a lock of its own; NULL: an empty slot */
 	uint64_t key;
@@ -1579,6 +1582,20 @@ struct desk_server {
 	struct desk_sprite sh_sprite[SH_LAYERS];
 	int sh_w, sh_h;
 	unsigned sh_room;   /* desk_view_room the case was drawn from */
+	/* rr/shelf-perf: the case as it will be once the programs have changed,
+	 * drawn ahead a band at a time (case_ahead_tick) */
+	struct {
+		struct desk_buf *buf;
+		uint64_t key;
+		int x, y, dw, dh, ox, oy, w, h;
+		unsigned room;
+		int rows;   /* of buf drawn so far; buf->base.height: all */
+	} sh_case_next;
+	struct wl_event_source *case_ahead;   /* rr/shelf-perf: case_ahead_tick */
+	unsigned case_ahead_gen;              /* the programs it was last drawn ahead for */
+	unsigned sh_case_gen, sh_case_dress;  /* rr/shelf-perf: the case up, as it was drawn */
+	int sh_case_taken;
+	struct desk_buf *sh_case_buf;          /* rr/shelf-perf: and its pixels (the scene lets go of them) */
 	/* the traced tilt, hung on two nodes: a frame of the move is two source
 	 * boxes and an opacity, with no cairo and no allocation. One film per
 	 * place on the desk you can turn to look at. */
@@ -1791,6 +1808,13 @@ struct desk_server {
 	bool lock_picture_tried, lock_hand;
 	double lock_films_at;   /* the door's moves last asked to be filmed ahead */
 	int lock_films_asked;   /* and for what (lock_films), or -1 */
+	/* rr/shelf-perf: the bookcase as the door opens on it, drawn for the
+	 * film a band a frame (lock_snap_tick) */
+	struct wl_event_source *lock_snap_src;
+	cairo_surface_t *lock_snap;
+	int lock_snap_rows, lock_snap_w, lock_snap_h, lock_snap_taken;
+	unsigned lock_snap_moves;
+	time_t lock_snap_now;
 	char lock_name[128];
 	cairo_surface_t *lock_picture, *lock_inside;
 	struct wlr_scene_tree *layer_lock;
@@ -2000,6 +2024,8 @@ struct desk_server {
 	unsigned tile_seq;
 	int ctl_fd;
 	struct wl_event_source *ctl_src;
+	struct wl_event_source *press_src;   /* rr/shelf-perf: the book press's stills (book-press.c) */
+	uint64_t press_warm_key;              /* and what it was last asked to print ahead for */
 	char ctl_path[108];
 	/* layer-shell ("layer-shell: bars, launchers ..."): the four layers'
 	 * trees, the surfaces, the one with the keys, whether the pointer is on
@@ -3434,6 +3460,77 @@ static double motion_res(void)
 	return k;
 }
 
+/* ---- rr/shelf-perf: what moves, drawn as fine as there is time for ----
+ * At High what moves is drawn whole (motion_res) -- the book coming off
+ * the shelf and opening at the size of the screen, its leaf going over,
+ * a binder's sheets -- and on the processor that is 15 to 90 ms a frame
+ * at 1920x1080 (2026-11-27, sampled: the light on the book's faces, the
+ * warp of its pages), several frames of a 120 Hz screen for every one
+ * shown. Measured as it is drawn, the next picture of the same motion is
+ * drawn as much smaller as it has to be to fit in half a frame, and
+ * stretched back by the scene as Medium and Low always do -- no smaller
+ * than Low's half -- and finer again as soon as it fits. What comes to
+ * rest is drawn whole, as ever: the stills are the same pixels. Ultra is
+ * still drawn whole, moving or not.
+ * Asked for only: DESK_MOTION_BUDGET_MS=<ms> sets the budget, "frame"
+ * half the fastest screen's frame. By default nothing is drawn smaller
+ * than the level draws it -- on a 120 Hz screen the budget is 4 ms and
+ * the book costs more than that to draw, so High moved at Low's size all
+ * the time, which is not High's look (review, 2026-11-27). */
+enum { MOTION_BOOK, MOTION_LEAF, MOTION_BINDER, MOTION_STILL, MOTION_KINDS };
+static double g_motion_gov[MOTION_KINDS] = { 1.0, 1.0, 1.0, 1.0 };
+
+static double motion_budget_ms(struct desk_server *server)
+{
+	static double env = -2.0;
+	if (env < -1.0) {
+		const char *e = getenv("DESK_MOTION_BUDGET_MS");
+		env = !e || !*e ? 0.0 : !strcmp(e, "frame") ? -1.0 : fmax(0.0, atof(e));
+	}
+	if (env >= 0.0) {
+		return env;
+	}
+	int mhz = 0;
+	struct desk_output *o;
+	wl_list_for_each(o, &server->outputs, link) {
+		if (o->wlr_output && o->wlr_output->refresh > mhz) {
+			mhz = o->wlr_output->refresh;
+		}
+	}
+	double hz = mhz > 1000 ? mhz / 1000.0 : 60.0;
+	return 0.5 * 1000.0 / fmin(fmax(hz, 30.0), 360.0);
+}
+
+/* the size what moves of this kind is drawn at next */
+static double motion_res_for(struct desk_server *server, int kind)
+{
+	double k = motion_res();
+	if (desk_gfx_level() >= DESK_GFX_ULTRA || motion_budget_ms(server) <= 0.0) {
+		return k;
+	}
+	return fmin(k, g_motion_gov[kind]);
+}
+
+/* what drawing it at k cost: the next one sized to fit */
+static void motion_cost(struct desk_server *server, int kind, double k, double ms)
+{
+	double budget = motion_budget_ms(server);
+	if (budget <= 0.0 || desk_gfx_level() >= DESK_GFX_ULTRA) {
+		return;
+	}
+	double g = g_motion_gov[kind];
+	if (ms > budget) {
+		/* what a picture costs goes as its pixels, the square of k */
+		g = fmin(g, k) * sqrt(budget / ms) * 0.95;
+	} else if (ms < budget * 0.5) {
+		g = fmin(1.0, g * 1.12);
+	}
+	/* in steps, so that the pictures kept by size are met again */
+	g = fmax(0.5, fmin(1.0, ceil(g * 16.0) / 16.0));
+	g_motion_gov[kind] = g;
+}
+/* ---- end rr/shelf-perf ---- */
+
 static void sheet_present_body(struct desk_server *server, struct desk_sheet *sheet, double t, double x, double y)
 {
 	if (!sheet->src || !sheet->fold) {
@@ -3637,19 +3734,22 @@ typedef void (*sprite_fn)(cairo_t *cr, int w, int h, void *data);
  * anywhere: where it goes on the screen (x, y), how big it is shown there
  * (dw, dh), and the overlay's pixel its first pixel is (ox, oy). NULL for
  * a box with nothing in it. */
-static struct desk_buf *sprite_picture(struct desk_server *server, const double *box,
-	sprite_fn draw, void *data, int *x, int *y, int *dw, int *dh, int *ox, int *oy)
+/* ---- rr/shelf-perf: where a sprite's picture lies, apart from drawing it,
+ * for the book press (book-press.c) to print one as sprite_picture would;
+ * false: nothing of it on the screen ---- */
+static bool sprite_geom(struct desk_server *server, const double *box, double shrink,
+	struct desk_press_still *g)
 {
 	int w = server->desk_w, h = server->desk_h;
 	int ow, oh;
 	desk_overlay_size(w, h, &ow, &oh);
 	double fx = (double)ow / w, fy = (double)oh / h;
-	if (server->sprite_shrink > 0.0 && server->sprite_shrink < 1.0) {
+	if (shrink > 0.0 && shrink < 1.0) {
 		/* in motion: smaller, and blown back up by the scene */
-		fx *= server->sprite_shrink;
-		fy *= server->sprite_shrink;
-		ow = (int)ceil(ow * server->sprite_shrink);
-		oh = (int)ceil(oh * server->sprite_shrink);
+		fx *= shrink;
+		fy *= shrink;
+		ow = (int)ceil(ow * shrink);
+		oh = (int)ceil(oh * shrink);
 	}
 	int x0 = (int)floor(box[0] * fx);
 	int y0 = (int)floor(box[1] * fy);
@@ -3661,20 +3761,60 @@ static struct desk_buf *sprite_picture(struct desk_server *server, const double 
 	y1 = y1 > oh ? oh : y1;
 	int bw = x1 - x0, bh = y1 - y0;
 	if (bw < 1 || bh < 1) {
+		return false;
+	}
+	g->w = w;
+	g->h = h;
+	g->fx = fx;
+	g->fy = fy;
+	g->x0 = x0;
+	g->y0 = y0;
+	g->bw = bw;
+	g->bh = bh;
+	g->x = (int)floor(x0 / fx);
+	g->y = (int)floor(y0 / fy);
+	g->dw = (int)ceil(bw / fx);
+	g->dh = (int)ceil(bh / fy);
+	g->ox = x0;
+	g->oy = y0;
+	return true;
+}
+
+/* a picture the press printed, as a buffer of the desk's */
+static struct desk_buf *buf_adopt(cairo_surface_t *s)
+{
+	struct desk_buf *buffer = calloc(1, sizeof(*buffer));
+	if (!buffer) {
+		wlr_log(WLR_ERROR, "out of memory for a picture");
+		abort();
+	}
+	wlr_buffer_init(&buffer->base, &cairo_buffer_impl, cairo_image_surface_get_width(s),
+		cairo_image_surface_get_height(s));
+	buffer->surface = s;
+	buffer->cr = cairo_create(s);
+	return buffer;
+}
+/* ---- end rr/shelf-perf ---- */
+
+static struct desk_buf *sprite_picture(struct desk_server *server, const double *box,
+	sprite_fn draw, void *data, int *x, int *y, int *dw, int *dh, int *ox, int *oy)
+{
+	struct desk_press_still g;
+	if (!sprite_geom(server, box, server->sprite_shrink, &g)) {   /* rr/shelf-perf */
 		return NULL;
 	}
-	struct desk_buf *b = buf_create(bw, bh);
+	struct desk_buf *b = buf_create(g.bw, g.bh);
 	cairo_save(b->cr);
-	cairo_translate(b->cr, -x0, -y0);
-	cairo_scale(b->cr, fx, fy);
-	draw(b->cr, w, h, data);
+	cairo_translate(b->cr, -g.x0, -g.y0);
+	cairo_scale(b->cr, g.fx, g.fy);
+	draw(b->cr, g.w, g.h, data);
 	cairo_restore(b->cr);
-	*x = (int)floor(x0 / fx);
-	*y = (int)floor(y0 / fy);
-	*dw = (int)ceil(bw / fx);
-	*dh = (int)ceil(bh / fy);
-	*ox = x0;
-	*oy = y0;
+	*x = g.x;
+	*y = g.y;
+	*dw = g.dw;
+	*dh = g.dh;
+	*ox = g.ox;
+	*oy = g.oy;
 	return b;
 }
 
@@ -3695,8 +3835,10 @@ static void sprite_paint(struct desk_server *server, struct desk_sprite *sp,
 				wlr_scene_node_set_enabled(&sp->node->node, false);
 			}
 			sp->drawn = false;
+			sp->empty = true;   /* rr/shelf-perf */
 			return;
 		}
+		sp->empty = false;   /* rr/shelf-perf */
 		sp->bw = b->base.width;
 		sp->bh = b->base.height;
 		scene_put(&sp->node, parent, b, sp->x, sp->y, NULL);
@@ -3731,9 +3873,11 @@ static void sprite_paint(struct desk_server *server, struct desk_sprite *sp,
 				wlr_scene_node_set_enabled(&sp->node->node, false);
 			}
 			sp->drawn = false;
+			sp->empty = true;   /* rr/shelf-perf */
 			cairo_surface_destroy(scratch);
 			return;
 		}
+		sp->empty = false;   /* rr/shelf-perf */
 		x0 = ax0;
 		y0 = ay0;
 		bw = ax1 - ax0 + 1;
@@ -4045,8 +4189,13 @@ static uint64_t book_still_key(struct desk_server *server, const struct desk_boo
 	desk_apps_release(l);
 	int taken = server->shelf_binder, tk = server->take.base >= 0 ? server->take.idx : -1;
 	int size[2] = { server->desk_w, server->desk_h };
+	/* rr/shelf-perf: and the pixels it is printed at, which the graphics
+	 * level sets (Ultra's overlay is the screen's own) */
+	int ov[3] = { 0, 0, (int)desk_gfx_level() };
+	desk_overlay_size(server->desk_w, server->desk_h, &ov[0], &ov[1]);
 	uint64_t k = 14695981039346656037ull;
 	k = key_add(k, &gen, sizeof gen);
+	k = key_add(k, ov, sizeof ov);
 	k = key_add(k, &taken, sizeof taken);
 	k = key_add(k, &tk, sizeof tk);
 	k = key_add(k, &server->binder_t, sizeof server->binder_t);
@@ -4061,6 +4210,7 @@ static uint64_t book_still_key(struct desk_server *server, const struct desk_boo
 
 static void book_kept_forget(struct desk_server *server)
 {
+	desk_press_forget();   /* rr/shelf-perf */
 	for (int i = 0; i < BOOK_AHEAD; i++) {
 		struct book_kept *e = &server->book_kept[i];
 		if (e->buf) {
@@ -4131,7 +4281,26 @@ static void book_still_put(struct desk_server *server, uint64_t key, bool force,
 		oy = e->oy;
 		e->used = monotonic_sec();
 	} else {
-		b = sprite_picture(server, box, sh_book_still_draw, still, &x, &y, &dw, &dh, &ox, &oy);
+		/* rr/shelf-perf: the press may be printing it already */
+		struct desk_press_still pj, now;
+		cairo_surface_t *pic = force ? NULL : desk_press_wait(key, &pj);
+		if (pic && sprite_geom(server, box, server->sprite_shrink, &now) && pj.w == now.w
+			&& pj.h == now.h && pj.x0 == now.x0 && pj.y0 == now.y0 && pj.bw == now.bw
+			&& pj.bh == now.bh && pj.fx == now.fx && pj.fy == now.fy) {
+			b = buf_adopt(pic);
+			x = pj.x;
+			y = pj.y;
+			dw = pj.dw;
+			dh = pj.dh;
+			ox = pj.ox;
+			oy = pj.oy;
+		} else {
+			if (pic) {
+				cairo_surface_destroy(pic);
+			}
+			b = sprite_picture(server, box, sh_book_still_draw, still, &x, &y, &dw, &dh, &ox,
+				&oy);
+		}
 		if (!b) {
 			if (sp->node) {
 				wlr_scene_node_set_enabled(&sp->node->node, false);
@@ -4167,6 +4336,50 @@ static void book_still_put(struct desk_server *server, uint64_t key, bool force,
 
 static int binder_count(struct desk_server *server);
 
+/* ---- rr/shelf-perf: the stills the press has printed, kept ---- */
+static int press_ready(int fd, uint32_t mask, void *data)
+{
+	(void)fd;
+	(void)mask;
+	struct desk_server *server = data;
+	struct desk_press_still pj;
+	cairo_surface_t *pic;
+	bool any = false;
+	while ((pic = desk_press_take(&pj))) {
+		/* where it would lie now, as book_still_put's wait has it: for a
+		 * screen, an overlay, gone, it is let go of */
+		struct desk_press_still now;
+		double box[4];
+		desk_book_box(server->desk_w, server->desk_h, &pj.lk, box);
+		if (pj.w != server->desk_w || pj.h != server->desk_h
+			|| !sprite_geom(server, box, pj.shrink, &now) || pj.x0 != now.x0
+			|| pj.y0 != now.y0 || pj.bw != now.bw || pj.bh != now.bh || pj.fx != now.fx
+			|| pj.fy != now.fy || pj.x != now.x || pj.y != now.y || pj.dw != now.dw
+			|| pj.dh != now.dh || pj.ox != now.ox || pj.oy != now.oy) {
+			cairo_surface_destroy(pic);
+			continue;
+		}
+		struct desk_buf *b = buf_adopt(pic);
+		book_kept_keep(server, pj.key, b, pj.x, pj.y, pj.dw, pj.dh, pj.ox, pj.oy);
+		wlr_buffer_drop(&b->base);
+		any = true;
+	}
+	if (any && shelf_up(server)) {
+		server_schedule_frames(server);
+	}
+	return 0;
+}
+
+static void press_hook(struct desk_server *server)
+{
+	int fd = desk_press_fd();
+	if (fd >= 0) {
+		server->press_src = wl_event_loop_add_fd(wl_display_get_event_loop(server->wl_display),
+			fd, WL_EVENT_READABLE, press_ready, server);
+	}
+}
+/* ---- end rr/shelf-perf ---- */
+
 /* One still the next turn either way will want, drawn while the book lies
  * open and nothing moves; false when there was none left to draw. */
 static bool book_ahead(struct desk_server *server)
@@ -4178,30 +4391,58 @@ static bool book_ahead(struct desk_server *server)
 	}
 	int n = (int)lround(server->binder_pos), last = binder_count(server) - 1;
 	/* on: under the leaf as it goes, half way, settled; and back */
-	static const double AHEAD[] = { 0.25, 0.75, 1.0, -0.25, -0.75, -1.0 };
+	/* ---- rr/shelf-perf: settled first, and those in motion at the size
+	 * the turn will draw them at (MOTION_STILL: whole or half) ---- */
+	static const double AHEAD[] = { 1.0, 0.25, 0.75, -1.0, -0.25, -0.75 };
+	double small = fmin(motion_res(), motion_res_for(server, MOTION_STILL)) < 1.0 ? 0.5 : 1.0;
 	for (size_t i = 0; i < sizeof AHEAD / sizeof *AHEAD; i++) {
 		double p = n + AHEAD[i];
 		if (p < 0.0 || p > last) {
 			continue;
 		}
+		double shrink = fabs(AHEAD[i]) == 1.0 ? 1.0 : small;
 		struct desk_book_look lk;
 		book_look_still(server, &lk);
 		lk.page = p;
 		uint64_t key = book_still_key(server, &lk);
+		if (shrink < 1.0) {
+			key = key_add(key, &shrink, sizeof shrink);
+		}
 		if (book_kept_find(server, key)) {
 			continue;
 		}
 		double box[4];
 		desk_book_box(server->desk_w, server->desk_h, &lk, box);
+		/* rr/shelf-perf: printed on the press's thread when there is one */
+		if (desk_press_has(key)) {
+			continue;
+		}
+		struct desk_press_still job;
+		memset(&job, 0, sizeof job);
+		if (sprite_geom(server, box, shrink, &job)) {
+			job.key = key;
+			job.lk = lk;
+			job.shrink = shrink;
+			if (desk_press_still(&job)) {
+				continue;   /* the next as well: they are queued, not drawn */
+			}
+			if (desk_press_fd() >= 0 && lk.ncand == 0) {
+				return false;   /* the queue is full: asked again next tick */
+			}
+		}
 		int x, y, dw, dh, ox, oy;
+		double was = server->sprite_shrink;
+		server->sprite_shrink = shrink;
 		struct desk_buf *b = sprite_picture(server, box, sh_book_still_draw, &lk, &x, &y, &dw,
 			&dh, &ox, &oy);
+		server->sprite_shrink = was;
 		if (b) {
 			book_kept_keep(server, key, b, x, y, dw, dh, ox, oy);
 			wlr_buffer_drop(&b->base);
 		}
 		return true;
 	}
+	/* ---- end rr/shelf-perf ---- */
 	return false;
 }
 
@@ -4271,6 +4512,368 @@ static void sh_binder_follow(struct desk_server *server)
 }
 
 /* One layer of the view: drawn again if its key has moved, shown either way. */
+/* ---- rr/shelf-perf: the case without what is taken, drawn ahead ----
+ * Taking a binder or the book off the shelf drew the whole case again,
+ * without it, on the click: 25 to 75 ms at 1920x1080 (2026-11-27), the
+ * first frame of it coming off. With the hand resting on one, the case as
+ * it will be without it is drawn ahead and kept, and the click only hands
+ * it over. */
+static uint64_t sh_case_key(unsigned gen, int taken)
+{
+	unsigned dc = shelf_dress_today();
+	uint64_t key = 14695981039346656037ull;
+	key = key_add(key, &gen, sizeof gen);
+	key = key_add(key, &taken, sizeof taken);
+	return key_add(key, &dc, sizeof dc);
+}
+
+static void sh_case_next_drop(struct desk_server *server)
+{
+	if (server->sh_case_next.buf) {
+		wlr_buffer_drop(&server->sh_case_next.buf->base);
+		server->sh_case_next.buf = NULL;
+	}
+}
+
+static void sh_case_keep(struct desk_server *server, struct desk_buf *b);
+struct sh_args;
+static void sh_case_full(struct desk_server *server, uint64_t key, struct sh_args *a);
+
+/* the case kept for key, put up as SH_CASE; false: none kept for it */
+static bool sh_case_from_ahead(struct desk_server *server, uint64_t key)
+{
+	struct desk_sprite *sp = &server->sh_sprite[SH_CASE];
+	if (sp->drawn && sp->key == key) {
+		return false;   /* up already: sh_put shows it */
+	}
+	if (!server->sh_case_next.buf || server->sh_case_next.key != key
+		|| server->sh_case_next.w != server->sh_w || server->sh_case_next.h != server->sh_h
+		|| server->sh_case_next.room != server->sh_room
+		|| server->sh_case_next.rows < server->sh_case_next.buf->base.height) {
+		return false;
+	}
+	struct desk_buf *b = server->sh_case_next.buf;
+	server->sh_case_next.buf = NULL;
+	sh_case_keep(server, b);   /* rr/shelf-perf */
+	sp->key = key;
+	sp->x = server->sh_case_next.x;
+	sp->y = server->sh_case_next.y;
+	sp->dw = server->sh_case_next.dw;
+	sp->dh = server->sh_case_next.dh;
+	sp->ox = server->sh_case_next.ox;
+	sp->oy = server->sh_case_next.oy;
+	sp->bw = b->base.width;
+	sp->bh = b->base.height;
+	scene_put(&sp->node, server->sh_layer[SH_CASE], b, sp->x, sp->y, NULL);
+	wlr_scene_buffer_set_dest_size(sp->node, sp->dw, sp->dh);
+	wlr_scene_node_set_enabled(&sp->node->node, true);
+	sp->drawn = true;
+	sp->empty = false;
+	return true;
+}
+
+static void sh_case_draw(cairo_t *cr, int w, int h, void *data);
+
+/* rr/shelf-perf: the case drawn whole and put up, kept by its pixels
+ * for sh_case_derive (a->taken, as the apps are now) */
+static void sh_case_full(struct desk_server *server, uint64_t key, struct sh_args *a)
+{
+	struct desk_sprite *csp = &server->sh_sprite[SH_CASE];
+	double full[4] = { 0.0, 0.0, (double)server->desk_w, (double)server->desk_h };
+	int x, y, dw, dh, ox, oy;
+	struct desk_buf *b = sprite_picture(server, full, sh_case_draw, a, &x, &y, &dw, &dh, &ox,
+		&oy);
+	csp->key = key;
+	if (!b) {
+		sh_case_keep(server, NULL);
+		if (csp->node) {
+			wlr_scene_node_set_enabled(&csp->node->node, false);
+		}
+		csp->drawn = false;
+		csp->empty = true;
+		return;
+	}
+	csp->x = x;
+	csp->y = y;
+	csp->dw = dw;
+	csp->dh = dh;
+	csp->ox = ox;
+	csp->oy = oy;
+	csp->bw = b->base.width;
+	csp->bh = b->base.height;
+	sh_case_keep(server, b);
+	scene_put(&csp->node, server->sh_layer[SH_CASE], b, x, y, NULL);
+	wlr_scene_buffer_set_dest_size(csp->node, dw, dh);
+	wlr_scene_node_set_enabled(&csp->node->node, true);
+	csp->drawn = true;
+	csp->empty = false;
+	const struct desk_app_list *l = desk_apps_acquire();
+	server->sh_case_gen = l->generation;
+	desk_apps_release(l);
+	server->sh_case_dress = shelf_dress_today();
+	server->sh_case_taken = a->taken;
+}
+
+/* the case up, kept by its pixels (b: NULL to let go) */
+static void sh_case_keep(struct desk_server *server, struct desk_buf *b)
+{
+	if (b) {
+		wlr_buffer_lock(&b->base);
+	}
+	if (server->sh_case_buf) {
+		wlr_buffer_unlock(&server->sh_case_buf->base);
+	}
+	server->sh_case_buf = b;
+}
+
+/* The case, desk_draw_shelf with taken taken, drawn into b as
+ * sprite_picture would draw it (g), but only in the device rectangles
+ * r (x, y, w, h each, n of them): the case is opaque, and what lies
+ * outside them is left as it was. Each is drawn into a picture of its own
+ * the size of it, as the whole would be drawn but for where it starts,
+ * and copied in: drawn under a clip instead, pixman took other ways
+ * through some of it and a few pixels came out a step or two off
+ * (tests/redronin, 2026-11-27). */
+static void sh_case_patch(struct desk_buf *b, const struct desk_press_still *g, int taken,
+	const int (*r)[4], int n)
+{
+	for (int i = 0; i < n; i++) {
+		int rx = r[i][0] < 0 ? 0 : r[i][0], ry = r[i][1] < 0 ? 0 : r[i][1];
+		int rx1 = r[i][0] + r[i][2], ry1 = r[i][1] + r[i][3];
+		rx1 = rx1 > g->bw ? g->bw : rx1;
+		ry1 = ry1 > g->bh ? g->bh : ry1;
+		if (rx1 <= rx || ry1 <= ry) {
+			continue;
+		}
+		cairo_surface_t *part = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, rx1 - rx,
+			ry1 - ry);
+		cairo_t *pc = cairo_create(part);
+		cairo_translate(pc, -g->x0 - rx, -g->y0 - ry);
+		cairo_scale(pc, g->fx, g->fy);
+		desk_draw_shelf(pc, g->w, g->h, -1, 0.0, taken);
+		cairo_destroy(pc);
+		cairo_surface_flush(part);
+		cairo_t *cr = b->cr;
+		cairo_save(cr);
+		cairo_identity_matrix(cr);
+		cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+		cairo_set_source_surface(cr, part, rx, ry);
+		cairo_rectangle(cr, rx, ry, rx1 - rx, ry1 - ry);
+		cairo_fill(cr);
+		cairo_restore(cr);
+		cairo_surface_destroy(part);
+	}
+}
+
+/* Taking a binder or the book off the shelf drew the whole case again
+ * without it, on the click: 25 to 75 ms at 1920x1080 and more at
+ * 2560x1440 (2026-11-27), the first frame of it coming off, and as much
+ * again putting it back. All that changes is where it stood: the case
+ * up is copied and drawn again only there -- the box of its own pixels
+ * and what the mask over them spreads to (desk_shelf_thing_box) -- for the
+ * case as it is with taken taken, the same pixels (DESK_CASE_CHECK=1
+ * draws it whole as well and says how many differ). False: it has to be
+ * drawn whole. */
+static bool sh_case_derive(struct desk_server *server, uint64_t key, unsigned gen, int taken)
+{
+	struct desk_sprite *sp = &server->sh_sprite[SH_CASE];
+	unsigned dress = shelf_dress_today();
+	if (!sp->drawn || sp->empty || !sp->node || !server->sh_case_buf || server->sh_case_gen != gen
+		|| server->sh_case_dress != dress || server->sh_case_taken == taken
+		|| (server->sprite_shrink > 0.0 && server->sprite_shrink < 1.0)) {
+		return false;
+	}
+	double full[4] = { 0.0, 0.0, (double)server->desk_w, (double)server->desk_h };
+	struct desk_press_still g;
+	struct desk_buf *old = server->sh_case_buf;
+	if (!sprite_geom(server, full, 0.0, &g) || old->base.width != g.bw
+		|| old->base.height != g.bh || sp->ox != g.ox || sp->oy != g.oy) {
+		return false;
+	}
+	int r[2][4], n = 0;
+	int things[2] = { server->sh_case_taken, taken };
+	for (int i = 0; i < 2; i++) {
+		double box[4];
+		if (things[i] < 0) {
+			continue;
+		}
+		if (!desk_shelf_thing_box(server->desk_w, server->desk_h, things[i], box)) {
+			return false;
+		}
+		int x0 = (int)floor(box[0] * g.fx) - g.x0 - 2, y0 = (int)floor(box[1] * g.fy) - g.y0 - 2;
+		int x1 = (int)ceil((box[0] + box[2]) * g.fx) - g.x0 + 2;
+		int y1 = (int)ceil((box[1] + box[3]) * g.fy) - g.y0 + 2;
+		r[n][0] = x0;
+		r[n][1] = y0;
+		r[n][2] = x1 - x0;
+		r[n][3] = y1 - y0;
+		n++;
+	}
+	cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, g.bw, g.bh);
+	cairo_surface_flush(old->surface);
+	int st = cairo_image_surface_get_stride(s);
+	if (st != cairo_image_surface_get_stride(old->surface)) {
+		cairo_surface_destroy(s);
+		return false;
+	}
+	memcpy(cairo_image_surface_get_data(s), cairo_image_surface_get_data(old->surface),
+		(size_t)st * g.bh);
+	cairo_surface_mark_dirty(s);
+	struct desk_buf *b = buf_adopt(s);
+	if (n > 0) {
+		sh_case_patch(b, &g, taken, (const int (*)[4])r, n);
+	}
+	static int check = -1;
+	if (check < 0) {
+		const char *e = getenv("DESK_CASE_CHECK");
+		check = e && *e == '1';
+	}
+	if (check) {
+		struct sh_args a = { server, -1, -1, -1, 0, 0.0, NULL, time(NULL) };
+		a.taken = taken;
+		int x, y, dw, dh, ox, oy;
+		struct desk_buf *w = sprite_picture(server, full, sh_case_draw, &a, &x, &y, &dw, &dh,
+			&ox, &oy);
+		cairo_surface_flush(w->surface);
+		cairo_surface_flush(b->surface);
+		long diff = 0;
+		int dx0 = g.bw, dy0 = g.bh, dx1 = -1, dy1 = -1, dmax = 0;
+		const unsigned char *pa = cairo_image_surface_get_data(w->surface);
+		const unsigned char *pb = cairo_image_surface_get_data(b->surface);
+		for (int y = 0; y < g.bh; y++) {
+			for (int x = 0; x < g.bw; x++) {
+				const unsigned char *qa = pa + (size_t)y * st + x * 4, *qb = pb + (size_t)y * st + x * 4;
+				if (memcmp(qa, qb, 4) != 0) {
+					diff++;
+					dx0 = x < dx0 ? x : dx0;
+					dy0 = y < dy0 ? y : dy0;
+					dx1 = x > dx1 ? x : dx1;
+					dy1 = y > dy1 ? y : dy1;
+					for (int c = 0; c < 4; c++) {
+						int d = abs(qa[c] - qb[c]);
+						dmax = d > dmax ? d : dmax;
+					}
+				}
+			}
+		}
+		wlr_log(WLR_INFO, "case check: taken %d from %d, %ld pixels differ (in %d,%d-%d,%d, "
+			"by up to %d; drawn again in %d,%d %dx%d)", taken, server->sh_case_taken, diff,
+			dx0, dy0, dx1, dy1, dmax, n ? r[0][0] : 0, n ? r[0][1] : 0, n ? r[0][2] : 0,
+			n ? r[0][3] : 0);
+		wlr_buffer_drop(&w->base);
+	}
+	sp->key = key;
+	sh_case_keep(server, b);
+	scene_put(&sp->node, server->sh_layer[SH_CASE], b, g.x, g.y, NULL);
+	wlr_scene_buffer_set_dest_size(sp->node, g.dw, g.dh);
+	wlr_scene_node_set_enabled(&sp->node->node, true);
+	sp->x = g.x;
+	sp->y = g.y;
+	sp->dw = g.dw;
+	sp->dh = g.dh;
+	sp->ox = g.ox;
+	sp->oy = g.oy;
+	sp->bw = g.bw;
+	sp->bh = g.bh;
+	server->sh_case_taken = taken;
+	return true;
+}
+
+/* After the programs have changed, with the bookcase down: the labels
+ * printed again (desk_shelf_base_step) and the case drawn again, a step
+ * a frame, each of them a few ms, so that the bookcase opens on them
+ * rather than drawing them then and there -- 67 to 107 ms in one frame
+ * (review, 2026-11-27). Put up as it opens (sh_case_from_ahead). */
+#define CASE_AHEAD_MS 3.0
+
+static bool locked(const struct desk_server *server);
+
+static int case_ahead_tick(void *data)
+{
+	struct desk_server *server = data;
+	int w = server->desk_w, h = server->desk_h;
+	if (shelf_up(server) || w < 8 || h < 8 || !server->icons_shown || locked(server)) {
+		/* opened meanwhile: what is left of it is drawn as it opens */
+		return 0;
+	}
+	double t0 = monotonic_sec();
+	/* the labels: on the press's thread when there is one, waited for */
+	if (desk_press_fd() >= 0 ? desk_shelf_base_ahead(w, h) : desk_shelf_base_step(w, h)) {
+		wl_event_source_timer_update(server->case_ahead, desk_press_fd() >= 0 ? 16 : 8);
+		return 0;
+	}
+	const struct desk_app_list *l = desk_apps_acquire();
+	unsigned gen = l->generation;
+	desk_apps_release(l);
+	uint64_t key = sh_case_key(gen, -1);
+	unsigned room = desk_view_room(w, h, DESK_VIEW_SHELF);
+	double full[4] = { 0.0, 0.0, (double)w, (double)h };
+	struct desk_press_still g;
+	if (!sprite_geom(server, full, 0.0, &g)) {
+		return 0;
+	}
+	struct desk_sprite *sp = &server->sh_sprite[SH_CASE];
+	if (sp->drawn && sp->key == key && server->sh_w == w && server->sh_h == h
+		&& server->sh_room == room) {
+		server->case_ahead_gen = gen;   /* up as it is already */
+		return 0;
+	}
+	if (!server->sh_case_next.buf || server->sh_case_next.key != key
+		|| server->sh_case_next.w != w || server->sh_case_next.h != h
+		|| server->sh_case_next.room != room) {
+		sh_case_next_drop(server);
+		server->sh_case_next.buf = buf_adopt(cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+			g.bw, g.bh));
+		server->sh_case_next.key = key;
+		server->sh_case_next.w = w;
+		server->sh_case_next.h = h;
+		server->sh_case_next.room = room;
+		server->sh_case_next.x = g.x;
+		server->sh_case_next.y = g.y;
+		server->sh_case_next.dw = g.dw;
+		server->sh_case_next.dh = g.dh;
+		server->sh_case_next.ox = g.ox;
+		server->sh_case_next.oy = g.oy;
+		server->sh_case_next.rows = 0;
+	}
+	int band = g.bh / 24 + 1;
+	while (server->sh_case_next.rows < g.bh
+		&& (monotonic_sec() - t0) * 1000.0 < CASE_AHEAD_MS) {
+		int r[1][4] = { { 0, server->sh_case_next.rows, g.bw, band } };
+		sh_case_patch(server->sh_case_next.buf, &g, -1, (const int (*)[4])r, 1);
+		server->sh_case_next.rows += band;
+	}
+	if (server->sh_case_next.rows < g.bh) {
+		wl_event_source_timer_update(server->case_ahead, 8);
+		return 0;
+	}
+	cairo_surface_flush(server->sh_case_next.buf->surface);
+	server->case_ahead_gen = gen;
+	return 0;
+}
+
+/* asked once a round of the tick, with the bookcase down */
+static void case_ahead_ask(struct desk_server *server)
+{
+	if (shelf_up(server) || !server->icons_shown || server->boot_on) {
+		return;
+	}
+	const struct desk_app_list *l = desk_apps_acquire();
+	unsigned gen = l->generation;
+	desk_apps_release(l);
+	if (gen == server->case_ahead_gen) {
+		return;
+	}
+	if (!server->case_ahead) {
+		server->case_ahead = wl_event_loop_add_timer(
+			wl_display_get_event_loop(server->wl_display), case_ahead_tick, server);
+	}
+	if (server->case_ahead) {
+		wl_event_source_timer_update(server->case_ahead, 1);
+	}
+}
+/* ---- end rr/shelf-perf ---- */
+
 static void sh_put(struct desk_server *server, int k, uint64_t key, bool force,
 	const double *box, sprite_fn fn, void *args)
 {
@@ -4367,12 +4970,22 @@ static void paint_shelf_body(struct desk_server *server)
 		desk_apps_release(l);
 		double full[4] = { 0.0, 0.0, (double)w, (double)h };
 
-		unsigned dc = shelf_dress_today();
-		uint64_t key = 14695981039346656037ull;
-		key = key_add(key, &gen, sizeof gen);
-		key = key_add(key, &a.taken, sizeof a.taken);
-		key = key_add(key, &dc, sizeof dc);
-		sh_put(server, SH_CASE, key, force, full, sh_case_draw, &a);
+		uint64_t key = sh_case_key(gen, a.taken);   /* rr/shelf-perf: shared with case_ahead_tick */
+		struct desk_sprite *csp = &server->sh_sprite[SH_CASE];
+		if (!force && csp->drawn && csp->key == key) {
+			sh_put(server, SH_CASE, key, force, full, sh_case_draw, &a);   /* shown as it is */
+		} else if (!force && sh_case_from_ahead(server, key)) {
+			/* rr/shelf-perf: drawn ahead */
+		} else if (!force && sh_case_derive(server, key, gen, a.taken)) {
+			/* rr/shelf-perf: drawn again only where it changed */
+		} else {
+			sh_case_full(server, key, &a);
+		}
+		/* rr/shelf-perf: what the case up was drawn for */
+		server->sh_case_taken = a.taken;
+		server->sh_case_gen = gen;
+		server->sh_case_dress = shelf_dress_today();
+		sh_case_next_drop(server);
 
 		double box[4];
 		if (a.hover >= 0 && a.ht > 0.004 && desk_shelf_hover_box(w, h, a.hover, box)) {
@@ -4385,9 +4998,18 @@ static void paint_shelf_body(struct desk_server *server)
 		}
 
 		int slot = SH_GADGET0;
+		/* rr/shelf-perf: the book held open, at rest, hides the gadgets
+		 * behind it -- the clock's seconds were drawn ten times a second
+		 * for nobody; they are drawn again when it moves off them */
+		bool book_hides = a.taken == DESK_SHELF_BOOK && server->binder_t >= 0.999
+			&& !server->binder_moving && !server->binder_putback;
 		for (int i = 0; i < DESK_GADGET_COUNT && slot <= SH_GADGET2; i++) {
 			double gb[4];
 			if (!desk_shelf_gadget_box(w, h, i, gb)) {
+				continue;
+			}
+			if (book_hides && server->sh_sprite[slot].drawn && desk_book_covers(w, h, gb)) {
+				slot++;   /* rr/shelf-perf: left as it was, under the book */
 				continue;
 			}
 			a.gadget = i;
@@ -4422,6 +5044,7 @@ static void paint_shelf_body(struct desk_server *server)
 			double lb[4];
 			bool leaf = false, book = false;
 			struct desk_book_look book_still;
+			bool still_small = false;   /* rr/shelf-perf: drawn smaller, in motion */
 			if (server->shelf_binder == DESK_SHELF_BOOK) {
 				/* and what is written in it, and what the pointer is on;
 				 * the leaf going over apart, under it the book still
@@ -4441,21 +5064,45 @@ static void paint_shelf_body(struct desk_server *server)
 			if (book) {
 				/* opening and shutting, drawn smaller as the binder is (2026-11-12: ALL APPS
 				 * opening drew 35 ms a frame on a Surface Pro's screen at High) */
-				double shrink = server->binder_moving ? motion_res() : 1.0;
+				/* (rr/shelf-perf: landed, it is the still at rest, whole --
+				 * the one printed ahead -- on the last frames of the move too) */
+				double shrink = server->binder_moving && book_still.open_t < 0.999
+					? motion_res_for(server, MOTION_BOOK) : 1.0;   /* rr/shelf-perf */
+				/* rr/shelf-perf: and the book under a leaf going over, while
+				 * it goes -- spreads gone through at a flick of the wheel
+				 * were a whole still each, 25 to 65 ms (2026-11-27); at
+				 * rest it is drawn whole again, or found drawn ahead */
+				bool opening = server->binder_moving && book_still.open_t < 0.999;
+				int kind = opening ? MOTION_BOOK : MOTION_STILL;
+				if (!opening && server->binder_pos_moving) {
+					/* whole, or half: two sizes kept (draw.c book_base) */
+					shrink = fmin(motion_res(), motion_res_for(server, MOTION_STILL));
+					shrink = shrink < 1.0 ? 0.5 : 1.0;
+				}
+				still_small = shrink < 1.0;
 				uint64_t sk = shrink < 1.0 ? key_add(bk, &shrink, sizeof shrink) : bk;
 				server->sprite_shrink = shrink;
+				double m0 = real_sec();
 				book_still_put(server, sk, force, bb, &book_still);
+				double ms = (real_sec() - m0) * 1000.0;
+				if (opening || (server->binder_pos_moving && ms > 1.0)) {
+					motion_cost(server, kind, shrink, ms);
+				}
 				server->sprite_shrink = 1.0;
 			} else {
 				/* coming off the shelf, turning its sheets, going back: drawn smaller
 				 * while it moves, as a sheet folding is (motion_res; whole at High and
 				 * above), and whole again at rest (2026-11-11, the owner: the bookcase's
 				 * sheets a little heavy -- 30 frames a second at Medium) */
-				double shrink = server->binder_moving || server->binder_pos_moving
-					? motion_res() : 1.0;
+				bool moving = server->binder_moving || server->binder_pos_moving;
+				double shrink = moving ? motion_res_for(server, MOTION_BINDER) : 1.0;
 				bk = key_add(bk, &shrink, sizeof shrink);
 				server->sprite_shrink = shrink;
+				double m0 = real_sec();
 				sh_put(server, SH_BINDER, bk, force, bb, sh_binder_draw, &a);
+				if (moving) {   /* rr/shelf-perf */
+					motion_cost(server, MOTION_BINDER, shrink, (real_sec() - m0) * 1000.0);
+				}
 				server->sprite_shrink = 1.0;
 			}
 			sh_binder_follow(server);
@@ -4465,7 +5112,9 @@ static void paint_shelf_body(struct desk_server *server)
 			book_look_hot(server, &hot);
 			for (int part = 0; part < 2; part++) {
 				double hb[4];
-				if (book && desk_book_hot_box(w, h, &hot, part, hb)) {
+				/* (rr/shelf-perf: not over a still drawn smaller, whose
+				 * pixels it would not line up with -- sprite_paint_on) */
+				if (book && !still_small && desk_book_hot_box(w, h, &hot, part, hb)) {
 					uint64_t hk = key_add(bk, &part, sizeof part);
 					hk = key_add(hk, &hot.hover, sizeof hot.hover);
 					hk = key_add(hk, &hot.hover_tab, sizeof hot.hover_tab);
@@ -4479,10 +5128,12 @@ static void paint_shelf_body(struct desk_server *server)
 			}
 			if (leaf) {
 				/* the leaf going over is only ever moving */
-				double shrink = motion_res();
+				double shrink = motion_res_for(server, MOTION_LEAF);   /* rr/shelf-perf */
 				server->sprite_shrink = shrink;
+				double m0 = real_sec();
 				sh_put(server, SH_LEAF, key_add(lkey, &shrink, sizeof shrink), force, lb,
 					sh_leaf_draw, &a);
+				motion_cost(server, MOTION_LEAF, shrink, (real_sec() - m0) * 1000.0);
 				server->sprite_shrink = 1.0;
 			} else {
 				sh_hide(server, SH_LEAF);
@@ -4787,9 +5438,124 @@ static void hover_tick(struct desk_server *server)
  * the pointer on the shelf, so taking it down does not stop to print them
  * all at once; and, with one open and at rest, the next ones a turn will
  * bring in either way. */
+/* ---- rr/shelf-perf: what is done ahead waits for the hand to rest ----
+ * Printing ahead is a picture drawn whole on the compositor's thread -- a
+ * sheet 5 to 50 ms, the book's pictures for taking it down 100 ms each,
+ * a still of the book 30 -- and done on every frame the pointer went over
+ * the shelf, it was the frame the hand saw stop (2026-11-26: the row of
+ * binders gone over at 40 frames a second). It is done once the hand has
+ * rested a moment, which is when it is wanted next. */
+#define AHEAD_REST_S 0.20
+#define AHEAD_LONG_REST_S 0.60   /* for what is not under the hand */
+
+static bool hand_resting(const struct desk_server *server)
+{
+	return real_sec() - server->idle_at >= AHEAD_REST_S;
+}
+/* ---- end rr/shelf-perf ---- */
+
+/* ---- rr/shelf-perf: the book as it will lie open, printed ahead ----
+ * The last frame of taking the book down was the still of it lying open,
+ * drawn then and there: 70 to 190 ms at 1920x1080 (2026-11-27, sampled),
+ * the frame the eye is on as it lands. With the hand resting on the shelf
+ * and the pictures for taking it down already printed, that still is
+ * printed ahead and kept (book_kept), as book_ahead keeps the next turn's:
+ * the look the book will have the moment it lands -- shut search line,
+ * first spread, nothing under the hand -- set for the drawing and put back
+ * after it. False when there was nothing to do. */
+static bool book_open_ahead(struct desk_server *server)
+{
+	if (server->shelf_binder >= 0 || server->take.base >= 0
+		|| (server->sprite_shrink > 0.0 && server->sprite_shrink < 1.0)) {
+		return false;
+	}
+	int was_binder = server->shelf_binder, was_sel = server->binder_sel;
+	int was_caret = server->book_caret, was_bsel = server->book_sel, was_tab = server->book_tab;
+	double was_t = server->binder_t, was_pos = server->binder_pos, was_to = server->binder_pos_to;
+	bool was_flag = server->book_flag;
+	char was_q[sizeof server->book_q];
+	memcpy(was_q, server->book_q, sizeof was_q);
+	/* as binder_open and book_begin leave it */
+	server->shelf_binder = DESK_SHELF_BOOK;
+	server->binder_t = 1.0;
+	server->binder_pos = 0.0;
+	server->binder_pos_to = 0.0;
+	server->binder_sel = -1;
+	server->book_q[0] = '\0';
+	server->book_caret = 0;
+	server->book_sel = -1;
+	server->book_tab = -1;
+	server->book_flag = false;
+	struct desk_book_look lk;
+	book_look_still(server, &lk);
+	uint64_t key = book_still_key(server, &lk);
+	bool did = false;
+	if (!book_kept_find(server, key) && !desk_press_has(key)) {
+		double box[4];
+		desk_book_box(server->desk_w, server->desk_h, &lk, box);
+		struct desk_press_still job;
+		memset(&job, 0, sizeof job);
+		job.key = key;
+		job.lk = lk;
+		if (desk_press_fd() >= 0) {
+			/* rr/shelf-perf: on the press's thread */
+			if (sprite_geom(server, box, 0.0, &job)) {
+				desk_press_still(&job);
+			}
+		} else {
+			int x, y, dw, dh, ox, oy;
+			struct desk_buf *b = sprite_picture(server, box, sh_book_still_draw, &lk, &x, &y,
+				&dw, &dh, &ox, &oy);
+			if (b) {
+				book_kept_keep(server, key, b, x, y, dw, dh, ox, oy);
+				wlr_buffer_drop(&b->base);
+			}
+			did = true;
+		}
+	}
+	server->shelf_binder = was_binder;
+	server->binder_t = was_t;
+	server->binder_pos = was_pos;
+	server->binder_pos_to = was_to;
+	server->binder_sel = was_sel;
+	memcpy(server->book_q, was_q, sizeof was_q);
+	server->book_caret = was_caret;
+	server->book_sel = was_bsel;
+	server->book_tab = was_tab;
+	server->book_flag = was_flag;
+	return did;
+}
+/* ---- end rr/shelf-perf ---- */
+
 static void binder_warm_tick(struct desk_server *server)
 {
+	if (server->shelf_t < 0.70 || server->shelf_binder >= 0) {
+		server->press_warm_key = 0;   /* rr/shelf-perf: asked again when it is back up */
+	}
 	if (server->shelf_t < 0.70) {
+		return;
+	}
+	/* rr/shelf-perf: with a press (book-press.c), the book of every
+	 * program is printed ahead on its thread as soon as the bookcase is
+	 * up -- the pictures it comes down from, its covers, the still of it
+	 * lying open -- and costs this thread nothing; the hand need not have
+	 * rested first */
+	bool press = desk_press_fd() >= 0;
+	if (press && server->shelf_binder < 0 && !server->shelf_moving) {
+		const struct desk_app_list *al = desk_apps_acquire();
+		unsigned gen = al->generation;
+		desk_apps_release(al);
+		uint64_t wk = key_add(14695981039346656037ull, &gen, sizeof gen);
+		int wh[3] = { server->desk_w, server->desk_h, (int)desk_gfx_level() };
+		wk = key_add(wk, wh, sizeof wh);
+		if (wk != server->press_warm_key) {
+			server->press_warm_key = wk;
+			desk_press_warm(server->desk_w, server->desk_h);
+		}
+		book_open_ahead(server);
+	}
+	if (!hand_resting(server)) {
+		/* rr/shelf-perf: the tick of the open shelf asks again */
 		return;
 	}
 	int shelf = server->shelf_binder;
@@ -4800,8 +5566,16 @@ static void binder_warm_tick(struct desk_server *server)
 	} else if (server->binder_pos_moving || server->binder_moving) {
 		return;
 	}
+	if (server->shelf_moving) {
+		return;   /* rr/shelf-perf: not while the bookcase comes or goes */
+	}
 	if (shelf == DESK_SHELF_BOOK && server->shelf_binder < 0) {
-		if (desk_book_warm(server->desk_w, server->desk_h)) {
+		if (press) {
+			return;   /* rr/shelf-perf: on the press's thread */
+		}
+		if (desk_book_warm(server->desk_w, server->desk_h)
+			|| desk_book_base_warm(server->desk_w, server->desk_h)
+			|| book_open_ahead(server)) {   /* rr/shelf-perf */
 			server_schedule_frames(server);
 		}
 		return;
@@ -4815,6 +5589,16 @@ static void binder_warm_tick(struct desk_server *server)
 	 * taken down and opened */
 	if (desk_shelf_is_binder(shelf) && server->shelf_binder < 0
 		&& desk_binder_anim_warm(server->desk_w, server->desk_h, shelf)) {
+		server_schedule_frames(server);
+		return;
+	}
+	/* rr/shelf-perf: and with nothing left for what the hand is on, the
+	 * book of every program's, which is what is taken down most -- once
+	 * the hand has been still a while: some of it is 100 ms in one go */
+	if (!press && server->shelf_binder < 0 && real_sec() - server->idle_at >= AHEAD_LONG_REST_S
+		&& (desk_book_warm(server->desk_w, server->desk_h)
+			|| desk_book_base_warm(server->desk_w, server->desk_h)
+			|| book_open_ahead(server))) {
 		server_schedule_frames(server);
 	}
 }
@@ -8597,6 +9381,7 @@ static bool agd_press(struct desk_server *server, double x, double y, uint32_t b
 	return true;
 }
 
+
 static void shelf_toggle(struct desk_server *server)
 {
 	/* whatever was pulled out from under the Control Panel goes back */
@@ -8644,6 +9429,11 @@ static void shelf_toggle(struct desk_server *server)
 	}
 	server->shelf_dur = 0.80 * span;
 	server->shelf_moving = 1;
+	if (server->shelf_to < 0.5) {
+		/* rr/shelf-perf: what is over the desk, as it is now, before the
+		 * desk comes back into view (desktop_tick left it while hidden) */
+		desktop_tick(server);
+	}
 	/* You shut the drawer before you sit up. The film is traced with it
 	 * shut, so this is also what makes the first frame match the desk. */
 	if (server->shelf_to > 0.5 && server->drawer_t > 0.004) {
@@ -19694,9 +20484,18 @@ static void overlay_update(struct desk_server *server, bool force)
 	int unread = post_unread();
 	for (int i = 0; i < DESK_OVL_COUNT; i++) {
 		uint64_t key = desk_overlay_key(i, now, unread);
-		if (!force && server->ovl[i].drawn && key == server->ovl[i].key) {
+		/* ---- rr/shelf-perf: nothing, drawn once for its key, is not drawn again ----
+		 * A thing with nothing to show -- no mat on the desk -- was not
+		 * 'drawn', and so was drawn again on every round: for one with
+		 * no box of its own a picture the size of the screen, painted and
+		 * searched pixel by pixel for anything in it, ten times a second
+		 * while the bookcase was up (2026-11-27, sampled: a seventh of
+		 * all the desk's thread did in a session at the bookcase). */
+		if (!force && (server->ovl[i].drawn || server->ovl[i].empty)
+			&& key == server->ovl[i].key) {
 			continue;
 		}
+		/* ---- end rr/shelf-perf ---- */
 		server->ovl[i].key = key;
 		sprite_draw(server, i, now, unread);
 	}
@@ -19804,8 +20603,23 @@ static void desktop_tick_body(struct desk_server *server)
 	overlay_update(server, false);
 }
 
+/* rr/shelf-perf: the desk out of sight behind the bookcase, at rest --
+ * what is over it is drawn as it is when the bookcase starts to go down */
+static bool desk_behind_shelf(const struct desk_server *server)
+{
+	return server->shelf_t >= 0.999 && !server->shelf_moving && server->shelf_to > 0.5;
+}
+
 static void desktop_tick(struct desk_server *server)
 {
+	/* ---- rr/shelf-perf: not while the bookcase hides the desk ----
+	 * The clock on the desk was drawn again every second under the
+	 * bookcase, 15 to 30 ms each time (2026-11-27, sampled); it is drawn
+	 * as it is when the bookcase starts to go down (shelf_go). */
+	if (desk_behind_shelf(server)) {
+		return;
+	}
+	/* ---- end rr/shelf-perf ---- */
 	prof_begin(PROF_DESK);
 	desktop_tick_body(server);
 	prof_end();
@@ -20049,7 +20863,12 @@ static void views_prewarm(struct desk_server *server)
 		server->sh_w = w;
 		server->sh_h = h;
 		server->sh_room = room;
-		sh_put(server, SH_CASE, key, force, full, sh_case_draw, &a);
+		/* rr/shelf-perf: kept by its pixels, for sh_case_derive */
+		struct desk_sprite *csp = &server->sh_sprite[SH_CASE];
+		if (force || !csp->drawn || csp->key != key) {
+			sh_case_full(server, key, &a);
+		}
+		(void)full;
 		break;
 	}
 	case 3:
@@ -20105,7 +20924,7 @@ static void views_prewarm(struct desk_server *server)
 static void clock_repaint(struct desk_server *server)
 {
 	struct desk_sprite *sp = &server->ovl[DESK_OVL_CLOCK];
-	if (!server->ovl_placed) {
+	if (!server->ovl_placed || desk_behind_shelf(server)) {   /* rr/shelf-perf */
 		return;
 	}
 	time_t now = time(NULL);
@@ -22804,6 +23623,7 @@ static int tick_cb(void *data)
 	tick_chore(server, "the views made ahead", views_prewarm);
 	tick_chore(server, "the door's films", lock_films);
 	tick_chore(server, "the clock", clock_tick);
+	tick_chore(server, "the case drawn ahead", case_ahead_ask);   /* rr/shelf-perf */
 	tick_chore(server, "the blank sheets", base_timeouts);
 	tick_chore(server, "the settings", shell_conf_poll);
 	tick_chore(server, "the mat's pictures", mat_papers_poll);
@@ -22820,8 +23640,11 @@ static int tick_cb(void *data)
 		double t0 = monotonic_sec();
 		paint_shelf(server);
 		server_schedule_frames(server);
-		/* the book's stills for the next turn, while it lies still */
-		book_ahead(server);
+		/* the book's stills for the next turn, while it lies still --
+		 * and the hand on it does (rr/shelf-perf) */
+		if (desk_press_fd() >= 0 || hand_resting(server)) {   /* rr/shelf-perf */
+			book_ahead(server);
+		}
 		double ms = (monotonic_sec() - t0) * 1000.0;
 		if (ms > server->tick_worst_ms) {
 			server->tick_worst_ms = ms;
@@ -26906,6 +27729,55 @@ static void launcher_open(struct desk_server *server)
 	}
 }
 
+/* rr/shelf-perf: the test-only click and scroll actions hand these a made-up event */
+static void pointer_button(struct desk_server *server, struct wlr_pointer_button_event *event);
+static void pointer_axis(struct desk_server *server, struct wlr_pointer_axis_event *event);
+
+/* ---- rr/shelf-perf: test-only, a click and a wheel where the pointer is
+ * (desk-ctl's "do click", "do scroll 15": tile_test_action_parse) ---- */
+static bool tile_test_do(struct desk_server *server, const struct tile_action *a, char *why,
+	size_t whyn)
+{
+	if (why && whyn) {
+		why[0] = '\0';
+	}
+	if (locked(server) || console_dying(server)) {
+		if (why && whyn) {
+			snprintf(why, whyn, "the desk is locked");
+		}
+		return false;
+	}
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	uint32_t now = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+	if (a->act == TILE_ACT_TEST_CLICK) {
+		struct wlr_pointer_button_event ev = {
+			.time_msec = now,
+			.button = a->arg ? BTN_RIGHT : BTN_LEFT,
+			.state = WL_POINTER_BUTTON_STATE_PRESSED,
+		};
+		pointer_button(server, &ev);
+		ev.state = WL_POINTER_BUTTON_STATE_RELEASED;
+		ev.time_msec += 40;
+		pointer_button(server, &ev);
+		return true;
+	}
+	if (a->act == TILE_ACT_TEST_SCROLL) {
+		struct wlr_pointer_axis_event ev = {
+			.time_msec = now,
+			.source = WL_POINTER_AXIS_SOURCE_WHEEL,
+			.orientation = WL_POINTER_AXIS_VERTICAL_SCROLL,
+			.relative_direction = WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL,
+			.delta = a->num,
+			.delta_discrete = (int32_t)lround(a->num / 15.0 * 120.0),
+		};
+		pointer_axis(server, &ev);
+		return true;
+	}
+	return false;
+}
+/* ---- end rr/shelf-perf ---- */
+
 static bool tile_do(struct desk_server *server, const struct tile_action *a, char *why,
 	size_t whyn)
 {
@@ -27058,6 +27930,7 @@ static bool tile_do(struct desk_server *server, const struct tile_action *a, cha
 		wlr_cursor_warp(server->cursor, NULL, a->num, a->num2);
 		struct timespec ts;
 		clock_gettime(CLOCK_MONOTONIC, &ts);
+		server->idle_at = real_sec();   /* rr/shelf-perf: a hand moving, as input_seen has it */
 		process_cursor_motion(server, (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000));
 		ok = true;
 		break;
@@ -27359,9 +28232,12 @@ static int ctl_readable(int fd, uint32_t mask, void *data)
 	} else if (!strncmp(cmd, "do ", 3)) {
 		struct tile_action a;
 		char why[200];
-		if (!tile_action_parse(cmd + 3, &a, why, sizeof why)) {
+		/* rr/shelf-perf: the test-only actions, here and nowhere else */
+		int test = tile_test_action_parse(cmd + 3, &a, why, sizeof why);
+		if (test < 0 || (!test && !tile_action_parse(cmd + 3, &a, why, sizeof why))) {
 			fprintf(f, "error: %s\n", why);
-		} else if (!tile_do(c->server, &a, why, sizeof why)) {
+		} else if (test ? !tile_test_do(c->server, &a, why, sizeof why)
+			: !tile_do(c->server, &a, why, sizeof why)) {
 			fprintf(f, "error: %s\n", why[0] ? why : "it could not be done");
 		} else {
 			fprintf(f, "ok\n");
@@ -28089,10 +28965,16 @@ static int lock_open_view(const struct desk_server *server, int from)
  * painter makes them again when it is not (the hour, the weather, the
  * screen, the level). Not while a move is under way: its film is in use. */
 #define LOCK_FILMS_AFTER_S 60.0   /* after the lamp is up, before the door is filmed ahead */
+#define LOCK_FILMS_REST_S 2.0     /* rr/shelf-perf: the hand still that long, unlocked */
+
+static void lock_snap_begin(struct desk_server *server, unsigned moves);
 
 static void lock_films(struct desk_server *server)
 {
 	int w = server->desk_w, h = server->desk_h;
+	if (server->lock_snap) {
+		return;   /* rr/shelf-perf: the room for it being drawn (lock_snap_tick) */
+	}
 	if (desk_gfx_level() < DESK_GFX_MEDIUM || !server->icons_shown || w < 8 || h < 8) {
 		if (server->lock_films_asked != -1) {
 			desk_lock_films(w, h, NULL, 0);
@@ -28107,6 +28989,17 @@ static void lock_films(struct desk_server *server)
 			|| monotonic_sec() - server->lamp_up_at < LOCK_FILMS_AFTER_S)) {
 		return;
 	}
+	/* ---- rr/shelf-perf: and not while somebody is at work ----
+	 * Asked again for a door that has changed (the hour, the weather, the
+	 * screen), the board is painted and the room it opens on drawn on this
+	 * thread for the film to be made from: 130 to 280 ms in one go on a big
+	 * screen (2026-11-26, the owner's log), a frame of the bookcase that
+	 * stood still while a book was being read. Unlocked, it waits for the
+	 * hand to have rested a while. */
+	if (!locked(server) && real_sec() - server->idle_at < LOCK_FILMS_REST_S) {
+		return;
+	}
+	/* ---- end rr/shelf-perf ---- */
 	if (locked(server) && (server->lock_walk || server->lock_leaving || server->lock_film
 			|| server->lock_phase != LOCK_SHUT || server->lock_check_at > 0.0
 			|| server->lock_fail_at > 0.0)) {
@@ -28142,6 +29035,14 @@ static void lock_films(struct desk_server *server)
 	lk.inside_view = view;
 	desk_occasion_mood(&lk.mood);
 	if (desk_lock_films(w, h, &lk, moves) && view >= 0) {
+		/* ---- rr/shelf-perf: the bookcase, unlocked, drawn a band a frame ----
+		 * drawn in one go, it was 40 to 90 ms of this thread every time the
+		 * door changed (the hour), the screen standing still meanwhile */
+		if (view == DESK_VIEW_SHELF && !locked(server)) {
+			lock_snap_begin(server, moves);
+			return;
+		}
+		/* ---- end rr/shelf-perf ---- */
 		/* the room it opens on, as it is now: wanted only when a film of
 		 * it is to be made */
 		lk.inside = view == DESK_VIEW_CONSOLE ? lock_snap_console(server)
@@ -28150,6 +29051,82 @@ static void lock_films(struct desk_server *server)
 		cairo_surface_destroy(lk.inside);
 	}
 }
+
+/* ---- rr/shelf-perf: lock_snap_shelf, a band at a time ---- */
+#define LOCK_SNAP_MS 3.0
+
+static int lock_snap_tick(void *data)
+{
+	struct desk_server *server = data;
+	int w = server->desk_w, h = server->desk_h;
+	if (!server->lock_snap || locked(server) || w != server->lock_snap_w
+		|| h != server->lock_snap_h || server->shelf_binder != server->lock_snap_taken) {
+		/* the door or the room is another now: asked again (lock_films) */
+		if (server->lock_snap) {
+			cairo_surface_destroy(server->lock_snap);
+			server->lock_snap = NULL;
+		}
+		server->lock_films_asked = -1;
+		return 0;
+	}
+	int ow = cairo_image_surface_get_width(server->lock_snap);
+	int oh = cairo_image_surface_get_height(server->lock_snap);
+	int band = oh / 48 + 1;
+	double t0 = monotonic_sec();
+	while (server->lock_snap_rows < oh && (monotonic_sec() - t0) * 1000.0 < LOCK_SNAP_MS) {
+		cairo_t *c = cairo_create(server->lock_snap);
+		cairo_rectangle(c, 0, server->lock_snap_rows, ow, band);
+		cairo_clip(c);
+		cairo_scale(c, (double)ow / w, (double)oh / h);
+		desk_draw_shelf(c, w, h, -1, 0.0, server->lock_snap_taken);
+		desk_draw_shelf_gadgets(c, w, h, server->lock_snap_now);
+		cairo_destroy(c);
+		server->lock_snap_rows += band;
+	}
+	if (server->lock_snap_rows < oh) {
+		wl_event_source_timer_update(server->lock_snap_src, 8);
+		return 0;
+	}
+	cairo_surface_flush(server->lock_snap);
+	lock_who(server);
+	struct desk_lock_look lk;
+	memset(&lk, 0, sizeof lk);
+	lk.name = server->lock_name;
+	lk.picture = server->lock_picture;
+	lk.steady = 1.0 - g_bounce;
+	lk.inside_view = DESK_VIEW_SHELF;
+	desk_occasion_mood(&lk.mood);
+	lk.inside = server->lock_snap;
+	desk_lock_films(w, h, &lk, server->lock_snap_moves);
+	cairo_surface_destroy(server->lock_snap);
+	server->lock_snap = NULL;
+	return 0;
+}
+
+static void lock_snap_begin(struct desk_server *server, unsigned moves)
+{
+	int w = server->desk_w, h = server->desk_h, ow, oh;
+	desk_ambient_size(w, h, &ow, &oh);
+	if (server->lock_snap) {
+		cairo_surface_destroy(server->lock_snap);
+	}
+	shelf_dress_today();
+	server->lock_snap = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ow, oh);
+	server->lock_snap_rows = 0;
+	server->lock_snap_w = w;
+	server->lock_snap_h = h;
+	server->lock_snap_taken = server->shelf_binder;
+	server->lock_snap_moves = moves;
+	server->lock_snap_now = time(NULL);
+	if (!server->lock_snap_src) {
+		server->lock_snap_src = wl_event_loop_add_timer(
+			wl_display_get_event_loop(server->wl_display), lock_snap_tick, server);
+	}
+	if (server->lock_snap_src) {
+		wl_event_source_timer_update(server->lock_snap_src, 1);
+	}
+}
+/* ---- end rr/shelf-perf ---- */
 
 /* Locked. how: at once (logind: the machine may be going to sleep); walking
  * up to the door from a step away; turning to the bookcase first and then
@@ -41200,6 +42177,7 @@ int main(int argc, char **argv)
 			g_trace.f);
 		g_prof.on = true;
 	}
+	desk_sample_start();   /* rr/shelf-perf: DESK_PROFILE_SAMPLE */
 	int lock_fd = desk_claim_session();
 	if (lock_fd == -2) {
 		wlr_log(WLR_ERROR, "DEsk is already running. "
@@ -41333,6 +42311,27 @@ int main(int argc, char **argv)
 		wlr_log(WLR_ERROR, "failed to create renderer");
 		return 1;
 	}
+	/* ---- rr/shelf-perf: the renderer's context left current ----
+	 * wlroots makes its context current for every pass, texture upload and
+	 * texture freed, and puts back what was current before: nothing, so
+	 * each of them ends in an eglMakeCurrent(EGL_NO_CONTEXT). On NVIDIA's
+	 * driver letting go of a context flushes and waits on the GPU -- spun
+	 * on, not slept -- and that wait was half of what the desk's thread did
+	 * with the bookcase open (perf, 2026-11-26: 1801 of 1920 driver samples
+	 * under wlr_egl_restore_context). Left current, what wlroots puts back
+	 * is its own context, which the driver takes as already there. The
+	 * other contexts the desk makes (gpu.c) put back whatever was current,
+	 * so this one again. */
+#ifdef DESK_HAVE_GPU
+	if (wlr_renderer_is_gles2(server.renderer)) {
+		struct wlr_egl *egl = wlr_gles2_renderer_get_egl(server.renderer);
+		if (!eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE,
+				wlr_egl_get_context(egl))) {
+			wlr_log(WLR_INFO, "the renderer's context could not be left current");
+		}
+	}
+#endif
+	/* ---- end rr/shelf-perf ---- */
 	server.soft_render = wlr_renderer_is_pixman(server.renderer);
 	if (server.soft_render) {
 		wlr_log(WLR_INFO, "the screen is put together on the processor (pixman)");
@@ -41771,6 +42770,7 @@ int main(int argc, char **argv)
 	}
 
 	server.tick = wl_event_loop_add_timer(loop, tick_cb, &server);
+	press_hook(&server);   /* rr/shelf-perf */
 	server.clk.timer = wl_event_loop_add_timer(loop, clock_timer_cb, &server);
 	/* the lamps on the clock that say a camera or a microphone is on */
 	desk_camera_watch(loop, clock_changed_cb, &server);
@@ -41858,6 +42858,13 @@ int main(int argc, char **argv)
 		wl_event_source_remove(server.end_timer);
 		server.end_timer = NULL;
 	}
+	/* rr/shelf-perf: the book press ended -- what it prints finished, and
+	 * joined -- before anything it draws with goes */
+	if (server.press_src) {
+		wl_event_source_remove(server.press_src);
+		server.press_src = NULL;
+	}
+	desk_press_stop();
 	/* and the room is not left being traced into exit() */
 	desk_room_stop();
 	render_unpublish();

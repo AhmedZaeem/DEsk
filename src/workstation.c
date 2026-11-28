@@ -506,7 +506,7 @@ static bool inert_key(const char *k)
 }
 
 /* the keys of one config file, every one inert? (false if it cannot be read or listed) */
-static bool config_inert(const char *file)
+static bool config_inert(const char *file, const char *git, const char *path_env)
 {
 	struct stat st;
 	if (lstat(file, &st) != 0) {
@@ -524,16 +524,18 @@ static bool config_inert(const char *file)
 	posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
 	posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
 	posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
+	posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+#endif
 	char *argv[] = { (char *)"git", (char *)"config", (char *)"--file", (char *)file,
 		(char *)"--no-includes", (char *)"--name-only", (char *)"--list", NULL };
 	char e_path[1024];
-	const char *path = getenv("PATH");
-	snprintf(e_path, sizeof e_path, "PATH=%s", path && path[0] ? path : "/usr/local/bin:/usr/bin:/bin");
+	snprintf(e_path, sizeof e_path, "PATH=%s", path_env && path_env[0] ? path_env : "/usr/local/bin:/usr/bin:/bin");
 	char *envp[] = { e_path, (char *)"HOME=/nonexistent", (char *)"LC_ALL=C",
 		(char *)"GIT_CONFIG_NOSYSTEM=1", (char *)"GIT_CONFIG_GLOBAL=/dev/null",
 		(char *)"GIT_TERMINAL_PROMPT=0", NULL };
 	pid_t pid = 0;
-	int e = posix_spawnp(&pid, "git", &fa, NULL, argv, envp);
+	int e = posix_spawn(&pid, git, &fa, NULL, argv, envp);   /* (an absolute path: no search) */
 	posix_spawn_file_actions_destroy(&fa);
 	close(fds[1]);
 	if (e != 0) {
@@ -650,9 +652,36 @@ static bool git_dirs(const char *root, char *gitdir, size_t gn, char *common, si
 	return true;
 }
 
+bool ws_find_program(const char *name, const char *path_env, char *out, size_t n)
+{
+	const char *p = path_env && path_env[0] ? path_env : "/usr/local/bin:/usr/bin:/bin";
+	while (*p) {
+		const char *c = strchr(p, ':');
+		size_t len = c ? (size_t)(c - p) : strlen(p);
+		if (len > 0 && p[0] == '/' && (size_t)snprintf(out, n, "%.*s/%s", (int)len, p, name) < n
+				&& access(out, X_OK) == 0) {
+			return true;
+		}
+		p += len + (c ? 1 : 0);
+	}
+	if (n) {
+		out[0] = '\0';
+	}
+	return false;
+}
+
 bool ws_git_trusted(const char *root, const char *home, const char *extra)
 {
-	if (!root || !root[0]) {
+	char git[WS_PATH];
+	const char *path = getenv("PATH");
+	return ws_find_program("git", path, git, sizeof git)
+		&& ws_git_trusted_with(root, home, extra, git, path);
+}
+
+bool ws_git_trusted_with(const char *root, const char *home, const char *extra, const char *git,
+	const char *path_env)
+{
+	if (!root || !root[0] || !git || git[0] != '/') {
 		return false;
 	}
 	/* where it really is, links and all, against where home and the project folders really are */
@@ -692,7 +721,7 @@ bool ws_git_trusted(const char *root, const char *home, const char *extra)
 		static const char *const NAMES[] = { "config", "config.worktree" };
 		for (size_t i = 0; i < 2; i++) {
 			snprintf(f, sizeof f, "%s/%s", dirs[d], NAMES[i]);
-			if (!config_inert(f)) {
+			if (!config_inert(f, git, path_env)) {
 				return false;
 			}
 		}

@@ -60,6 +60,7 @@ static struct {
 	char also_class[96];         /* the editor's desktop file's StartupWMClass */
 	char editor_name[128];       /* and its Name */
 	bool trusted_said;           /* (that git is not asked: said once, not every poll) */
+	char git_bin[WS_PATH];       /* git, by its absolute path, as the trust check found it */
 	char also_for[WS_NAME];
 
 	struct desk_server *server;
@@ -391,6 +392,7 @@ static int git_readable(int fd, uint32_t mask, void *data)
 
 struct trust_job {
 	char root[WS_PATH], home[WS_PATH], projects[WS_PATH];
+	char git[WS_PATH], path[1024];   /* (found on the desk's thread: the worker reads no environment) */
 	bool trusted;
 	int fd;   /* written to when done */
 };
@@ -406,7 +408,7 @@ static void git_spawn(struct desk_server *server, double now);
 static void *trust_main(void *data)
 {
 	struct trust_job *j = data;
-	j->trusted = ws_git_trusted(j->root, j->home, j->projects);
+	j->trusted = ws_git_trusted_with(j->root, j->home, j->projects, j->git, j->path);
 	char c = 1;
 	while (write(j->fd, &c, 1) < 0 && errno == EINTR) {
 		;
@@ -478,6 +480,12 @@ static void git_poll(struct desk_server *server)
 	snprintf(g_job.root, sizeof g_job.root, "%s", S.root);
 	snprintf(g_job.home, sizeof g_job.home, "%s", home_dir());
 	snprintf(g_job.projects, sizeof g_job.projects, "%s", S.conf.projects);
+	const char *path = getenv("PATH");
+	snprintf(g_job.path, sizeof g_job.path, "%s", path && path[0] ? path : "/usr/local/bin:/usr/bin:/bin");
+	if (!ws_find_program("git", g_job.path, g_job.git, sizeof g_job.git)) {
+		return;   /* (no git: nothing to ask) */
+	}
+	snprintf(S.git_bin, sizeof S.git_bin, "%s", g_job.git);
 	g_job.fd = g_trust_pipe[1];
 	g_job.trusted = false;
 	if (pthread_create(&g_trust_thread, NULL, trust_main, &g_job) == 0) {
@@ -522,7 +530,7 @@ static void git_spawn(struct desk_server *server, double now)
 		(char *)"GIT_TERMINAL_PROMPT=0", (char *)"GIT_ASKPASS=/bin/false",
 		(char *)"GIT_NO_REPLACE_OBJECTS=1", NULL };
 	pid_t pid = 0;
-	int e = posix_spawnp(&pid, "git", &fa, &at, argv, envp);
+	int e = S.git_bin[0] == '/' ? posix_spawn(&pid, S.git_bin, &fa, &at, argv, envp) : ENOENT;
 	posix_spawn_file_actions_destroy(&fa);
 	posix_spawnattr_destroy(&at);
 	close(fds[1]);
@@ -2152,13 +2160,36 @@ static void ws_screen_changed(struct desk_server *server)
 static void ws_quitting(struct desk_server *server)
 {
 	(void)server;
+	bool detached = false;
 	if (g_trust_running) {
-		pthread_join(g_trust_thread, NULL);
+		/* (a thread stuck on a network file system that has gone does not hold the desk's
+		 * end: half a second, then it is let go; its job is static, so it may finish later) */
+		struct timespec until;
+		clock_gettime(CLOCK_REALTIME, &until);
+		until.tv_nsec += 500000000L;
+		if (until.tv_nsec >= 1000000000L) {
+			until.tv_sec++;
+			until.tv_nsec -= 1000000000L;
+		}
+		if (pthread_timedjoin_np(g_trust_thread, NULL, &until) != 0) {
+			pthread_detach(g_trust_thread);
+			detached = true;
+		}
 		g_trust_running = false;
 	}
 	if (g_trust_src) {
 		wl_event_source_remove(g_trust_src);
 		g_trust_src = NULL;
+	}
+	/* the result pipe closed -- but not under a thread let go, which may still write to it (a write
+	 * with no reader would be a SIGPIPE): the desk is ending, and its ends go with it */
+	if (!detached) {
+		for (int i = 0; i < 2; i++) {
+			if (g_trust_pipe[i] >= 0) {
+				close(g_trust_pipe[i]);
+				g_trust_pipe[i] = -1;
+			}
+		}
 	}
 	if (S.smoke_timer) {
 		wl_event_source_remove(S.smoke_timer);

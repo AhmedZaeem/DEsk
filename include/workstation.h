@@ -65,6 +65,11 @@ bool ws_git_root(const char *dir, const char *home, char *out, size_t n);
  * init.); every one of them readable and under 64 KiB; no attributes file at its top or in info/
  * naming a filter. A downloaded repository is not trusted with a command run every few seconds. */
 bool ws_git_trusted(const char *root, const char *home, const char *extra);
+/* The same with git at this absolute path and this PATH for it, both found by the caller (a thread
+ * that is not to read the environment); and finding a program on a PATH, into out. */
+bool ws_git_trusted_with(const char *root, const char *home, const char *extra, const char *git,
+	const char *path_env);
+bool ws_find_program(const char *name, const char *path_env, char *out, size_t n);
 /* What `git status --porcelain=v2 --branch -z` said: changes (a line that is not a header),
  * and how far ahead of and behind its upstream ("# branch.ab +A -B"; 0 without one). */
 void ws_git_status_parse(const char *buf, size_t n, bool *dirty, int *ahead, int *behind);

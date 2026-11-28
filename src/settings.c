@@ -3399,9 +3399,13 @@ static void live_apply(struct app *a)
 				static const char *const TURN[] = { "", ", turned 90\xc2\xb0", ", turned 180\xc2\xb0",
 					", turned 270\xc2\xb0", ", flipped", ", flipped, 90\xc2\xb0", ", flipped, 180\xc2\xb0",
 					", flipped, 270\xc2\xb0" };
+				char hz[32] = "";
+				if (o->refresh > 0) {
+					snprintf(hz, sizeof hz, TR(" at %.0f Hz"), o->refresh / 1000.0);
+				}
 				snprintf(a->live_note[i], sizeof a->live_note[i],
-					TR("%d \xc3\x97 %d at %.0f Hz \xc2\xb7 scale %g \xc2\xb7 placed at %d, %d%s"),
-					o->mw, o->mh, o->refresh / 1000.0, round(sc * 100.0) / 100.0, o->lx, o->ly,
+					TR("%d \xc3\x97 %d%s \xc2\xb7 scale %g \xc2\xb7 placed at %d, %d%s"),
+					o->mw, o->mh, hz, round(sc * 100.0) / 100.0, o->lx, o->ly,
 					o->transform >= 0 && o->transform < 8 ? TURN[o->transform] : "");
 			} else {
 				continue;

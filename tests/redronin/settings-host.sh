@@ -8,12 +8,18 @@
 #
 #   tests/redronin/settings-host.sh [BUILD_DIR]
 #
+# The Docker image runs it too (headless.sh), with what is installed there:
+#   DESK_BIN=/usr/bin DESK_MOCK=... SETTINGS_DESKTOP=... SETTINGS_OUT=/out/settings
+#   SETTINGS_RENDERER=pixman SIZES=1366x768
+#
 # Run it outside a desktop session's variables (it clears them itself) -- nothing here
 # talks to the session's display, bus or sound.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
-b=${1:-$root/build-install}
-out=$root/out/settings
+b=${DESK_BIN:-${1:-$root/build-install}}
+mock=${DESK_MOCK:-$b/desk-mock-netbt}
+desktop=${SETTINGS_DESKTOP:-$b/applications/desk-settings.desktop}
+out=${SETTINGS_OUT:-$root/out/settings}
 mkdir -p "$out" /tmp/claude-1000
 t=$(mktemp -d /tmp/claude-1000/dks.XXXX)
 fails=0
@@ -34,7 +40,7 @@ export PATH="$root/tests/redronin/fake-bin:$b:$root/scripts:/usr/bin:/bin"
 # the programs' entries: this build's Settings, not an installed one (/usr/local/share is left
 # out; the desk's own data still comes from where it was built for)
 mkdir -p "$t/share/applications"
-cp "$b/applications/desk-settings.desktop" "$t/share/applications/"
+cp "$desktop" "$t/share/applications/"
 export XDG_DATA_DIRS="$t/share:/usr/share"
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/desk" "$XDG_CACHE_HOME" "$XDG_STATE_HOME/desk"
 chmod 700 "$XDG_RUNTIME_DIR"
@@ -55,11 +61,18 @@ trap cleanup EXIT INT TERM
 dbus-daemon --config-file="$root/tests/redronin/mock-bus.conf" --address="unix:path=$t/bus" \
 	--fork --print-pid > "$t/bus.pid" || { echo "no private bus"; exit 1; }
 export DESK_SYSTEM_BUS_ADDRESS="unix:path=$t/bus"
-"$b/desk-mock-netbt" "$t/mock.log" > "$t/mock.out" 2>&1 &
+"$mock" "$t/mock.log" > "$t/mock.out" 2>&1 &
 pids="$pids $!"
 i=0; while ! grep -q 'MOCK ready' "$t/mock.log" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
 grep -q 'MOCK ready' "$t/mock.log" && pass "stand-in NetworkManager and BlueZ on a private bus" \
 	|| { fail "the mock did not start"; exit 1; }
+
+# every leaf drawn without a window (desk-settings --render): each one there, none empty
+rm -rf "$out/render"
+n=$("$b/desk-settings" --render "$out/render" --size 1366x768 2>"$t/render.err" | grep -c '^rendered ')
+[ "$n" = 14 ] && [ "$(find "$out/render" -name '*.png' -size +20k | wc -l)" = 14 ] \
+	&& pass "every leaf renders (14 pictures, --render)" \
+	|| fail "--render: $n leaves; $(head -c 300 "$t/render.err")"
 
 desk_up() {   # WxH
 	cat > "$XDG_CONFIG_HOME/desk/shell.conf" <<'EOF'
@@ -78,6 +91,7 @@ EOF
 	# (on the GPU; but a screen 1366 wide on the processor: what NVIDIA's GLES gives grim of
 	# it is 3 bytes a pixel, 4098 a row, which pixman cannot take -- no picture at all)
 	r=gles2; [ "${1%x*}" = 1366 ] && r=pixman
+	r=${SETTINGS_RENDERER:-$r}
 	env WLR_RENDERER=$r WAYLAND_DISPLAY=dks-nothing-here XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
 		DESK_SYSTEM_BUS_ADDRESS="$DESK_SYSTEM_BUS_ADDRESS" "$b/desk" --headless --size "$1" > "$out/desk-$1.log" 2>&1 &
 	desk_pid=$!
@@ -171,7 +185,9 @@ scroll_to() {
 }
 conf_has() { grep -q "^$1 = $2\$" "$XDG_CONFIG_HOME/desk/shell.conf"; }
 
-for size in ${SIZES:-1920x1080 1366x768}; do
+sizes=${SIZES:-1920x1080 1366x768}
+first_size=${sizes%% *}
+for size in $sizes; do
 	scr_w=${size%x*}; scr_h=${size#*x}
 	desk_up "$size"
 	dctl binds 2>/dev/null | grep -q '^SUPER+I  *settings$' && pass "$size: Super+I is bound to settings" \
@@ -201,7 +217,7 @@ for size in ${SIZES:-1920x1080 1366x768}; do
 	[ "$(pgrep -fc "$b/desk-settings")" = 1 ] && pass "$size: still one Settings" \
 		|| fail "$size: $(pgrep -fc "$b/desk-settings") Settings running"
 	tgrim "$out/$size-whole-desk.png" 2>/dev/null
-	if [ "$size" = 1920x1080 ]; then
+	if [ "$size" = "$first_size" ]; then
 		# a tab, taken hold of with the pointer: the leaf turns
 		click_map "^tab [0-9]* keyboard " && page_is keyboard && pass "a tab turns the book to its leaf" \
 			|| fail "clicking the Keys tab: $(grep ^page "$t/map")"
@@ -228,7 +244,7 @@ for size in ${SIZES:-1920x1080 1366x768}; do
 			&& pass "Appearance: the Sakura card writes theme = sakura" \
 			|| fail "theme card: $(grep '^theme' "$XDG_CONFIG_HOME/desk/shell.conf")"
 		sleep 3
-		shoot "$out/1920x1080-appearance-sakura.png"
+		shoot "$out/$size-appearance-sakura.png"
 		click_map "^card [0-9]* ronin-night " && sleep 2
 		# Network: the VPN by name, on and off; never its settings
 		dctl do settings network >/dev/null; page_is network; sleep 1.5
@@ -238,7 +254,7 @@ for size in ${SIZES:-1920x1080 1366x768}; do
 			&& pass "Network: a VPN turned on by ActivateConnection, by its profile alone" \
 			|| fail "VPN on: $(grep 'NM Activate' "$t/mock.log" | tail -2 | tr '\n' ';')"
 		sleep 1.5
-		shoot "$out/1920x1080-network-vpn-on.png"
+		shoot "$out/$size-network-vpn-on.png"
 		click_map "^row [0-9]* vpn " && grep -q 'NM DeactivateConnection vpn=Dojo WireGuard' "$t/mock.log" \
 			&& pass "Network: and off by DeactivateConnection" \
 			|| fail "VPN off: $(grep 'NM Deactivate' "$t/mock.log" | tr '\n' ';')"

@@ -43,6 +43,10 @@ Rectangle {
     //   testSlow=K     every move K times slower (for filming it)
     //   testGrow=MS    one more letter every MS ms, as if typed
     //   testCaps=1     Caps Lock as if it were on
+    //   (testSay unset: the "daemon" never answers, as SDDM may not)
+    //   testGiveUp=MS  how long an unanswered login waits (30 s otherwise)
+    //   testEscape=MS  press Escape MS ms after the start
+    //   testNoSession=1  as if there were no session to start
     readonly property bool testMode: Qt.application.arguments.indexOf("--test-mode") >= 0
     function testArg(name, fallback) {
         if (!testMode) return fallback
@@ -295,7 +299,7 @@ Rectangle {
         maximumLength: 512
         onTextChanged: if (text.length && root.state_ === "failed") root.state_ = ""
         onAccepted: root.doLogin()
-        Keys.onEscapePressed: if (!root.busy) text = ""
+        Keys.onEscapePressed: root.escapePressed()
     }
     // letters in, with what an input method is still composing
     readonly property int typed: pw.length + pw.preeditText.length
@@ -372,17 +376,17 @@ Rectangle {
                     if (n >= sl.lamps && sl.shift > 0)
                         first = -Math.ceil(sl.shift / sl.pitch - 1e-6)
                     var a0 = Qt.lighter(root.amber, 1.55), a1 = root.amber
-                    for (var i = first; i < sl.lamps; i++) {
-                        var x = sl.lampX(i) + (n >= sl.lamps ? sl.shift : 0)
-                        var a = 0
+                    for (let i = first; i < sl.lamps; i++) {
+                        let x = sl.lampX(i) + (n >= sl.lamps ? sl.shift : 0)
+                        let a = 0
                         if (checking) {
-                            var d = Math.abs(i - lights.sweep * sl.lamps)
+                            let d = Math.abs(i - lights.sweep * sl.lamps)
                             a = (i < lit ? 0.45 : 0.10) + 0.55 * Math.exp(-d * d * 0.5)
                         } else if (i < lit || (n >= sl.lamps && i === lit && sl.shift > 0)) {
                             a = 1.0
                         }
                         if (a <= 0.01) continue
-                        var g = c.createRadialGradient(x, cy, 0, x, cy, r * 2.8)
+                        let g = c.createRadialGradient(x, cy, 0, x, cy, r * 2.8)
                         g.addColorStop(0.0, Qt.rgba(a0.r, a0.g, a0.b, a))
                         g.addColorStop(0.30, Qt.rgba(a1.r, a1.g, a1.b, 0.95 * a))
                         g.addColorStop(1.0, Qt.rgba(a1.r * 0.9, a1.g * 0.7, a1.b * 0.5, 0))
@@ -466,12 +470,13 @@ Rectangle {
                 }
             }
 
-            // told no: the glass red, and the word, fitted to the slot
+            // told no: the glass red, and the word, fitted to the slot (or
+            // no answer, or nothing to start: the word on the dark glass)
             Rectangle {
                 anchors.fill: parent
                 visible: root.state_ === "failed"
-                color: root.lacquerRed
-                opacity: failWord.opacity * 0.85
+                color: root.plateRed ? root.lacquerRed : "#0B0807"
+                opacity: failWord.opacity * (root.plateRed ? 0.85 : 0.92)
             }
             Text {
                 id: failWord
@@ -480,8 +485,8 @@ Rectangle {
                 width: parent.width * 0.90; height: parent.height * 0.70
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                text: "違います · That is not it"
-                color: "#F4D9B0"
+                text: root.plateWord
+                color: root.plateRed ? "#F4D9B0" : root.paper
                 font.family: root.serif
                 font.pixelSize: parent.height * 0.46
                 fontSizeMode: Text.Fit
@@ -492,12 +497,12 @@ Rectangle {
                     id: failFade
                     running: false
                     from: 1; to: 0
-                    duration: root.ms(1.6); easing.type: Easing.InQuart
+                    duration: root.ms(root.plateRed ? 1.6 : 3.2); easing.type: Easing.InQuart
                     onFinished: if (root.state_ === "failed") root.state_ = ""
                 }
             }
         }
-        function told() { failFade.restart(); shake.restart() }
+        function told(red) { failFade.restart(); if (red) shake.restart() }
 
         // under the plate, in the board's print: Caps Lock, or that the
         // key is still being tried when the answer is long in coming
@@ -616,15 +621,39 @@ Rectangle {
         NumberAnimation { target: eye; property: "lean"; to: 0.0; duration: root.ms(0.72); easing.type: Easing.InOutCubic }
     }
 
+    // what the plate says when it is not the slot: the word, and whether red
+    property string plateWord: "違います · That is not it"
+    property bool plateRed: true
+    function say(word, red) {
+        stillTimer.stop()
+        giveUp.stop()
+        leanIn.stop()
+        toldNo.restart()
+        pw.text = ""
+        plateWord = word
+        plateRed = red
+        state_ = "failed"
+        slotFor().told(red)
+        pw.forceActiveFocus()
+    }
+
     function doLogin() {
         if (busy || !primary) return
+        // a session to start, or SDDM drops the login without a word
+        var n = sessionModel.rowCount()
+        if (n < 1 || sessionIndex < 0 || sessionIndex >= n || testArg("noSession", "") === "1") {
+            say("始める場所がありません · No session to start", false)
+            return
+        }
         state_ = "checking"
+        pendingSince = Date.now()
         toldNo.stop()
         leanIn.restart()
         stillTimer.restart()
-        var say = testArg("say", "")
+        giveUp.restart()
+        var answer = testArg("say", "")
         if (testMode) {
-            if (say !== "") testAnswer.restart()
+            if (answer !== "") testAnswer.restart()
             return
         }
         sddm.login(root.who, pw.text, root.sessionIndex)
@@ -649,6 +678,7 @@ Rectangle {
         if (state_ === "opening") return
         state_ = "opening"
         stillTimer.stop()
+        giveUp.stop()
         leanIn.stop()
         letIn.restart()
         letGo.restart()
@@ -661,19 +691,34 @@ Rectangle {
         function onLoginSucceeded() { root.openDoor() }
         function onLoginFailed() {
             if (root.state_ === "opening") return
-            stillTimer.stop()
-            leanIn.stop()
-            toldNo.restart()
-            pw.text = ""
-            root.state_ = "failed"
-            slotFor().told()
-            pw.forceActiveFocus()
+            root.say("違います · That is not it", true)
         }
     }
     function slotFor() { return scene.layered ? slot : fallbackSlot.item }
     // the slot stays locked until the daemon answers (one login at a time:
     // Return again does nothing while one is out); when the answer is long
-    // in coming, it says so under the plate
+    // in coming, it says so under the plate. SDDM can drop a login without
+    // a word (one already under way, a PAM helper still going after the
+    // last, a session it cannot start), so after 30 s -- or on Escape once
+    // it has waited 3 s -- the slot is given back, saying so; sending again
+    // is harmless (SDDM turns down a second while one is running)
+    property double pendingSince: 0
+    function unanswered() {
+        if (state_ !== "checking") return
+        say("答えがありません · No answer — try again", false)
+    }
+    function escapePressed() {
+        if (state_ === "checking") {
+            if (Date.now() - pendingSince >= 3000) unanswered()
+        } else if (!busy) {
+            pw.text = ""
+        }
+    }
+    Timer {
+        id: giveUp
+        interval: Number(root.testArg("giveUp", 30000))
+        onTriggered: root.unanswered()
+    }
     readonly property bool stillChecking: state_ === "checking" && stillTimer.long
     Timer {
         id: stillTimer; interval: root.ms(1.6)
@@ -694,6 +739,11 @@ Rectangle {
         interval: Number(root.testArg("grow", 0))
         running: interval > 0; repeat: true
         onTriggered: if (!root.busy) pw.insert(pw.length, "x")
+    }
+    Timer {
+        interval: Number(root.testArg("escape", 0))
+        running: interval > 0
+        onTriggered: root.escapePressed()
     }
     Timer {
         id: testEnter

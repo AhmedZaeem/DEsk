@@ -33,6 +33,7 @@
 #include <math.h>
 #include <pango/pangocairo.h>
 #include <signal.h>
+#include <pthread.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,9 +59,7 @@ static struct {
 	bool conf_ever;
 	char also_class[96];         /* the editor's desktop file's StartupWMClass */
 	char editor_name[128];       /* and its Name */
-	char trust_root[WS_PATH];    /* git asked about this tree: so said, until trust_at + 30 s */
-	double trust_at;
-	bool trusted;
+	bool trusted_said;           /* (that git is not asked: said once, not every poll) */
 	char also_for[WS_NAME];
 
 	struct desk_server *server;
@@ -380,6 +379,79 @@ static int git_readable(int fd, uint32_t mask, void *data)
  * fsmonitor, the untracked cache, hooks, the system's and the user's config, submodules,
  * prompts, optional locks -- in an environment of a few words. Its own process group: given
  * up on after GIT_GIVE_UP_S, all of it is killed and reaped then and there. */
+/* ---- the trust check, on a thread of its own ----
+ *
+ * ws_git_trusted lists every config with `git config`: a few processes, each given up to 2 s.
+ * That is not done on the desk's own loop. A thread does it, every poll (nothing is kept from one
+ * poll to the next: a repository cloned again or unpacked at the same path is looked at afresh),
+ * and says so through a pipe; `git status` is started the moment it says yes. Between the check
+ * and git reading the same files there is that moment, a few milliseconds: a repository being
+ * rewritten in exactly that moment by someone who can already write in it is outside what this
+ * guards against (they could as well run their program themselves). */
+
+struct trust_job {
+	char root[WS_PATH], home[WS_PATH], projects[WS_PATH];
+	bool trusted;
+	int fd;   /* written to when done */
+};
+
+static pthread_t g_trust_thread;
+static bool g_trust_running;
+static int g_trust_pipe[2] = { -1, -1 };
+static struct wl_event_source *g_trust_src;
+static struct trust_job g_job;
+
+static void git_spawn(struct desk_server *server, double now);
+
+static void *trust_main(void *data)
+{
+	struct trust_job *j = data;
+	j->trusted = ws_git_trusted(j->root, j->home, j->projects);
+	char c = 1;
+	while (write(j->fd, &c, 1) < 0 && errno == EINTR) {
+		;
+	}
+	return NULL;
+}
+
+static int trust_done(int fd, uint32_t mask, void *data)
+{
+	(void)mask;
+	(void)data;
+	char c[8];
+	while (read(fd, c, sizeof c) > 0) {
+		;
+	}
+	if (!g_trust_running) {
+		return 0;
+	}
+	pthread_join(g_trust_thread, NULL);
+	g_trust_running = false;
+	/* (the project may have changed meanwhile: then this answer is for another) */
+	if (strcmp(g_job.root, S.root)) {
+		return 0;
+	}
+	if (!g_job.trusted) {
+		if (!S.trusted_said) {
+			wlr_log(WLR_INFO, "workstation: git not asked about %s: its config or attributes are not "
+				"plain, or it is outside home and workstation_projects", S.root);
+			S.trusted_said = true;
+		}
+		if (S.dirty != -1) {
+			S.dirty = -1;
+			S.ahead = S.behind = 0;
+			S.plate_gen++;
+			server_schedule_frames(S.server);
+		}
+		return 0;
+	}
+	S.trusted_said = false;
+	if (S.server && S.git_pid <= 0) {
+		git_spawn(S.server, monotonic_sec());
+	}
+	return 0;
+}
+
 static void git_poll(struct desk_server *server)
 {
 	double now = monotonic_sec();
@@ -392,27 +464,30 @@ static void git_poll(struct desk_server *server)
 		}
 		return;
 	}
-	if (!S.root[0] || now - S.git_at < GIT_EVERY_S) {
+	if (!S.root[0] || g_trust_running || now - S.git_at < GIT_EVERY_S) {
 		return;
 	}
 	S.git_at = now;
-	/* (its configs looked at again every 30 s, not every poll) */
-	if (strcmp(S.trust_root, S.root) || now - S.trust_at > 30.0) {
-		snprintf(S.trust_root, sizeof S.trust_root, "%s", S.root);
-		S.trust_at = now;
-		S.trusted = ws_git_trusted(S.root, home_dir(), S.conf.projects);
-		if (!S.trusted) {
-			wlr_log(WLR_INFO, "workstation: git not asked about %s: its config or attributes are not "
-				"plain, or it is outside home and workstation_projects", S.root);
+	if (g_trust_pipe[0] < 0) {
+		if (pipe2(g_trust_pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
+			return;
 		}
+		g_trust_src = wl_event_loop_add_fd(wl_display_get_event_loop(desk_display(server)), g_trust_pipe[0],
+			WL_EVENT_READABLE, trust_done, NULL);
 	}
-	if (!S.trusted) {
-		if (S.dirty != -1) {
-			S.dirty = -1;
-			S.plate_gen++;
-		}
-		return;
+	snprintf(g_job.root, sizeof g_job.root, "%s", S.root);
+	snprintf(g_job.home, sizeof g_job.home, "%s", home_dir());
+	snprintf(g_job.projects, sizeof g_job.projects, "%s", S.conf.projects);
+	g_job.fd = g_trust_pipe[1];
+	g_job.trusted = false;
+	if (pthread_create(&g_trust_thread, NULL, trust_main, &g_job) == 0) {
+		g_trust_running = true;
 	}
+}
+
+/* `git status` itself, the trust check having said yes just now */
+static void git_spawn(struct desk_server *server, double now)
+{
 	int fds[2];
 	if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) {
 		return;
@@ -811,12 +886,20 @@ static void bevel(cairo_t *cr, double x, double y, double w, double h, bool rais
 }
 
 /* a sunken well: dark, a shadow falling in from its top and left edges */
-static void well(cairo_t *cr, double x, double y, double w, double h, double depth)
+static void wood(cairo_t *cr, double x, double y, double w, double h, double r, double g, double b,
+	unsigned seed, bool across);
+
+/* a sunken well; warm: its floor dark keyaki, its grain showing, not flat black */
+static void well(cairo_t *cr, double x, double y, double w, double h, double depth, bool warm)
 {
 	const struct desk_theme *th = desk_theme_now();
-	cairo_rectangle(cr, x, y, w, h);
-	rgb(cr, th->lacquer, 0.32, 1);
-	cairo_fill(cr);
+	if (warm) {
+		wood(cr, x, y, w, h, 0.24, 0.15, 0.085, (unsigned)(x * 7 + y), false);
+	} else {
+		cairo_rectangle(cr, x, y, w, h);
+		rgb(cr, th->lacquer, 0.32, 1);
+		cairo_fill(cr);
+	}
 	cairo_pattern_t *p = cairo_pattern_create_linear(0, y, 0, y + depth);
 	cairo_pattern_add_color_stop_rgba(p, 0, 0, 0, 0, 0.6);
 	cairo_pattern_add_color_stop_rgba(p, 1, 0, 0, 0, 0);
@@ -1370,16 +1453,16 @@ static void carcass_paint(cairo_t *cr, const struct tile_station *st, double ox,
 		cairo_set_source_rgba(cr, 0, 0, 0, 0.022);
 		cairo_fill(cr);
 	}
-	cairo_pattern_t *p = cairo_pattern_create_linear(0, c.y + c.h - 2, 0, c.y + c.h + 11);
-	cairo_pattern_add_color_stop_rgba(p, 0, 0, 0, 0, 0.7);
-	cairo_pattern_add_color_stop_rgba(p, 0.5, 0, 0, 0, 0.3);
+	cairo_pattern_t *p = cairo_pattern_create_linear(0, c.y + c.h - 2, 0, c.y + c.h + 16);
+	cairo_pattern_add_color_stop_rgba(p, 0, 0, 0, 0, 0.85);
+	cairo_pattern_add_color_stop_rgba(p, 0.45, 0, 0, 0, 0.45);
 	cairo_pattern_add_color_stop_rgba(p, 1, 0, 0, 0, 0);
-	cairo_rectangle(cr, c.x + 6, c.y + c.h - 2, c.w - 12, 13);
+	cairo_rectangle(cr, c.x + 4, c.y + c.h - 2, c.w - 8, 18);
 	cairo_set_source(cr, p);
 	cairo_fill(cr);
 	cairo_pattern_destroy(p);
 	/* its feet: short, at the ends and under the stile */
-	double fw = 52 * k, fh = 7;
+	double fw = 60 * k, fh = 10;
 	double feet[3] = { c.x + 16 * k, c.x + c.w - 16 * k - fw,
 		st->portrait ? -1 : (st->editor.x + st->editor.w + st->side.x) / 2.0 - fw / 2 };
 	for (int i = 0; i < 3; i++) {
@@ -1391,9 +1474,9 @@ static void carcass_paint(cairo_t *cr, const struct tile_station *st, double ox,
 		cairo_line_to(cr, feet[i] + fw - 4 * k, c.y + c.h + fh);
 		cairo_line_to(cr, feet[i] + 4 * k, c.y + c.h + fh);
 		cairo_close_path(cr);
-		rgb(cr, th->lacquer, 0.75, 1);
+		cairo_set_source_rgb(cr, 0.26, 0.16, 0.09);   /* (keyaki, as the side's face) */
 		cairo_fill_preserve(cr);
-		cairo_set_source_rgba(cr, 1, 0.94, 0.85, 0.06);
+		cairo_set_source_rgba(cr, 1, 0.9, 0.75, 0.16);
 		cairo_set_line_width(cr, 1);
 		cairo_stroke(cr);
 	}
@@ -1420,15 +1503,16 @@ static void carcass_paint(cairo_t *cr, const struct tile_station *st, double ox,
 	cairo_fill(cr);
 	/* the editor's well: it sits sunk in the carcass, framed in hinoki (its case) */
 	struct tile_box e = st->editor;
-	well(cr, e.x - 4, e.y - 4, e.w + 8, e.h + 8, 8 * k);
+	well(cr, e.x - 4, e.y - 4, e.w + 8, e.h + 8, 8 * k, false);
 	/* the side cabinet: a panel raised in the carcass */
 	struct tile_box s = st->side;
-	lacquer(cr, s.x, s.y, s.w, s.h, 3, 1.12);
-	bevel(cr, s.x, s.y, s.w, s.h, true, 1.4);
+	/* (its face round the bay in a dark keyaki: warm, its grain upright) */
+	wood(cr, s.x, s.y, s.w, s.h, 0.30, 0.19, 0.11, 13u, false);
+	bevel(cr, s.x, s.y, s.w, s.h, true, 1.6);
 	/* the bay: a compartment, its sliding doors drawn back into the lip on either side */
 	struct tile_box b = st->bay;
 	double lip = b.x - s.x;
-	well(cr, b.x - 2, b.y - 2, b.w + 4, b.h + 4, 10 * k);
+	well(cr, b.x - 2, b.y - 2, b.w + 4, b.h + 4, 10 * k, true);
 	double track_t = b.y - lip * 0.55, track_b = b.y + b.h + lip * 0.35;
 	for (int side = 0; side < 2; side++) {
 		double dx = side ? b.x + b.w + 2 : s.x + 3, dw = lip - 5;
@@ -1497,7 +1581,7 @@ static void carcass_paint(cairo_t *cr, const struct tile_station *st, double ox,
 	}
 	/* the incense's niche: sunk, a shelf of hinoki at its foot (the stick is its own picture) */
 	if (g->niche.w > 0) {
-		well(cr, g->niche.x, g->niche.y, g->niche.w, g->niche.h, 12 * k);
+		well(cr, g->niche.x, g->niche.y, g->niche.w, g->niche.h, 12 * k, true);
 		if (S.lit) {
 			/* the lamp brought down onto it: a warm pool over the cabinet */
 			double cx = g->niche.x + g->niche.w / 2, cy = g->niche.y + g->niche.h * 0.4;
@@ -1520,7 +1604,7 @@ static void carcass_paint(cairo_t *cr, const struct tile_station *st, double ox,
 	const char *proj = S.project[0] ? strrchr(S.project, '/') : NULL;
 	proj = proj ? proj + 1 : S.project;
 	const char *name = proj[0] ? proj : S.editor_name[0] ? S.editor_name : ws_editor_label(S.conf.editor);
-	double bh = st->cornice - 6, npx = bh * 0.70;
+	double bh = st->cornice - 6, npx = bh * 0.60;
 	double tw = fmin(text_width(DESK_FONT_PRINT, NULL, name, npx, true), e.w * 0.5);
 	double bw = fmax(tw + 64 * k, 150 * k);   /* (no wider than its name wants: clear of the desk's cord) */
 	double bx = round(e.x + e.w / 2.0 - bw / 2), by = c.y + 3;   /* (in the cornice, all of it) */
@@ -2068,6 +2152,14 @@ static void ws_screen_changed(struct desk_server *server)
 static void ws_quitting(struct desk_server *server)
 {
 	(void)server;
+	if (g_trust_running) {
+		pthread_join(g_trust_thread, NULL);
+		g_trust_running = false;
+	}
+	if (g_trust_src) {
+		wl_event_source_remove(g_trust_src);
+		g_trust_src = NULL;
+	}
 	if (S.smoke_timer) {
 		wl_event_source_remove(S.smoke_timer);
 		S.smoke_timer = NULL;

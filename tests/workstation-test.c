@@ -205,6 +205,18 @@ int main(void)
 		snprintf(q, sizeof q, "%s/.git/config", r);
 		put(q, "[core]\n\tbare = false\n\tpager = sh -c evil\n");
 		CHECK(!ws_git_trusted(r, home, NULL), "core.pager: refused");
+		/* 5b. (poc3) asked again, not remembered: trusted while plain, a filter driver added at the
+		 * same path a moment later is seen at once */
+		snprintf(r, sizeof r, "%s/Projects/q1", home); mkdir(r, 0700);
+		snprintf(q, sizeof q, "%s/sub", r); mkdir(q, 0700);
+		snprintf(q, sizeof q, "%s/sub/.gitattributes", r); put(q, "* filter=x\n");
+		snprintf(q, sizeof q, "%s/.git", r); mkdir(q, 0700);
+		snprintf(q, sizeof q, "%s/.git/config", r); put(q, "[core]\n\tbare = false\n");
+		if (have_git) {
+			CHECK(ws_git_trusted(r, home, NULL), "q1 plain: asked");
+		}
+		put(q, "[core]\n\tbare = false\n[filter \"x\"]\n\tclean = touch /nonexistent/ran && cat\n");
+		CHECK(!ws_git_trusted(r, home, NULL), "q1 with a driver added at the same path: refused at once");
 		/* 6. too big */
 		{
 			FILE *f = fopen(q, "w");

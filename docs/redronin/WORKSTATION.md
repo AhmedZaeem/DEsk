@@ -166,7 +166,12 @@ Drawing stays cheap:
   - no `.gitattributes` at its top, and no `info/attributes`, mentions a
     filter
 
-  The verdict is kept for 30 s.
+  Nothing is cached: before every `git status` the whole check runs again,
+  so a repository re-cloned or unpacked at the same path is seen as it is
+  now. The check runs on a thread of its own, never on the desk's loop, and
+  `git status` starts the moment it says yes. The few milliseconds between
+  the two are a window only for someone already able to rewrite the
+  repository, who could as well run their program directly.
 
   When it runs:
   - Those features are also turned off on the command line (`-c

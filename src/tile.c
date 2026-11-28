@@ -300,13 +300,13 @@ void tile_station_arrange(struct tile_box area, int n, double ratio, int gap_in,
 	eg = eg * 2 >= area.w || eg * 2 >= area.h ? 0 : eg;
 	struct tile_station s;
 	/* (room kept under it for its feet and its shadow on the desk) */
-	int foot = clampi(area.h / 100, 8, 14);
+	int foot = clampi(area.h / 80, 14, 20);
 	s.carcass = (struct tile_box){ area.x + eg, area.y + eg, at_least_1(area.w - 2 * eg),
 		at_least_1(area.h - 2 * eg - foot) };
 	/* the carcass round it all: a cornice rail along the top for the nameboard, a plinth
 	 * at its foot, a rail down each side, a stile between the editor and the cabinet */
 	struct tile_box c = s.carcass;
-	s.cornice = clampi(c.h / 36, 26, 36);
+	s.cornice = clampi(c.h / 32, 30, 42);
 	s.plinth = clampi(c.h / 70, 14, 20);
 	int rail = clampi(c.w / 240, 6, 10);
 	struct tile_box b = { c.x + rail, c.y + s.cornice, at_least_1(c.w - 2 * rail),

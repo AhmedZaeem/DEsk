@@ -8,7 +8,10 @@
  * changes?" alert comes up -- and takes it down on the next SIGUSR1, or
  * when the desk asks it to go (WM_DELETE_WINDOW). SIGURG puts up an
  * override-redirect menu 200x150 at 40,40 of the window, and takes it down
- * on the next. SIGTERM ends it. */
+ * on the next. SIGUSR2 goes round one reused dialog, TITLE + "re", as Java
+ * reuses a JDialog's window: mapped modal, unmapped (its _NET_WM_STATE taken
+ * off, as a withdrawn window's is), mapped again without the atom, unmapped.
+ * SIGTERM ends it. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -23,12 +26,14 @@
 #include <xcb/xcb_icccm.h>
 
 static int sigpipe[2] = { -1, -1 };
-static volatile sig_atomic_t got_usr1, got_urg, got_term;
+static volatile sig_atomic_t got_usr1, got_usr2, got_urg, got_term;
 
 static void on_signal(int sig)
 {
 	if (sig == SIGUSR1) {
 		got_usr1 = 1;
+	} else if (sig == SIGUSR2) {
+		got_usr2 = 1;
 	} else if (sig == SIGURG) {
 		got_urg = 1;
 	} else {
@@ -86,6 +91,7 @@ int main(int argc, char **argv)
 	sa.sa_handler = on_signal;
 	sigaction(SIGUSR1, &sa, NULL);
 	sigaction(SIGURG, &sa, NULL);
+	sigaction(SIGUSR2, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 	scr = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
@@ -95,7 +101,8 @@ int main(int argc, char **argv)
 	a_type_dialog = atom(c, "_NET_WM_WINDOW_TYPE_DIALOG");
 	a_state = atom(c, "_NET_WM_STATE");
 	a_modal = atom(c, "_NET_WM_STATE_MODAL");
-	xcb_window_t main_w = win_new(0, 0, 640, 400, false, 0xeee6d3), dlg = 0, menu = 0;
+	xcb_window_t main_w = win_new(0, 0, 640, 400, false, 0xeee6d3), dlg = 0, menu = 0, re = 0;
+	int re_step = 0;   /* 0 none, 1 up modal, 2 down, 3 up not modal (then 2 again) */
 	named(main_w, title);
 	xcb_map_window(c, main_w);
 	xcb_flush(c);
@@ -118,6 +125,29 @@ int main(int argc, char **argv)
 			} else {
 				xcb_destroy_window(c, dlg);
 				dlg = 0;
+			}
+		}
+		if (got_usr2) {
+			got_usr2 = 0;
+			if (!re) {
+				char t[136];
+				snprintf(t, sizeof t, "%sre", title);
+				re = win_new(0, 0, 400, 160, false, 0xd0c8b8);
+				named(re, t);
+				xcb_icccm_set_wm_transient_for(c, re, main_w);
+				xcb_change_property(c, XCB_PROP_MODE_REPLACE, re, a_type, XCB_ATOM_ATOM, 32, 1, &a_type_dialog);
+			}
+			if (re_step == 0) {
+				xcb_change_property(c, XCB_PROP_MODE_REPLACE, re, a_state, XCB_ATOM_ATOM, 32, 1, &a_modal);
+				xcb_map_window(c, re);
+				re_step = 1;
+			} else if (re_step == 1 || re_step == 3) {
+				xcb_unmap_window(c, re);
+				xcb_delete_property(c, re, a_state);
+				re_step = 2;
+			} else {
+				xcb_map_window(c, re);   /* (no _NET_WM_STATE this time) */
+				re_step = 3;
 			}
 		}
 		if (got_urg) {

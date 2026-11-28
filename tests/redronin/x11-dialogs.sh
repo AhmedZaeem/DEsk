@@ -79,6 +79,20 @@ p=$(j xpar)
 	&& pass "closed, the keys back to its X11 window" || fail "after the X11 dialog: $p"
 g=$(grep -o 'rr-dialogs: xpardlg went in [0-9.]* ms, the keys to [a-z]*' "$log" | head -n 1)
 echo "$g" | grep -q 'the keys to xpar$' && pass "${g#rr-dialogs: }" || fail "X11 dialog going: [$g]"
+# one dialog window used again, as Java's JDialogs are (Android Studio): mapped
+# modal, unmapped, mapped again without _NET_WM_STATE_MODAL -- not modal now
+kill -USR2 $xp; up xparre; sleep 1.5
+dd pointer $((px + 30)) $((py + 50)); sleep 0.3; dd button left down; dd button left up; sleep 1
+[ "$(fld "$(j xparre)" focused)" = true ] && pass "a reused X11 dialog, mapped modal: its window clicked, it keeps the keys" \
+	|| fail "reused dialog, modal: $(j xparre)"
+kill -USR2 $xp; sleep 1.5
+! j xparre | grep -q . && pass "the reused dialog unmapped" || fail "reused dialog still up: $(j xparre)"
+kill -USR2 $xp; up xparre; sleep 1.5
+dd pointer $((px + 30)) $((py + 50)); sleep 0.3; dd button left down; dd button left up; sleep 1
+[ "$(fld "$(j xpar)" focused)" = true ] \
+	&& pass "mapped again without the modal atom: its window clicked takes the keys (not modal now)" \
+	|| fail "reused dialog remapped without the atom is still modal: $(j xparre) / $(j xpar)"
+kill -USR2 $xp; sleep 1
 kill -URG $xp; sleep 1
 m=$(grep -o 'rr-dialogs: an X11 menu seen after [0-9.]* ms' "$log" | head -n 1)
 ms=$(echo "$m" | sed -n 's/.*after \([0-9]*\).*/\1/p')

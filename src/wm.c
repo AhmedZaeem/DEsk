@@ -45731,7 +45731,7 @@ static void xview_map_request(struct wl_listener *listener, void *data)
 	xcb_get_property_reply_t *r = xcb_get_property_reply(xc,
 		xcb_get_property(xc, 0, xs->window_id, server->xatom[XS_STATE], XCB_ATOM_ATOM, 0, 32),
 		NULL);
-	bool full = false, max = false;
+	bool full = false, max = false, modal = false;
 	if (r && r->type == XCB_ATOM_ATOM && r->format == 32) {
 		const xcb_atom_t *a = xcb_get_property_value(r);
 		int n = xcb_get_property_value_length(r) / 4;
@@ -45739,11 +45739,17 @@ static void xview_map_request(struct wl_listener *listener, void *data)
 			/* rr/dialogs: modal from the start, which wlroots reads only from
 			 * a later _NET_WM_STATE message; its own field, kept by it after */
 			if (server->xatom[XS_MODAL] != XCB_ATOM_NONE && a[i] == server->xatom[XS_MODAL]) {
-				xs->modal = true;
+				modal = true;
 			}
 			full = full || a[i] == server->xatom[XS_FULLSCREEN];
 			max = max || a[i] == server->xatom[XS_MAX_VERT] || a[i] == server->xatom[XS_MAX_HORZ];
 		}
+	}
+	/* as the state says now, either way: Java (Android Studio) maps the same
+	 * JDialog window again for another use, and a remap without the atom is
+	 * not modal any more (the read failing leaves it as it was) */
+	if (r && server->xatom[XS_MODAL] != XCB_ATOM_NONE) {
+		xs->modal = modal;
 	}
 	free(r);
 	if (full && !xs->fullscreen) {

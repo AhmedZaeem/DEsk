@@ -224,7 +224,10 @@ then closes the scroll (with a search typed, the foot says *Esc clear the
 search*), ←/→ and PgUp/PgDn move between
 columns, and Enter closes the scroll.
 
-### Launcher (Super+D, a tap of Super)
+### Launcher (Super+D)
+
+Super on its own does nothing in the Red Ronin set (`super_tap = none`);
+`super_tap = launcher` in shell.conf brings the tap back.
 
 fuzzel stays, since it is upstream. `packaging/redronin/fuzzel.ini`
 dresses it as a tool: washi `F2EDE3`, sumi text, a 6-px lacquer rim, the

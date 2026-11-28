@@ -1941,10 +1941,10 @@ mtl icon_material(int id, vec3 pw)
 	case MID_CC_PANEL: {
 		float t = room_fbm(w.x * 6.0, (w.y + w.z) * 6.0);
 		float lev = room_noise(w.x * 1.6, (w.y + w.z) * 48.0);
-		m.albedo = mix(vec3(0.030, 0.021, 0.017), vec3(0.050, 0.034, 0.026), t);
+		m.albedo = mix(vec3(0.062, 0.044, 0.034), vec3(0.100, 0.070, 0.053), t);
 		m.albedo *= 0.94 + lev * 0.10;
 		float sc = scratch_at(w.x, w.y * 0.8 + w.z * 0.8, 0.30, 5.0, 0.004, 13.0);
-		m.albedo = mix(m.albedo, vec3(0.074, 0.052, 0.040), sc * 0.22);
+		m.albedo = mix(m.albedo, vec3(0.125, 0.090, 0.068), sc * 0.12);
 		m.rough = (id == MID_CC_PANEL) ? 0.34 : 0.40;
 		m.coat = (id == MID_CC_PANEL) ? 0.62 : 0.52;
 		m.coat_rough = 0.075 + t * 0.03 + sc * 0.05;
@@ -1957,7 +1957,7 @@ mtl icon_material(int id, vec3 pw)
 		float t = room_fbm(w.x * 18.0, (w.y + w.z) * 18.0);
 		float rust = clampf(room_fbm2(w.x * 3.1 + 21.0, (w.y + w.z) * 3.1) * 1.6 - 0.55,
 			0.0, 1.0);
-		m.albedo = mix(vec3(0.090, 0.086, 0.082), vec3(0.170, 0.162, 0.150), t);
+		m.albedo = mix(vec3(0.120, 0.115, 0.108), vec3(0.215, 0.205, 0.190), t);
 		m.albedo = mix(m.albedo, vec3(0.160, 0.072, 0.034), rust * 0.40);
 		m.rough = clampf(0.22 + t * 0.10 + rust * 0.30, 0.05, 1.0);
 		m.metal = 0.90 * (1.0 - rust * 0.6);
@@ -2006,7 +2006,7 @@ mtl icon_material(int id, vec3 pw)
 		float rub = room_fbm2(w.x * 2.4 + 3.0, (w.y - w.z) * 2.4);
 		float fine = room_noise(w.x * 23.0, (w.y + w.z) * 23.0);
 		float thru = 0.0 * (rub + fine);
-		vec3 roiro = mix(vec3(0.034, 0.024, 0.019), vec3(0.052, 0.036, 0.028), t);
+		vec3 roiro = mix(vec3(0.054, 0.038, 0.030), vec3(0.083, 0.058, 0.045), t);
 		m.albedo = roiro;
 		m.rough = 0.36 + thru * 0.14;
 		m.coat = 0.52 * (1.0 - thru * 0.4);

@@ -16,7 +16,7 @@ export WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 LANG=C.UTF-8
 export DESK_SOUND=file:/dev/null DESK_TEST_NO_POWER=1   # never the speakers, never the power
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/desk" "$XDG_CONFIG_HOME/waybar" "$XDG_CONFIG_HOME/fuzzel"
 chmod 700 "$XDG_RUNTIME_DIR"
-{ cat /work/packaging/redronin/shell.conf; printf 'lights_at_login = no\nweather = no\ngraphics = low\n'; } \
+{ cat /work/packaging/redronin/shell.conf; printf 'lights_at_login = no\nweather = no\ngraphics = low\nterminal_style = plain\n'; } \
 	> "$XDG_CONFIG_HOME/desk/shell.conf"
 cp /work/packaging/redronin/fuzzel.ini "$XDG_CONFIG_HOME/fuzzel/fuzzel.ini"
 printf '{"layer":"top","position":"bottom","height":30,"modules-left":["clock"]}\n' \

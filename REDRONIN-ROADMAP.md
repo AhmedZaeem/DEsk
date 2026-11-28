@@ -39,8 +39,9 @@ when they pass with evidence: frame traces, test output, screenshots.
    - Super+V: flip the split.
    - The old DEsk meanings move to other keys: Super+B for the bookcase,
      Super+Ctrl+−/= for the ratio.
-3. **Tap Super:** tapping Super on its own opens the launcher, most-used
-   apps first.
+3. **Tap Super:** tapping Super on its own opened the launcher, most-used
+   apps first. (2026-11-28: no longer the default; Super+D is the launcher,
+   `super_tap = launcher` brings the tap back.)
 4. **Profiler:** the frame profiler is on for your next login.
 - **Checks:**
   - `desk-ctl binds` shows each key against its Hyprland meaning;

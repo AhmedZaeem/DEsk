@@ -42,6 +42,7 @@
 #include "apps.h"
 #include "panel.h"
 #include "theme.h"
+#include "term.h"   /* rr/term */
 #ifdef DESK_HAVE_GPU
 #include "storm.h"
 #include "wstrans.h"
@@ -587,6 +588,10 @@ struct desk_toplevel {
 	bool min_max, min_full, min_pinned;   /* and opened out, on the whole screen, pinned */
 	struct wlr_scene_buffer *drop_hl;   /* a sheet Super-dragged over it: let go here, they swap */
 	uint64_t drop_hl_key;
+	/* rr/tile2: moved or sized by the keys, its tile ringed in vermilion
+	 * while Super is held (and a moment after, for desk-ctl) */
+	struct wlr_scene_buffer *kb_hl;
+	uint64_t kb_hl_key;
 	/* ---- end rr/tiling ---- */
 	/* its bottom edge lifted off the drawer's pull (view_peek): how tall
 	 * it was, and how tall it was made; 0, not lifted */
@@ -1737,8 +1742,19 @@ struct desk_server {
 	 * A lever goes over in CC_LEVER_S with a settle at the end of its throw (cc_lever_at). A
 	 * drawer comes out to you along one curve, and the slot it left stays dark; what is in it
 	 * is netman.c's and bluez.c's, copied in as it changes (cab_fill). */
-	double cc_lever[2], cc_lever_from[2], cc_lever_start[2], cc_lever_to[2];
-	bool cc_lever_moving[2];
+	double cc_lever[3], cc_lever_from[3], cc_lever_start[3], cc_lever_to[3];
+	bool cc_lever_moving[3];
+	/* rr/console2: the VPN profiles NetworkManager has to offer (netman.c: names, uuids and
+	 * whether each is up -- nothing else of them), and the tag's wish after a press until
+	 * NetworkManager says it is so: 1 up, 0 down, -1 none */
+	struct nm_vpn cc_vpns[NM_VPNS_MAX];
+	int cc_nvpn;
+	char cc_vpn_said[96];
+	int cc_vpn_want;
+	double cc_vpn_want_until;
+	unsigned cc_vpn_refused, cc_vpn_refused_then;   /* NetworkManager's refusals: now, at the press */
+	bool cc_nm_present;
+	int cc_settings_opened;         /* for desk-ctl query: the full settings asked for */
 	/* (the tansu) each thing that shows a state by where it is -- the shoji, the block on the
 	 * string, the cord's knot, a seal seated -- where it is, from where, to where, since when
 	 * (cc_mv_step); and the soroban's three rows, the same way (cc_bead_step) */
@@ -1749,6 +1765,7 @@ struct desk_server {
 	int cc_bead_from[3], cc_bead_to[3], cc_bead_pend[3];
 	bool cc_bead_moving[3];
 	double cc_meters_at;            /* when the meters were last read for the soroban */
+	bool cc_meters_held;            /* desk-ctl cabinet hold-meters: the soroban not read (tests) */
 	int cc_mute_want;               /* the block laid on or taken off, before the mixer says: -1 */
 	int cc_lock_count, cc_sleep_count;   /* for desk-ctl query: LOCK and SLEEP pressed */
 	/* desk-ctl query's points to press each control at, found once for a layout (cc_query) */
@@ -2127,6 +2144,7 @@ struct desk_server {
 	bool tap_armed;              /* Super is down and nothing else has been */
 	double tap_at;               /* when it went down (seconds, monotonic) */
 	unsigned tile_seq;
+	struct wl_event_source *kb_hl_timer;   /* rr/tile2: the ring of a sheet moved by the keys */
 	int ctl_fd;
 	struct wl_event_source *ctl_src;
 	struct wl_event_source *press_src;   /* rr/shelf-perf: the book press's stills (book-press.c) */
@@ -2217,6 +2235,10 @@ static const char *terminal_cmd(void)
 		"konsole", "gnome-terminal", "kgx", "xfce4-terminal", "mate-terminal",
 		"lxterminal", "tilix", "terminator",
 	};
+	/* rr/term: kitty in the theme, when there is one to be in (term.h) */
+	if (desk_term_kitty_conf() && on_path("kitty") && on_path("desk-terminal")) {
+		return "desk-terminal";
+	}
 	for (size_t i = 0; i < sizeof terms / sizeof terms[0]; i++) {
 		if (on_path(terms[i])) {
 			return terms[i];
@@ -2782,7 +2804,12 @@ static void shadow_sync_body(struct desk_shadow *sh, struct wlr_scene_tree *tree
 			wlr_scene_node_set_position(&sh->node->node, 0, 0);
 			sh->node->node.data = NULL;
 		} else {
-			double k = sh->slip ? 0.5 : 1.0;
+			/* rr/glitch: and a large sheet's, all blur too, as a dialog's:
+			 * drawn whole for every sheet the tiling moved, a window opening
+			 * or closing among three others stood the desk still 40 to
+			 * 117 ms (2026-11-28, 2560x1440); the scene stretches it, and
+			 * the corner's look under it (paint_scene_buffer) does too */
+			double k = sh->slip || (long)w * h > 640L * 480L ? 0.5 : 1.0;
 			struct desk_buf *buffer = buf_create((int)ceil((w + pad * 2) * k),
 				(int)ceil((h + pad * 2) * k));
 			cairo_scale(buffer->cr, k, k);
@@ -9967,6 +9994,8 @@ static void console_state(const struct desk_server *server,
 	/* rr/console: where each tag is in its turn, and everything else that moves */
 	st->lever[0] = server->cc_lever[0];
 	st->lever[1] = server->cc_lever[1];
+	st->lever[2] = server->cc_lever[2];
+	st->vpn_shown = server->cc_nvpn > 0;
 	for (int i = 0; i < DESK_CC_COUNT; i++) {
 		st->mv[i] = server->cc_mv[i];
 	}
@@ -10072,6 +10101,8 @@ static int cc_paint_order(int k)
 
 /* rr/console (below) */
 static bool cc_lever_step(struct desk_server *server, int k, double now);
+static bool cc_vpn_up(const struct desk_server *server);
+static void cab_pull(struct desk_server *server, int which);
 static bool cc_mv_step(struct desk_server *server, double now, bool snap);
 static bool cc_bead_step(struct desk_server *server, double now, bool snap);
 static bool cab_step(struct desk_server *server, double now);
@@ -10255,7 +10286,8 @@ static void console_toggle(struct desk_server *server)
 	cab_put_away(server);
 	server->cc_lever[0] = server->cc_wifi ? 1.0 : 0.0;
 	server->cc_lever[1] = server->cc_bt ? 1.0 : 0.0;
-	server->cc_lever_moving[0] = server->cc_lever_moving[1] = false;
+	server->cc_lever[2] = cc_vpn_up(server) ? 1.0 : 0.0;
+	server->cc_lever_moving[0] = server->cc_lever_moving[1] = server->cc_lever_moving[2] = false;
 	double now = monotonic_sec();
 	double cur = server->cc_t;
 	server->cc_from = cur;
@@ -10603,6 +10635,7 @@ static int console_live_cb(void *data)
 	bool cab_going = cab_step(server, now);
 	bool levers = cc_lever_step(server, 0, now);
 	levers = cc_lever_step(server, 1, now) || levers;
+	levers = cc_lever_step(server, 2, now) || levers;
 	if (server->cc_mute_want >= 0 && server->cc_meters.muted == (server->cc_mute_want != 0)) {
 		server->cc_mute_want = -1;   /* the mixer has it now */
 	}
@@ -10887,6 +10920,31 @@ static void console_press(struct desk_server *server, int which)
 		break;
 	}
 	switch (which) {
+	case DESK_CC_VPN:
+		/* rr/console2: one VPN, the tag turns it on or off; more than one, they are in the
+		 * drawer, each by name */
+		if (server->cc_nvpn <= 0) {
+			return;   /* (no tag hangs there) */
+		}
+		if (server->cc_nvpn > 1) {
+			cab_pull(server, DESK_CAB_VPN);
+			return;
+		} else {
+			const struct nm_vpn *v = &server->cc_vpns[0];
+			bool up = !cc_vpn_up(server);
+			if (v->busy) {
+				snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.35);
+				return;   /* on its way: let it get there */
+			}
+			server->cc_vpn_want = up ? 1 : 0;
+			server->cc_vpn_want_until = monotonic_sec() + 30.0;
+			server->cc_vpn_refused_then = server->cc_vpn_refused;
+			netman_vpn_set(v->uuid, up);
+			snd_at(server, up ? DESK_SND_CC_LEVER_UP : DESK_SND_CC_LEVER_DOWN, server->cursor->x,
+				1.0);
+			wlr_log(WLR_INFO, "console: the VPN tag turned %s", up ? "on" : "off");
+		}
+		break;
 	case DESK_CC_WIFI:
 	case DESK_CC_BT: {
 		bool wifi = which == DESK_CC_WIFI;
@@ -10959,7 +11017,8 @@ static void console_open_settings(struct desk_server *server, int which)
 	static const char *const DISPLAYS[] = { "network.cycles.wdisplays.desktop",
 		"nwg-displays.desktop", "xfce-display-settings.desktop",
 		"mate-display-properties.desktop", NULL };
-	const char *const *ids = which == DESK_CC_NET || which == DESK_CC_WIFI ? NETWORK
+	const char *const *ids = which == DESK_CC_NET || which == DESK_CC_WIFI
+			|| (which == DESK_CC_VPN && server->cc_nvpn > 0) ? NETWORK
 		: which == DESK_CC_BT ? BLUETOOTH : which == DESK_CC_VOL ? SOUND
 		: which == DESK_CC_DISPLAY ? DISPLAYS : NULL;
 	if (!ids) {
@@ -10973,7 +11032,9 @@ static void console_open_settings(struct desk_server *server, int which)
 	if (app) {
 		wlr_log(WLR_INFO, "console: %s, for the %s", app->id,
 			which == DESK_CC_BT ? "Bluetooth lever" : which == DESK_CC_VOL
-				? "volume knob" : which == DESK_CC_DISPLAY ? "screens" : "network");
+				? "volume knob" : which == DESK_CC_DISPLAY ? "screens"
+				: which == DESK_CC_VPN ? "VPN" : "network");
+		server->cc_settings_opened++;
 		desk_app_launch(app);
 	} else {
 		wlr_log(WLR_INFO, "console: nothing installed to show this in full");
@@ -11100,7 +11161,9 @@ static bool cc_mv_step(struct desk_server *server, double now, bool snap)
 #define CC_BEAD_HOLD_S 2.0
 static bool cc_bead_step(struct desk_server *server, double now, bool snap)
 {
-	if (snap || now - server->cc_meters_at >= 0.5) {
+	/* (held for a test that counts the frames of a cabinet standing still: a machine under load
+	 * moves the CPU row, and each slide is frames that are not a regression) */
+	if (snap || (!server->cc_meters_held && now - server->cc_meters_at >= 0.5)) {
 		double dt = snap ? 0.0 : now - server->cc_meters_at;
 		desk_meters_read(&server->cc_meters);
 		server->cc_meters_at = now;
@@ -11151,10 +11214,26 @@ static bool cc_bead_step(struct desk_server *server, double now, bool snap)
 	return going;
 }
 
+/* rr/console2: is the VPN tag turned to its red side -- the wish after a press, until
+ * NetworkManager has said so or the wish has run out; else whether any VPN is up */
+static bool cc_vpn_up(const struct desk_server *server)
+{
+	if (server->cc_vpn_want >= 0) {
+		return server->cc_vpn_want != 0;
+	}
+	for (int i = 0; i < server->cc_nvpn; i++) {
+		if (server->cc_vpns[i].active || server->cc_vpns[i].busy) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /* how far over lever k is now, and whether it has come to rest */
 static bool cc_lever_step(struct desk_server *server, int k, double now)
 {
-	double to = (k == 0 ? server->cc_wifi : server->cc_bt) ? 1.0 : 0.0;
+	double to = (k == 0 ? server->cc_wifi : k == 1 ? server->cc_bt : cc_vpn_up(server)) ? 1.0
+		: 0.0;
 	if (!server->cc_lever_moving[k] || server->cc_lever_to[k] != to) {
 		if (!server->cc_lever_moving[k] && fabs(server->cc_lever[k] - to) < 1e-6) {
 			return false;
@@ -11245,6 +11324,26 @@ static void cab_fill(struct desk_server *server)
 		} else {
 			snprintf(c->foot, sizeof c->foot, "%s", TR("asking NetworkManager"));
 		}
+	} else if (c->which == DESK_CAB_VPN) {
+		/* rr/console2: the VPN profiles, by name: pressed, one comes up or goes down */
+		c->radio = true;
+		c->present = server->cc_nm_present;
+		snprintf(c->foot, sizeof c->foot, "%s", server->cc_vpn_said[0] ? server->cc_vpn_said
+			: TR("Right-click or 設 for the profiles in full"));
+		for (int i = 0; i < server->cc_nvpn && c->n < DESK_CAB_ROWS; i++) {
+			const struct nm_vpn *v = &server->cc_vpns[i];
+			struct desk_cab_row *r = &c->row[c->n];
+			memset(r, 0, sizeof *r);
+			snprintf(server->cab_path[c->n], sizeof server->cab_path[c->n], "%s", v->uuid);
+			snprintf(r->name, sizeof r->name, "%s", v->id);
+			r->bars = -1;
+			r->battery = -1;
+			r->on = v->active;
+			r->busy = v->busy;
+			snprintf(r->note, sizeof r->note, "%s", v->busy ? TR("on its way")
+				: v->wireguard ? "WireGuard" : TR("VPN"));
+			c->n++;
+		}
 	} else if (c->which == DESK_CAB_BT) {
 		static struct bz_state st;
 		c->radio = server->cc_bt != 0;
@@ -11316,13 +11415,56 @@ static void cab_fill(struct desk_server *server)
 static void paint_console(struct desk_server *server);
 
 /* netman.c or bluez.c has a new picture */
+/* rr/console2: what NetworkManager last said of the VPN profiles, copied in; true if the tag
+ * (or the VPN drawer) would show something else now */
+static bool cc_vpn_take(struct desk_server *server)
+{
+	static struct nm_state st;
+	if (!netman_snapshot(&st)) {
+		return false;
+	}
+	bool was_up = cc_vpn_up(server);
+	bool changed = st.nvpn != server->cc_nvpn
+		|| memcmp(st.vpn, server->cc_vpns, sizeof st.vpn[0] * (size_t)st.nvpn) != 0
+		|| strcmp(st.vpn_said, server->cc_vpn_said) != 0;
+	server->cc_nvpn = st.nvpn;
+	server->cc_nm_present = st.present;
+	server->cc_vpn_refused = st.vpn_refused;
+	memcpy(server->cc_vpns, st.vpn, sizeof st.vpn);
+	snprintf(server->cc_vpn_said, sizeof server->cc_vpn_said, "%s", st.vpn_said);
+	if (server->cc_vpn_want >= 0) {
+		/* the wish lasts until NetworkManager agrees, refuses this press (not an old one), or
+		 * it runs out */
+		bool any = false, busy = false;
+		for (int i = 0; i < st.nvpn; i++) {
+			any |= st.vpn[i].active;
+			busy |= st.vpn[i].busy;
+		}
+		if ((!busy && any == (server->cc_vpn_want != 0))
+			|| st.vpn_refused != server->cc_vpn_refused_then
+			|| monotonic_sec() > server->cc_vpn_want_until) {
+			server->cc_vpn_want = -1;
+		}
+	}
+	return changed || was_up != cc_vpn_up(server);
+}
+
 static void cab_changed(void *data)
 {
 	struct desk_server *server = data;
-	if (server->cab.which == DESK_CAB_NONE) {
+	bool vpn = cc_vpn_take(server);
+	if (server->cab.which == DESK_CAB_NONE || (!vpn && server->cab.which == DESK_CAB_VPN)) {
+		if (vpn && console_up(server)) {
+			console_live(server, true);   /* the tag turns now */
+			paint_console(server);
+			server_schedule_frames(server);
+		}
 		return;
 	}
 	cab_fill(server);
+	if (vpn) {
+		console_live(server, true);
+	}
 	if (console_up(server)) {
 		paint_console(server);
 		server_schedule_frames(server);
@@ -11331,7 +11473,7 @@ static void cab_changed(void *data)
 
 static void cab_watch(int which, bool on)
 {
-	if (which == DESK_CAB_WIFI) {
+	if (which == DESK_CAB_WIFI || which == DESK_CAB_VPN) {
 		netman_watch(on);
 	} else if (which == DESK_CAB_BT) {
 		bluez_watch(on);
@@ -11373,7 +11515,7 @@ static void cab_pull(struct desk_server *server, int which)
 		cab_watch(which, true);
 		snd_at(server, DESK_SND_CC_LID_UP_STOP, server->cursor->x, 0.35);
 		wlr_log(WLR_INFO, "console: the %s drawer out", which == DESK_CAB_WIFI ? "Wi-Fi"
-			: "Bluetooth");
+			: which == DESK_CAB_VPN ? "VPN" : "Bluetooth");
 	}
 	server->cab_from = c->out;
 	server->cab_start = monotonic_sec();
@@ -11499,7 +11641,14 @@ static void cab_act(struct desk_server *server, int part, int row)
 			return;
 		}
 		c->focus = row;
-		if (wifi) {
+		if (c->which == DESK_CAB_VPN) {
+			/* rr/console2: up, or down; the wish shows on the tag at once */
+			bool up = !c->row[row].on;
+			netman_vpn_set(server->cab_path[row], up);
+			c->row[row].busy = true;
+			snprintf(c->row[row].note, sizeof c->row[row].note, "%s", TR("on its way"));
+			wlr_log(WLR_INFO, "console: a VPN asked %s from the drawer", up ? "up" : "down");
+		} else if (wifi) {
 			if (c->row[row].on) {
 				snprintf(c->foot, sizeof c->foot, "%s", TR("Joined; 忘 forgets it"));
 			} else {
@@ -11521,6 +11670,10 @@ static void cab_act(struct desk_server *server, int part, int row)
 		}
 		break;
 	case DESK_CAB_HIT_RESCAN:
+		if (c->which == DESK_CAB_VPN) {
+			console_open_settings(server, DESK_CC_VPN);   /* 設 */
+			return;
+		}
 		netman_rescan();
 		c->scanning = true;
 		break;
@@ -11557,7 +11710,8 @@ static bool cab_press(struct desk_server *server, uint32_t button)
 		if (part != DESK_CAB_HIT_NONE) {
 			if (button == BTN_RIGHT) {
 				console_open_settings(server, server->cab.which == DESK_CAB_WIFI
-					? DESK_CC_WIFI : DESK_CC_BT);
+					? DESK_CC_WIFI : server->cab.which == DESK_CAB_VPN ? DESK_CC_VPN
+					: DESK_CC_BT);
 				return true;
 			}
 			if (button != BTN_LEFT || part == DESK_CAB_HIT_BODY || part == DESK_CAB_HIT_SLIP) {
@@ -11804,7 +11958,8 @@ static void cab_paint(struct desk_server *server, unsigned room)
 
 /* desk-ctl do cabinet ...: the drawers driven for the tests, as a hand would drive them.
  *   cabinet click X Y [right]   the pointer there, and a button pressed and let go
- *   cabinet wifi | bt | shut    a drawer pulled out, or put back
+ *   cabinet wifi | bt | vpn | shut    a drawer pulled out, or put back
+ *   cabinet hold-meters on | off      the soroban's readings held still (idle-frames check)
  *   cabinet type TEXT           typed on the slip, as keys would type it
  *   cabinet enter | escape      those two keys */
 static bool cab_ctl(struct desk_server *server, const char *cmd)
@@ -11836,6 +11991,19 @@ static bool cab_ctl(struct desk_server *server, const char *cmd)
 	}
 	if (!strcmp(verb, "wifi") || !strcmp(verb, "bt")) {
 		cab_pull(server, !strcmp(verb, "wifi") ? DESK_CAB_WIFI : DESK_CAB_BT);
+		return true;
+	}
+	if (!strcmp(verb, "hold-meters")) {
+		/* for the idle-frames check: the soroban's readings stay where they are (on) */
+		server->cc_meters_held = !strcmp(rest, "on");
+		server->cc_meters_at = monotonic_sec();
+		return true;
+	}
+	if (!strcmp(verb, "vpn")) {
+		if (server->cc_nvpn <= 0) {
+			return false;   /* (no VPN profile: no drawer for one) */
+		}
+		cab_pull(server, DESK_CAB_VPN);
 		return true;
 	}
 	if (!strcmp(verb, "shut")) {
@@ -11876,7 +12044,7 @@ static void cc_query(struct desk_server *server, FILE *f)
 {
 	static const char *const NAME[DESK_CC_COUNT] = { "wifi", "bt", "vol", "bright", "soroban",
 		"battery", "net", "off", "boot", "out", "key", "screen", "lock", "sleep", "suspend", "air",
-		"save", "night", "display", "mute", "lid" };
+		"save", "night", "display", "mute", "lid", "vpn" };
 	static const char *const MODE[DESK_SCREENS_MODES] = { "extend", "mirror", "this", "other" };
 	int w = server->desk_w, h = server->desk_h;
 	struct desk_console_state st;
@@ -11886,7 +12054,8 @@ static void cc_query(struct desk_server *server, FILE *f)
 		"\"night\":%s,\"night_ok\":%s,\"air\":%s,\"save\":%s,\"save_ok\":%s,\"mode\":\"%s\","
 		"\"key\":%.2f,\"lid\":%.2f,\"locks\":%d,\"sleeps\":%d,\"knot\":%.2f,"
 		"\"beads\":[%d,%d,%d],\"mv\":{\"night\":%.2f,\"mute\":%.2f,\"air\":%.2f,"
-		"\"save\":%.2f}",
+		"\"save\":%.2f},\"vpn\":{\"shown\":%s,\"on\":%s,\"n\":%d,\"tag\":%.2f,"
+		"\"settings\":%d}",
 		console_up(server) && server->cc_t > 0.999 ? "true" : "false",
 		server->cc_wifi ? "true" : "false", server->cc_bt ? "true" : "false",
 		st.lever[0], st.lever[1], server->cc_vol, st.mixer ? "true" : "false",
@@ -11899,7 +12068,9 @@ static void cc_query(struct desk_server *server, FILE *f)
 			? MODE[server->screens_mode] : "?",
 		server->cc_key, server->cc_guard, server->cc_lock_count, server->cc_sleep_count,
 		st.mv[DESK_CC_NET], st.bead_to[0], st.bead_to[1], st.bead_to[2], st.mv[DESK_CC_NIGHT],
-		st.mv[DESK_CC_MUTE], st.mv[DESK_CC_AIR], st.mv[DESK_CC_SAVE]);
+		st.mv[DESK_CC_MUTE], st.mv[DESK_CC_AIR], st.mv[DESK_CC_SAVE],
+		st.vpn_shown ? "true" : "false", cc_vpn_up(server) ? "true" : "false", server->cc_nvpn,
+		st.lever[2], server->cc_settings_opened);
 	/* each control: the point of the hit map nearest the middle of all its points -- found once
 	 * for a size, a room and the lid's place, and kept (a scan of the screen is not for every
 	 * query) */
@@ -11954,8 +12125,8 @@ static void cc_query(struct desk_server *server, FILE *f)
 	fprintf(f, ",\"controls\":{");
 	bool first = true;
 	for (int i = 0; kept && i < DESK_CC_COUNT; i++) {
-		if (server->cc_q_x[i] < 0) {
-			continue;
+		if (server->cc_q_x[i] < 0 || (i == DESK_CC_VPN && !st.vpn_shown)) {
+			continue;   /* (rr/console2: no VPN tag hangs there without a VPN) */
 		}
 		fprintf(f, "%s\"%s\":[%d,%d]", first ? "" : ",", NAME[i], server->cc_q_x[i],
 			server->cc_q_y[i]);
@@ -11981,7 +12152,8 @@ static void cab_query(struct desk_server *server, FILE *f)
 	int w = server->desk_w, h = server->desk_h;
 	fprintf(f, ",\"cabinet\":{\"drawer\":\"%s\",\"out\":%.3f,\"present\":%s,\"radio\":%s,"
 		"\"slip\":%s,\"slip_kind\":\"%s\",\"code\":\"%s\",\"dots\":%d,\"foot\":",
-		c->which == DESK_CAB_WIFI ? "wifi" : c->which == DESK_CAB_BT ? "bt" : "",
+		c->which == DESK_CAB_WIFI ? "wifi" : c->which == DESK_CAB_BT ? "bt"
+			: c->which == DESK_CAB_VPN ? "vpn" : "",
 		c->out, c->present ? "true" : "false", c->radio ? "true" : "false",
 		c->slip ? "true" : "false", c->slip_kind == DESK_CAB_SLIP_SAME ? "same" : "key",
 		c->slip_kind == DESK_CAB_SLIP_SAME ? c->slip_code : "", c->slip_dots);
@@ -12057,8 +12229,10 @@ static void cab_start(struct desk_server *server)
 	bool nm = netman_start(loop, cab_changed, server);
 	bool bz = bluez_start(loop, cab_changed, server);
 	server->cab.focus = -1;
+	server->cc_vpn_want = -1;
 	server->cc_lever[0] = server->cc_wifi ? 1.0 : 0.0;
 	server->cc_lever[1] = server->cc_bt ? 1.0 : 0.0;
+	server->cc_lever[2] = 0.0;
 	/* (the bus sysbus.c really uses: a test's is ignored in a desktop session) */
 	const char *bus = desk_sysbus_address();
 	wlr_log(WLR_INFO, "console: the drawers ask %s and %s, on %s%s",
@@ -14512,6 +14686,7 @@ static void shell_conf_defaults(struct shell_conf *c)
 	c->tap_click = true;
 	c->natural_scroll = false;
 	c->natural_wheel = false;
+	desk_term_conf_reset();   /* rr/term */
 	c->left_handed = false;
 	c->pointer_speed = 0.0;
 	c->kb_layout[0] = c->kb_second[0] = '\0';
@@ -14525,6 +14700,12 @@ static void shell_conf_defaults(struct shell_conf *c)
 static bool conf_other(struct shell_conf *c, const char *path, const char *key, const char *val)
 {
 	char why[200];
+	if (desk_term_conf_key(key, val, why, sizeof why)) {   /* rr/term (term.h) */
+		if (why[0]) {
+			wlr_log(WLR_ERROR, "%s: %s", path, why);
+		}
+		return true;
+	}
 	if (tile_conf_key(&c->tile, key, val, why, sizeof why)) {
 		if (why[0]) {
 			wlr_log(WLR_ERROR, "%s: %s", path, why);
@@ -15356,6 +15537,23 @@ static void tools_palette_from_theme(void)
 	desk_palette_set(&p);
 }
 
+/* rr/term: kitty's files for the theme, DESK_KITTY_CONF for the programs started, and the
+ * kitty windows started with them told to read them again (term.h) */
+static void term_theme_applied(void)
+{
+	bool fresh = desk_term_write_kitty(desk_theme_now());
+	const char *kc = desk_term_kitty_conf();
+	if (kc) {
+		setenv("DESK_KITTY_CONF", kc, 1);
+	} else {
+		unsetenv("DESK_KITTY_CONF");
+	}
+	if (fresh) {
+		int n = desk_term_tell_kitty();
+		wlr_log(WLR_INFO, "rr/term: kitty's files written for %s; %d kitty told", desk_theme_now()->id, n);
+	}
+}
+
 static void theme_applied(struct desk_server *server, bool first, bool changed)
 {
 	const struct desk_theme *t = desk_theme_now();
@@ -15371,6 +15569,7 @@ static void theme_applied(struct desk_server *server, bool first, bool changed)
 	}
 	setenv("DESK_THEME", t->id, 1);
 	setenv("DESK_THEME_GTK", t->gtk, 1);
+	term_theme_applied();   /* rr/term */
 	if (!changed) {
 		return;   /* (only the files again: a desk/fuzzel.ini made since is included) */
 	}
@@ -26783,9 +26982,24 @@ static void rules_apply(struct desk_server *server, struct desk_toplevel *v)
 	}
 	char id[128] = "";
 	view_app_id(v, id, sizeof id);
+	/* rr/tile2: app_id: is matched against the window's own app_id (X11: its
+	 * class and instance) as well as its desktop file's id */
+	const char *ids[4] = { id, NULL, NULL, NULL };
+	if (v->xdg_toplevel) {
+		ids[1] = v->xdg_toplevel->app_id;
+	}
+#ifdef DESK_HAVE_XWAYLAND
+	if (v->xsurface) {
+		ids[2] = v->xsurface->class;
+		ids[3] = v->xsurface->instance;
+	}
+#endif
 	struct tile_rule m;
-	if (!tile_rules_for(c->rules, c->n_rules, id, view_title(v), &m)) {
+	if (!tile_rules_for_ids(c->rules, c->n_rules, ids, 4, view_title(v), &m)) {
 		return;
+	}
+	if (!id[0] && ids[1]) {
+		snprintf(id, sizeof id, "%s", ids[1]);   /* (for the log) */
 	}
 	wlr_log(WLR_INFO, "rules for %s \"%s\": %#x", id, view_title(v), m.fx);
 	if (m.fx & TILE_FX_FLOAT) {
@@ -26912,6 +27126,9 @@ static void group_leave(struct desk_toplevel *v)
 static bool tile_dialog(const struct desk_toplevel *v);
 
 static void drop_hl_paint(struct desk_toplevel *v);
+static void tile_mark_moved(struct desk_server *server, struct desk_toplevel *v);   /* rr/tile2 */
+static void kb_hl_paint(struct desk_toplevel *v);
+static void kb_hl_drop(struct desk_toplevel *v);
 
 /* rr/tiling: a sheet with a drop shown on it, gliding to another size: drawn
  * again at the size it has got to */
@@ -26921,6 +27138,9 @@ static void drop_hl_tick(struct desk_server *server)
 	wl_list_for_each(v, &server->toplevels, link) {
 		if (v->drop_hl) {
 			drop_hl_paint(v);
+		}
+		if (v->kb_hl) {
+			kb_hl_paint(v);   /* rr/tile2 */
 		}
 		/* (and one put by that has left the scratchpad some other way --
 		 * dragged onto a stack's sheet -- is no longer put by) */
@@ -26950,6 +27170,7 @@ static void group_unmapped(struct desk_toplevel *v)
 	v->g_join = 0;
 	group_deco_drop(v);
 	drop_hl_drop(v);
+	kb_hl_drop(v);   /* rr/tile2 */
 	v->g_arrive = false;
 	v->g_locked = false;
 	v->fakefull = false;
@@ -26987,13 +27208,20 @@ static void group_unmapped(struct desk_toplevel *v)
  * is seen in its place -- once its rules are read (a rule may float it or
  * send it away), and never a dialog, a file chooser or another such
  * transient, which stays floating over its parent. */
+/* rr/term: a thing that is not laid in the tiling (thing.h tiles) */
+static bool thing_loose(const struct desk_toplevel *v)
+{
+	const struct desk_thing *t = view_thing(v);
+	return t && !t->tiles;
+}
+
 static void group_join_new(struct desk_server *server, struct desk_toplevel *v)
 {
 	unsigned gid = v->g_join;
 	v->g_join = 0;
 	if (!gid || !server->tiling || v->gid || !v->scene_tree || v->unmanaged || v->ime_popup
 			|| v->floating || v->pinned || v->fullscreen || v->maximized || v->above
-			|| view_thing(v) || v->ws == TILE_WS_SPECIAL || (tile_dialog(v) && !v->rule_tile)) {
+			|| thing_loose(v) || v->ws == TILE_WS_SPECIAL || (tile_dialog(v) && !v->rule_tile)) {
 		return;
 	}
 	struct desk_toplevel *f = NULL, *w;
@@ -27360,7 +27588,7 @@ static bool special_takes(struct desk_toplevel *v)
 	return v->ws == TILE_WS_SPECIAL && v->scene_tree && !v->unmanaged && !v->ime_popup
 		&& !v->pinned && !v->floating && !v->ws_hidden && v->sheet.phase == SHEET_IDLE
 		&& !v->sheet.in_drawer && !v->fullscreen && !v->maximized && !v->sp_leaving
-		&& v->scene_tree->node.enabled && !view_thing(v);
+		&& v->scene_tree->node.enabled && !thing_loose(v);
 }
 
 /* above the screen's top edge, as far as the sheet is tall */
@@ -27612,7 +27840,7 @@ static bool tile_declines_max(struct desk_toplevel *v, bool want)
 	 * button, a double click on its tabs or its header bar) */
 	coming_up = coming_up || (v->tiled && !(v->user_at > 0.0 && now - v->user_at < 0.5));
 	return want && coming_up && !v->maximized && v->server->tiling && !v->floating && !v->pinned
-		&& !v->unmanaged && !view_thing(v) && !tile_dialog(v)
+		&& !v->unmanaged && !thing_loose(v) && !tile_dialog(v)
 		&& !view_refuses(v, THING_NO_HALF);
 }
 
@@ -27634,11 +27862,132 @@ static void view_user_input(struct desk_server *server, struct wlr_surface *s)
 	}
 }
 
+/* ---- rr/tile2: the screen a sheet is going to ----
+ * A sheet gliding somewhere (sent to another screen, swapped with one there)
+ * is still where it set off from until the glide is done: the tiling counts
+ * it on the screen it is going to, or the next layout lays it back where it
+ * came from (movetoscreen and a move across screens undid themselves). */
+static struct wlr_output *tile_screen_of(struct desk_toplevel *v)
+{
+	if (!v->sz_glide || !v->scene_tree || v->fullscreen || v->sz_to.width <= 0) {
+		return view_screen(v);
+	}
+	struct desk_server *server = v->server;
+	double x = v->sz_to.x + v->sz_to.width * 0.5, y = v->sz_to.y + v->sz_to.height * 0.5;
+	if (v->scene_tree->node.parent == server->layer_win) {
+		x += server->desk_dx;
+		y += server->desk_dy + server->win_dy;
+	}
+	struct wlr_output *o = screen_at(server, x, y);
+	return o ? o : view_screen(v);
+}
+
+/* v's place in the tiling order made just before w's (w taking the place
+ * after), or at the end when there is no w: where a sheet put among another
+ * screen's goes, so it lands in the tile it was let go on or moved into
+ * instead of wherever its age put it */
+static void tile_seq_before(struct desk_server *server, struct desk_toplevel *v,
+	struct desk_toplevel *w)
+{
+	if (!w || w == v) {
+		if (!w) {
+			v->tile_seq = ++server->tile_seq;
+		}
+		return;
+	}
+	unsigned sq = w->tile_seq;
+	struct desk_toplevel *o;
+	wl_list_for_each(o, &server->toplevels, link) {
+		if (o != v && o->tile_seq >= sq) {
+			o->tile_seq++;
+		}
+	}
+	server->tile_seq++;
+	v->tile_seq = sq;
+	server->tile_sig = 0;
+}
+
+/* and just after w's (w keeping its place) */
+static void tile_seq_after(struct desk_server *server, struct desk_toplevel *v,
+	struct desk_toplevel *w)
+{
+	if (!w || w == v) {
+		return;
+	}
+	unsigned sq = w->tile_seq;
+	struct desk_toplevel *o;
+	wl_list_for_each(o, &server->toplevels, link) {
+		if (o != v && o->tile_seq > sq) {
+			o->tile_seq++;
+		}
+	}
+	server->tile_seq++;
+	v->tile_seq = sq + 1;
+	server->tile_sig = 0;
+}
+
+/* A sheet moved by the keys onto screen wo, beside w (the nearest tiled
+ * sheet that way): just before w in the order, or just after it --
+ * whichever lays it nearer the edge it came in by, as the layout of wo
+ * would have it then (master, dwindle, columns, a screen standing up:
+ * the order alone does not say which side a place is on). */
+static bool tile_takes(struct desk_toplevel *v, struct wlr_output *out);
+
+static bool tile_arrive_before(struct desk_server *server, struct desk_toplevel *v,
+	struct desk_toplevel *w, struct wlr_output *wo, enum tile_dir d)
+{
+	int n = 1, i = 0;
+	struct desk_toplevel *o;
+	wl_list_for_each(o, &server->toplevels, link) {
+		if (o != v && tile_takes(o, wo)) {
+			n++;
+			i += o->tile_seq < w->tile_seq;
+		}
+	}
+	if (n > SWITCHER_MAX || i + 1 >= n) {
+		return d == TILE_RIGHT || d == TILE_DOWN;
+	}
+	struct wlr_box a = max_area(server, wo);
+	int ows = out_ws(server, wo);
+	enum tile_layout lay = ws_layout_of(server, ows);
+	struct tile_shape sh;
+	ws_shape_of(server, ows, server->tile_flip, &sh);
+	double k = desk_px_per_pt(server->desk_w);
+	int gap = (int)lround(server->tile_gap_pt * k);
+	int go = server->conf.tile.smart_gaps && lay == TILE_LAYOUT_MONOCLE ? 0
+		: (int)lround(server->tile_gap_out_pt * k);
+	struct tile_box b[SWITCHER_MAX];
+	tile_arrange_shape(lay, (struct tile_box){ a.x, a.y, a.width, a.height }, n,
+		ws_ratio_of(server, ows), gap, go, &sh, b);
+	/* the middles of the two places, along the way it moved */
+	bool lr = d == TILE_LEFT || d == TILE_RIGHT;
+	double pb = lr ? b[i].x + b[i].w * 0.5 : b[i].y + b[i].h * 0.5;
+	double pa = lr ? b[i + 1].x + b[i + 1].w * 0.5 : b[i + 1].y + b[i + 1].h * 0.5;
+	if (fabs(pb - pa) < 1.0) {
+		return d == TILE_RIGHT || d == TILE_DOWN;
+	}
+	/* came in moving right (or down): by the left (top) edge, the smaller wins */
+	return (d == TILE_RIGHT || d == TILE_DOWN) ? pb < pa : pb > pa;
+}
+
+/* into the stack the screen out shows (a stack a screen), as a sheet carried there joins it */
+static void tile_join_screen_ws(struct desk_server *server, struct desk_toplevel *v,
+	struct wlr_output *out)
+{
+	struct desk_output *no = server->conf.tile.ws_per_screen && out ? desk_output_of(server, out)
+		: NULL;
+	if (no && no->ws >= 1 && !v->pinned && v->ws != TILE_WS_SPECIAL) {
+		v->ws = no->ws;
+		v->ws_auto = false;
+	}
+}
+/* ---- end rr/tile2 ---- */
+
 static bool tile_takes(struct desk_toplevel *v, struct wlr_output *out)
 {
 	if (!v->scene_tree || v->unmanaged || v->ime_popup || (v->floating && !tile_held(v)) || v->pinned
 		|| v->ws_hidden || !tile_ws_here(v) || v->sheet.phase != SHEET_IDLE || v->sheet.in_drawer
-		|| v->fullscreen || v->maximized || v->above || view_thing(v) || v->ua_on
+		|| v->fullscreen || v->maximized || v->above || thing_loose(v) || v->ua_on
 		|| view_refuses(v, THING_NO_HALF) || !v->scene_tree->node.enabled) {
 		return false;
 	}
@@ -27649,7 +27998,7 @@ static bool tile_takes(struct desk_toplevel *v, struct wlr_output *out)
 	}
 	/* (held in the hand it stays: picked up and moved, tile_lift takes it
 	 * out; a click on its heading moves nothing) */
-	return view_screen(v) == out && (v->rule_tile || !tile_dialog(v));
+	return tile_screen_of(v) == out && (v->rule_tile || !tile_dialog(v));   /* rr/tile2 */
 }
 
 static void tile_put(struct desk_toplevel *v, struct wlr_box to)
@@ -27669,6 +28018,82 @@ static void tile_put(struct desk_toplevel *v, struct wlr_box to)
 		view_send_position(v);
 	}
 }
+
+/* ---- rr/glitch: a new window offered its tile in its first configure ----
+ * A window coming up while the sheets are tiled was offered 680x430 (the
+ * size of a sheet put down loose), drew its first frame at that, was shown
+ * at that on a sheet already gliding out to its tile, and only a frame or
+ * three later drew itself the tile's size: for a fifth of a second a small
+ * drawing in the corner of a large blank sheet, on every program opened
+ * (2026-11-28, the owner: "render failures when I open a new app"). The
+ * tile it will be given is worked out here as tile_tick will work it out
+ * -- the same sheets on the pointer's screen, and this one last -- and
+ * offered first; anything that would put it elsewhere (a dialog, a rule, a
+ * group, the whole screen, another screen's stack) is left to the glide. */
+static bool tile_size_coming(struct desk_toplevel *v, int *w, int *h)
+{
+	struct desk_server *server = v->server;
+	if (!server->tiling || !v->xdg_toplevel || v->xdg_toplevel->parent
+		|| v->xdg_toplevel->requested.fullscreen || v->thing_want) {
+		return false;
+	}
+	const struct wlr_xdg_toplevel_state *st = &v->xdg_toplevel->current;
+	if (st->min_width > 0 && st->min_width == st->max_width && st->min_height > 0
+		&& st->min_height == st->max_height) {
+		return false;   /* one size only: left floating (tile_dialog) */
+	}
+	const struct tile_conf *c = &server->conf.tile;
+	if (c->n_rules) {
+		char id[128] = "";
+		view_app_id(v, id, sizeof id);
+		struct tile_rule m;
+		if (tile_rules_for(c->rules, c->n_rules, id, view_title(v), &m)) {
+			return false;
+		}
+	}
+	struct desk_toplevel *f = view_of_surface(server, server->seat->keyboard_state.focused_surface);
+	if (f && f->gid && f->g_front && f->tiled) {
+		return false;   /* it would join the group (tile_view_mapped) */
+	}
+	struct wlr_output *out = screen_at(server, server->cursor->x, server->cursor->y);
+	int ws = server->ws > 0 ? server->ws : 1;
+	if (!out || !out->enabled || out_ws(server, out) != ws || server->special_shown) {
+		return false;
+	}
+	int n = 0;
+	struct desk_toplevel *o;
+	wl_list_for_each(o, &server->toplevels, link) {
+		if (o != v && tile_takes(o, out)) {
+			n++;
+		}
+	}
+	if (n + 1 > SWITCHER_MAX) {
+		return false;
+	}
+	struct wlr_box a = max_area(server, out);
+	struct tile_shape shape;
+	ws_shape_of(server, ws, server->tile_flip, &shape);
+	enum tile_layout lay = ws_layout_of(server, ws);
+	int gap = (int)lround(server->tile_gap_pt * desk_px_per_pt(server->desk_w));
+	int gap_out = (int)lround(server->tile_gap_out_pt * desk_px_per_pt(server->desk_w));
+	int go = c->smart_gaps && (n == 0 || lay == TILE_LAYOUT_MONOCLE) ? 0 : gap_out;
+	struct tile_box boxes[SWITCHER_MAX];
+	tile_arrange_shape(lay, (struct tile_box){ a.x, a.y, a.width, a.height }, n + 1,
+		ws_ratio_of(server, ws), gap, go, &shape, boxes);
+	bool bare, own;
+	view_frame_decide(v, &bare, &own);
+	int l = DESK_BORDER, t = DESK_TITLE_H, r = DESK_BORDER, b = DESK_BORDER;
+	if (bare) {
+		l = t = r = b = 0;
+	} else if (own) {
+		l = r = b = DESK_MOUNT;
+		t = DESK_MOUNT_TOP;
+	}
+	*w = boxes[n].w - l - r;
+	*h = boxes[n].h - t - b;
+	return *w >= 64 && *h >= 48;
+}
+/* ---- end rr/glitch ---- */
 
 /* every sheet out of the tiling; back where it was before, if asked */
 static void tile_release_all(struct desk_server *server, bool restore)
@@ -28085,18 +28510,74 @@ static bool tile_to_screen(struct desk_server *server, struct desk_toplevel *v, 
 	}
 	struct wlr_box ma = max_area(server, next);
 	int w = b.width < ma.width ? b.width : ma.width, h = b.height < ma.height ? b.height : ma.height;
+	if (v->tiled) {
+		/* rr/tile2: the newest there, as a window opened on that screen */
+		group_leave(v);
+		tile_seq_before(server, v, NULL);
+	}
 	tile_put(v, (struct wlr_box){ ma.x + (ma.width - w) / 2, ma.y + (ma.height - h) / 2, w, h });
 	/* a stack a screen: it is in the one shown where it has gone */
-	struct desk_output *no = server->conf.tile.ws_per_screen ? desk_output_of(server, next) : NULL;
-	if (no && no->ws >= 1 && !v->pinned) {
-		v->ws = no->ws;
-		v->ws_auto = false;
-	}
+	tile_join_screen_ws(server, v, next);   /* rr/tile2 */
 	server->tile_sig = 0;
+	tile_mark_moved(server, v);   /* rr/tile2 */
 	return true;
 }
 
-static bool tile_move_dir(struct desk_server *server, enum tile_dir d)
+/* rr/tile2: a floating sheet moved by the keys, step points that way, at
+ * once (a key held repeats it); its heading kept on the screens, and on
+ * another screen it is in the stack that screen shows */
+static bool float_step(struct desk_server *server, struct desk_toplevel *v, enum tile_dir d,
+	double step_pt)
+{
+	struct wlr_output *out = view_screen(v);
+	if (!out || v->fullscreen || v->maximized || v->unmanaged) {
+		return false;
+	}
+	int px = (int)lround((step_pt > 0.0 ? step_pt : 40.0) * desk_px_per_pt(server->desk_w));
+	px = px < 1 ? 1 : px;
+	struct wlr_box b = tile_box_of(v);
+	if (v->sz_glide && v->sz_to.width > 0) {
+		/* (on its way: from where it is going, so held keys keep their pace) */
+		int l, t, r, bo;
+		view_insets(v, &l, &t, &r, &bo);
+		b = (struct wlr_box){ v->sz_to.x - l, v->sz_to.y - t, v->sz_to.width + l + r,
+			v->sz_to.height + t + bo };
+	}
+	struct wlr_box to = b;
+	to.x += d == TILE_LEFT ? -px : d == TILE_RIGHT ? px : 0;
+	to.y += d == TILE_UP ? -px : d == TILE_DOWN ? px : 0;
+	/* its middle on a screen still, its heading below that screen's top */
+	double mx = to.x + to.width * 0.5, my = to.y + 12.0;
+	double ox = 0.0, oy = 0.0;
+	if (v->scene_tree->node.parent == server->layer_win) {
+		ox = server->desk_dx;
+		oy = server->desk_dy + server->win_dy;
+	}
+	struct wlr_output *at = wlr_output_layout_output_at(server->output_layout, mx + ox, my + oy);
+	if (!at) {
+		struct wlr_box ma = max_area(server, out);
+		int minx = ma.x - to.width / 2, maxx = ma.x + ma.width - to.width / 2 - 1;
+		to.x = to.x < minx ? minx : to.x > maxx ? maxx : to.x;
+		to.y = to.y < ma.y ? ma.y : to.y > ma.y + ma.height - 24 ? ma.y + ma.height - 24 : to.y;
+		at = out;
+	} else {
+		struct wlr_box ma = max_area(server, at);
+		to.y = to.y < ma.y ? ma.y : to.y;
+	}
+	if (to.x == b.x && to.y == b.y) {
+		return false;
+	}
+	v->half = 0;
+	view_place_now(v, to);
+	if (at != out) {
+		tile_join_screen_ws(server, v, at);
+	}
+	server->tile_sig = 0;
+	tile_mark_moved(server, v);
+	return true;
+}
+
+static bool tile_move_dir(struct desk_server *server, enum tile_dir d, double step_pt)
 {
 	struct desk_toplevel *v = tile_front(server);
 	if (!v || v->sheet.phase != SHEET_IDLE) {
@@ -28110,49 +28591,38 @@ static bool tile_move_dir(struct desk_server *server, enum tile_dir d)
 		int to = from < 0 ? -1 : tile_pick_dir(boxes, n, from, d);
 		if (to >= 0) {
 			struct desk_toplevel *w = list[to];
-			unsigned s = v->tile_seq;
-			v->tile_seq = w->tile_seq;
-			w->tile_seq = s;
-			if (view_screen(v) != view_screen(w)) {
-				/* across screens: each where the other was */
-				struct wlr_box bv = tile_box_of(v), bw = tile_box_of(w);
-				tile_put(v, bw);
-				tile_put(w, bv);
+			struct wlr_output *wo = tile_screen_of(w);
+			if (tile_screen_of(v) != wo) {
+				/* rr/tile2: across screens it goes in beside the one that way,
+				 * on the side it came from (right or down: before it in the
+				 * order; left or up: after it); the screen it leaves closes
+				 * up. (It was swapped, the one there sent the other way, and
+				 * the next layout laid both back where they were.) */
+				group_leave(v);
+				if (tile_arrive_before(server, v, w, wo, d)) {
+					tile_seq_before(server, v, w);
+				} else {
+					tile_seq_after(server, v, w);
+				}
+				tile_join_screen_ws(server, v, wo);
+				tile_put(v, tile_box_of(w));
+				wlr_log(WLR_INFO, "%s moved to %s, beside %s", view_title(v), wo->name,
+					view_title(w));
+			} else {
+				unsigned s = v->tile_seq;
+				v->tile_seq = w->tile_seq;
+				w->tile_seq = s;
 			}
 			server->tile_sig = 0;
+			tile_mark_moved(server, v);   /* rr/tile2: its tile shown while Super is held */
 			return true;
 		}
 		return tile_to_screen(server, v, d);
 	}
-	/* floating: laid on a half, opened out, or back */
-	struct wlr_output *out = view_screen(v);
-	if (v->fullscreen || !out) {
-		return false;
-	}
-	switch (d) {
-	case TILE_LEFT:
-	case TILE_RIGHT: {
-		int side = d == TILE_LEFT ? -1 : 1;
-		if (v->half == side && !v->maximized && tile_to_screen(server, v, d)) {
-			return true;
-		}
-		view_lay_half(v, side, out);
-		return true;
-	}
-	case TILE_UP:
-		if (!v->maximized) {
-			view_toggle_max(v);
-		}
-		return true;
-	case TILE_DOWN:
-	default:
-		if (v->maximized) {
-			view_toggle_max(v);
-		} else if (v->half) {
-			view_lay_half(v, v->half, out);
-		}
-		return true;
-	}
+	/* rr/tile2: floating, it is moved by steps (40 points, or what the bind
+	 * says) -- it was laid on a half or opened out, which the snap keys
+	 * (Super+Ctrl+arrows) do */
+	return float_step(server, v, d, step_pt);
 }
 
 static int ws_resolve(struct desk_server *server, int n)
@@ -29073,6 +29543,8 @@ static bool group_lock(struct desk_server *server, bool all, int how)
 /* Super+Ctrl+arrows: a loose sheet (a tiled one floated first) to the left
  * or right half, a third then two thirds of it as the key comes again; up
  * opened out, down back from that, or to the middle */
+static bool tile_resize(struct desk_server *server, double dx_pt, double dy_pt);
+
 static bool tile_snap(struct desk_server *server, enum tile_dir d)
 {
 	struct desk_toplevel *v = tile_front(server);
@@ -29080,6 +29552,15 @@ static bool tile_snap(struct desk_server *server, enum tile_dir d)
 	if (!v || !out || v->fullscreen || v->unmanaged || v->ua_on || v->sheet.phase != SHEET_IDLE
 		|| view_refuses(v, THING_NO_HALF)) {
 		return false;
+	}
+	/* rr/tile2: a tiled sheet keeps its tile: the same keys size it by its
+	 * split (Right and Down wider and taller, 40 points a time), as
+	 * Hyprland's resizeactive; snapping floated it, which broke the tiling
+	 * for a hand that only meant to make it bigger */
+	if (v->tiled) {
+		double dx = d == TILE_LEFT ? -40.0 : d == TILE_RIGHT ? 40.0 : 0.0;
+		double dy = d == TILE_UP ? -40.0 : d == TILE_DOWN ? 40.0 : 0.0;
+		return tile_resize(server, dx, dy);
 	}
 	if (d == TILE_UP) {
 		if (!v->maximized) {
@@ -29426,9 +29907,11 @@ static bool tile_resize(struct desk_server *server, double dx_pt, double dy_pt)
 		}
 		server->ws_rat[vws] = r;
 		server->tile_sig = 0;
+		tile_mark_moved(server, v);   /* rr/tile2 */
 		server_schedule_frames(server);
 		return true;
 	}
+	tile_mark_moved(server, v);   /* rr/tile2 */
 	struct wlr_box b = tile_box_of(v);
 	int w = b.width + (int)lround(dx_pt * k), h = b.height + (int)lround(dy_pt * k);
 	w = w < 240 ? 240 : w;
@@ -31253,7 +31736,7 @@ static bool tile_do_act(struct desk_server *server, const struct tile_action *a,
 		break;
 	}
 	case TILE_ACT_MOVE:
-		ok = at_desk && tile_move_dir(server, a->dir);
+		ok = at_desk && tile_move_dir(server, a->dir, a->num);   /* rr/tile2: and how far */
 		break;
 	case TILE_ACT_CYCLE:
 		ok = at_desk && tile_cycle(server, a->arg);
@@ -31291,7 +31774,23 @@ static bool tile_do_act(struct desk_server *server, const struct tile_action *a,
 			view_fold_toggle(v);
 			break;
 		case TILE_ACT_FLOAT:
-			v->floating = !v->floating;
+		{
+			/* rr/tile2: out of the tiling (floating, laid on a half, or opened
+			 * out -- an opened-out tiled sheet is not floating) the key puts it
+			 * back into the tiling in one press; only a tiled sheet (or any,
+			 * with tiling off) is floated. (Flipping floating first made an
+			 * opened-out sheet floating and opened out: nothing seen, and it
+			 * floated once put back.) */
+			bool back = server->tiling && !v->tiled
+				&& (v->floating || v->maximized || v->half);
+			v->floating = back ? false : !v->floating;
+			if (back) {
+				if (v->maximized && v->sheet.phase == SHEET_IDLE) {
+					view_toggle_max(v);
+				}
+				v->half = 0;
+			}
+		}
 			if (v->floating && v->tiled) {
 				v->tiled = false;
 				if (v->tile_was_set) {
@@ -31592,7 +32091,8 @@ static void ctl_query(struct desk_server *server, FILE *f)
 			"\"floating\":%s,\"pinned\":%s,\"hidden\":%s,\"folded\":%s,\"fullscreen\":%s,"
 			"\"maximized\":%s,\"focused\":%s,\"seq\":%u,\"pseudo\":%s,\"group\":%u,"
 			"\"group_front\":%s,\"seen\":%s,\"tabs\":%s,\"fakefull\":%s,\"group_locked\":%s,"
-			"\"snapped\":%d,\"minimized\":%s,\"drop_hl\":%s,\"pin\":%s,\"corner\":%s}",
+			"\"snapped\":%d,\"minimized\":%s,\"drop_hl\":%s,\"pin\":%s,\"corner\":%s,"
+			"\"kb_mark\":%s}",
 			v->ws, b.x, b.y, b.width, b.height, v->tiled ? "true" : "false",
 			v->floating ? "true" : "false", v->pinned ? "true" : "false",
 			v->ws_hidden ? "true" : "false", v->sheet.phase != SHEET_IDLE ? "true" : "false",
@@ -31604,7 +32104,8 @@ static void ctl_query(struct desk_server *server, FILE *f)
 			v->drop_hl ? "true" : "false", v->pinned ? "true" : "false",
 			/* the folded corner shown, and at the sheet's top right */
 			v->curl && v->curl->node.enabled && v->curl->node.x == v->outer_w - (int)v->curl_box
-				&& v->curl->node.y == 0 ? "true" : "false");
+				&& v->curl->node.y == 0 ? "true" : "false",
+			v->kb_hl ? "true" : "false");   /* rr/tile2: ringed, moved by the keys */
 		first = false;
 	}
 	fputs("]", f);
@@ -32088,7 +32589,7 @@ static bool handle_keybinding(struct desk_server *server, xkb_keysym_t sym, uint
 					v = tile_front(server);
 				}
 				if (v && v->scene_tree && v->tiled) {
-					tile_move_dir(server, sym == XKB_KEY_Left ? TILE_LEFT : TILE_RIGHT);
+					tile_move_dir(server, sym == XKB_KEY_Left ? TILE_LEFT : TILE_RIGHT, 0.0);
 				} else if (v && v->scene_tree) {
 					view_lay_half(v, sym == XKB_KEY_Left ? -1 : 1, view_screen(v));
 				}
@@ -43196,6 +43697,34 @@ static void mouse_ratio_motion(struct desk_server *server)
 	}
 }
 
+/* rr/tile2: a sheet let go over a tiled one. On the screen it was taken
+ * from, the two change places; on another, it goes into that one's place
+ * (which moves one on) and the stack that screen shows -- swapped across
+ * screens, the one there kept its own screen and was given a place in its
+ * order by the dragged sheet's age, wherever that fell. */
+static void tile_drop_on(struct desk_server *server, struct desk_toplevel *g,
+	struct desk_toplevel *hit)
+{
+	struct wlr_output *ho = tile_screen_of(hit);
+	bool across = g->ws_follow && g->ws_follow_from ? ho != g->ws_follow_from : hit->ws != g->ws;
+	g->floating = false;
+	if (across) {
+		tile_seq_before(server, g, hit);
+		tile_join_screen_ws(server, g, ho);
+		if (hit->ws != g->ws && !g->pinned && hit->ws != TILE_WS_SPECIAL) {
+			g->ws = hit->ws;
+		}
+		wlr_log(WLR_INFO, "%s goes into %s's place on %s", view_title(g), view_title(hit),
+			ho ? ho->name : "?");
+	} else {
+		unsigned s = g->tile_seq;
+		g->tile_seq = hit->tile_seq;
+		hit->tile_seq = s;
+		wlr_log(WLR_INFO, "%s and %s change places", view_title(g), view_title(hit));
+	}
+	server->tile_sig = 0;
+}
+
 /* Let go: a tiled sheet lifted and let go over another tiled one changes
  * places with it. true when it did. */
 static bool mouse_drop(struct desk_server *server, uint32_t button)
@@ -43208,15 +43737,7 @@ static bool mouse_drop(struct desk_server *server, uint32_t button)
 	if (!hit) {
 		return false;
 	}
-	unsigned s = g->tile_seq;
-	g->tile_seq = hit->tile_seq;
-	hit->tile_seq = s;
-	g->floating = false;
-	if (hit->ws != g->ws && !g->pinned) {
-		g->ws = hit->ws;   /* (to another screen's stack: into that one) */
-	}
-	server->tile_sig = 0;
-	wlr_log(WLR_INFO, "%s and %s change places", view_title(g), view_title(hit));
+	tile_drop_on(server, g, hit);   /* rr/tile2 */
 	server_schedule_frames(server);
 	return true;
 }
@@ -43238,12 +43759,7 @@ static void tile_plain_drop(struct desk_server *server, bool left)
 	struct desk_toplevel *hit = mouse_drop_target(server);
 	server->lift_plain = false;
 	if (hit) {
-		unsigned sq = g->tile_seq;
-		g->tile_seq = hit->tile_seq;
-		hit->tile_seq = sq;
-		g->floating = false;
-		server->tile_sig = 0;
-		wlr_log(WLR_INFO, "%s and %s change places", view_title(g), view_title(hit));
+		tile_drop_on(server, g, hit);   /* rr/tile2 */
 		server_schedule_frames(server);
 		return;
 	}
@@ -43369,6 +43885,97 @@ static void drop_hl_paint(struct desk_toplevel *v)
 	wlr_scene_node_raise_to_top(&v->drop_hl->node);
 	v->drop_hl_key = key;
 }
+
+/* ---- rr/tile2: the tile of a sheet moved by the keys ----
+ * Moved, swapped, sent to a screen or sized by the keys, a sheet is ringed
+ * along its margin by the same four brush strokes as a drop target, but in
+ * the seal's vermilion and not sunk: this is the one the keys are moving.
+ * It is there while Super is held (and 0.9 s after the last key, for
+ * desk-ctl and a quick hand), then gone. Nothing glows, pulses or fades. */
+static void kb_hl_drop(struct desk_toplevel *v)
+{
+	if (v->kb_hl && v->scene_tree) {
+		wlr_scene_node_destroy(&v->kb_hl->node);
+	}
+	v->kb_hl = NULL;
+	v->kb_hl_key = 0;
+}
+
+static void kb_hl_paint(struct desk_toplevel *v)
+{
+	int w = v->outer_w, h = v->outer_h;
+	if (!v->scene_tree || w < 24 || h < 24) {
+		return;
+	}
+	uint64_t key = ((uint64_t)(uint32_t)w << 32) | (uint32_t)h;
+	if (v->kb_hl && v->kb_hl_key == key) {
+		wlr_scene_node_raise_to_top(&v->kb_hl->node);
+		return;
+	}
+	int l, t, r, b;
+	view_insets(v, &l, &t, &r, &b);
+	struct desk_buf *buf = buf_create(w, h);
+	cairo_t *cr = buf->cr;
+	double mx = l >= 8 ? l * 0.5 : 5.0, my = 6.0, mb = b >= 8 ? b * 0.5 : 5.0;
+	double mr = r >= 8 ? r * 0.5 : 5.0;
+	uint32_t seed = 0x5ea1u ^ (uint32_t)v->tile_seq;
+	brush_box(cr, mx, my, w - mx - mr, h - my - mb, 0.95, 0.92, 0.85, 0.9, 4.4, seed);
+	brush_box(cr, mx, my, w - mx - mr, h - my - mb, 0.74, 0.16, 0.10, 0.95, 2.7, seed);
+	if (v->kb_hl) {
+		wlr_scene_node_destroy(&v->kb_hl->node);
+		v->kb_hl = NULL;
+	}
+	scene_put(&v->kb_hl, v->scene_tree, buf, 0, 0, NULL);
+	v->kb_hl->point_accepts_input = shadow_accepts;
+	wlr_scene_node_raise_to_top(&v->kb_hl->node);
+	v->kb_hl_key = key;
+}
+
+static bool super_held(struct desk_server *server)
+{
+	struct wlr_keyboard *kb = wlr_seat_get_keyboard(server->seat);
+	return kb && (wlr_keyboard_get_modifiers(kb) & WLR_MODIFIER_LOGO);
+}
+
+static int kb_hl_timeout(void *data)
+{
+	struct desk_server *server = data;
+	if (super_held(server)) {
+		wl_event_source_timer_update(server->kb_hl_timer, 250);
+		return 0;
+	}
+	struct desk_toplevel *v;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (v->kb_hl) {
+			kb_hl_drop(v);
+		}
+	}
+	server_schedule_frames(server);
+	return 0;
+}
+
+static void tile_mark_moved(struct desk_server *server, struct desk_toplevel *v)
+{
+	struct desk_toplevel *o;
+	wl_list_for_each(o, &server->toplevels, link) {
+		if (o != v && o->kb_hl) {
+			kb_hl_drop(o);
+		}
+	}
+	if (!v || !v->scene_tree) {
+		return;
+	}
+	kb_hl_paint(v);
+	if (!server->kb_hl_timer) {
+		server->kb_hl_timer = wl_event_loop_add_timer(
+			wl_display_get_event_loop(server->wl_display), kb_hl_timeout, server);
+	}
+	if (server->kb_hl_timer) {
+		wl_event_source_timer_update(server->kb_hl_timer, 900);
+	}
+	server_schedule_frames(server);
+}
+/* ---- end rr/tile2 ---- */
 
 static void snap_prev_drop(struct desk_server *server)
 {
@@ -45011,6 +45618,13 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
 		window_offer(toplevel->server, &ow, &oh, thing);
 		if (toplevel->xdg_toplevel->parent && !thing) {
 			ow = oh = 0;   /* rr/dialogs: a dialog knows its own size */
+		} else if (!thing) {
+			/* rr/glitch: tiled, the size of its tile from the first frame */
+			int tw, th;
+			if (tile_size_coming(toplevel, &tw, &th)) {
+				ow = tw;
+				oh = th;
+			}
 		}
 		wlr_xdg_toplevel_set_size(toplevel->xdg_toplevel, ow, oh);
 		/* and the most there is room for, for a program that sizes itself (xdg_wm_base 4) */

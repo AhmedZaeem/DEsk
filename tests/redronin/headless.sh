@@ -20,6 +20,7 @@ export DESK_TEST_NO_POWER=1
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/desk" "$XDG_CACHE_HOME" /out
 chmod 700 "$XDG_RUNTIME_DIR"
 cat > "$XDG_CONFIG_HOME/desk/shell.conf" <<'EOF'
+terminal_style = plain
 focus_follows_mouse = yes
 lights_at_login = no
 weather = no
@@ -322,6 +323,50 @@ worst=$(grep -o 'by up to [0-9]*' /out/desk.log | awk '{ if ($4 > m) m = $4 } EN
 # the book of every program printed on the press's thread (book-press.c)
 # opened at once and after a rest above: the same pixels, checked there
 # ---- end rr/shelf-perf (3) ----
+
+# ---- rr/glitch: a window comes up at its tile's size; the thumb index stays up as leaves turn ----
+# A new window while the sheets are tiled is offered its tile in its first
+# configure (tile_size_coming), so its first frame is the size of its sheet:
+# the size it came up at is the size it is once the tiling has laid it.
+desk-ctl do workspace 9 >/dev/null; settle 2
+for t in glitch-a glitch-b glitch-c; do
+	foot -T "$t" >/dev/null 2>&1 &
+	i=0; while ! q | grep -q "\"title\":\"$t\"" && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+	settle 2
+	came=$(grep -o "a window comes onto the desk: $t ([^)]*) at [0-9-]*,[0-9-]*, [0-9]*x[0-9]*" /out/desk.log \
+		| tail -1 | grep -o '[0-9]*x[0-9]*$')
+	laid=$(q | grep -o "\"title\":\"$t\"[^}]*" | grep -o '"w":[0-9]*,"h":[0-9]*' | tr -d '"wh:' | tr ',' 'x')
+	[ -n "$came" ] && [ "$came" = "$laid" ] && pass "$t came up at its tile's size ($came)" \
+		|| fail "$t came up at ${came:-?}, its tile is ${laid:-?}"
+done
+for t in glitch-a glitch-b glitch-c; do desk-ctl do close >/dev/null; settle 1; done
+desk-ctl do workspace 1 >/dev/null; settle 2
+# The leaf going over was laid on the thumb index, and the index went out
+# under paper as each turn set off. Frames taken as the leaves turn: the
+# strip of tabs (navy) is never paper (its mean red over 150).
+desk-ctl do shelf >/dev/null; settle 3
+desk-ctl do pointer 1335 300 >/dev/null; sleep 0.05
+desk-ctl do click >/dev/null; settle 4
+rm -rf /tmp/gl-frames; mkdir -p /tmp/gl-frames
+( n=0; while [ ! -e /tmp/gl-frames/stop ] && [ $n -lt 400 ]; do
+	grim -t ppm "/tmp/gl-frames/$(printf %04d $n).ppm" 2>/dev/null; n=$((n + 1)); done ) &
+gl_cap=$!
+for i in 1 2 3 4 5 6 7 8; do desk-ctl do scroll 15 >/dev/null; sleep 0.35; done
+for i in 1 2 3 4 5 6 7 8; do desk-ctl do scroll -15 >/dev/null; sleep 0.35; done
+settle 2; touch /tmp/gl-frames/stop; wait "$gl_cap" 2>/dev/null
+gl_n=0; gl_bad=0; gl_worst=0
+for f in /tmp/gl-frames/*.ppm; do
+	r=$(ffmpeg -v error -i "$f" -vf crop=28:360:1372:240,scale=1:1:flags=area -f rawvideo -pix_fmt rgb24 - 2>/dev/null \
+		| od -An -tu1 | awk '{print $1 + 0}')
+	[ -n "$r" ] || continue
+	gl_n=$((gl_n + 1)); [ "$r" -gt "$gl_worst" ] && gl_worst=$r
+	[ "$r" -gt 150 ] && { gl_bad=$((gl_bad + 1)); cp "$f" /out/glitch-tabs-covered.ppm; }
+done
+[ "$gl_n" -ge 10 ] && [ "$gl_bad" -eq 0 ] && pass "the thumb index stays up through $gl_n frames of turning (red up to $gl_worst)" \
+	|| fail "the thumb index went under paper in $gl_bad of $gl_n frames (red up to $gl_worst; glitch-tabs-covered.ppm)"
+desk-ctl do shelf >/dev/null; settle 2
+rm -rf /tmp/gl-frames
+# ---- end rr/glitch ----
 
 # ---- themes (rr/themes; docs/THEMES.md) -----------------------------------
 # each of DEsk's own through desk-ctl, written into shell.conf and read back;
@@ -1040,6 +1085,7 @@ kill $dcpids 2>/dev/null; wait $dcpids 2>/dev/null
 m_rt=/tmp/xdg3; m_cfg=/tmp/cfg3
 rm -rf "$m_rt" "$m_cfg"; mkdir -p "$m_rt" "$m_cfg/desk"; chmod 700 "$m_rt"
 cat > "$m_cfg/desk/shell.conf" <<'MEOF'
+terminal_style = plain
 focus_follows_mouse = yes
 lights_at_login = no
 weather = no
@@ -1390,6 +1436,241 @@ kill "$m_pid" 2>/dev/null; wait "$m_pid" 2>/dev/null
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk3.log | grep -q '^0$' \
 	&& pass "three screens: no crash in the log" || fail "three screens: crash in desk3.log"
 # ---- end three screens ----
+# ---- rr/tile2: a window moved every way a hand moves one, and the tiling
+# still whole after each: every tiled sheet in a tile, none over another, no
+# holes, nothing floating that was not floated, the order where it was put.
+# Three screens, A (1280x720) | B (960x540, lower) | C (1280x720 turned a
+# quarter: 720 wide, 1280 tall); a desk of its own ----
+t_rt=/tmp/xdgt2; t_cfg=/tmp/cfgt2
+rm -rf "$t_rt" "$t_cfg"; mkdir -p "$t_rt" "$t_cfg/desk"; chmod 700 "$t_rt"
+cat > "$t_cfg/desk/shell.conf" <<'TEOF'
+focus_follows_mouse = yes
+lights_at_login = no
+weather = no
+tiling = yes
+tiling_gap = 8
+graphics = low
+ui_style = redronin
+bind_defaults = redronin
+workspaces_per_screen = yes
+heading_double_click = maximize
+float_snap = corners
+sleep_plugged = never
+rule = app_id:^kitty-float$ , float, size 960x600, center
+TEOF
+cat > "$t_cfg/desk/displays.conf" <<'TEOF'
+
+set = HEADLESS-1 + HEADLESS-2 + HEADLESS-3
+screen = HEADLESS-1
+enabled = yes
+mode = 1280x720@60.000 custom
+position = 0,0
+transform = normal
+screen = HEADLESS-2
+enabled = yes
+mode = 960x540@60.000 custom
+position = 1280,180
+transform = normal
+screen = HEADLESS-3
+enabled = yes
+mode = 1280x720@60.000 custom
+position = 2240,0
+transform = 90
+TEOF
+env -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$t_rt" XDG_CONFIG_HOME="$t_cfg" WLR_BACKENDS=headless \
+	WLR_HEADLESS_OUTPUTS=3 DESK_ALLOW_MULTIPLE=1 desk > /out/desk-tile2.log 2>&1 &
+t_pid=$!
+i=0; while ! ls "$t_rt"/desk-*.ctl >/dev/null 2>&1 && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
+t_wd=$(ls "$t_rt"/desk-*.ctl 2>/dev/null | head -n 1); t_wd=${t_wd##*/desk-}; t_wd=${t_wd%.ctl}
+tq() { XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" desk-ctl query; }
+td() { XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" desk-ctl do "$@" >/dev/null 2>&1; }
+tj() { tq | grep -o "{\"title\":\"$1\"[^}]*}"; }
+tup() { i=0; while ! tj "$1" | grep -q . && [ $i -lt 40 ]; do sleep 0.3; i=$((i + 1)); done; }
+t_pids=""
+topen() { td pointer $1 $2; sleep 0.3; shift 2; for t in "$@"; do
+	XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" "$tc" "$t" ssd >/dev/null 2>&1 &
+	t_pids="$t_pids $!"; tup "$t"; sleep 0.5; done; sleep 1.5; }
+thead() { s=$(tj "$1"); echo "$(( $(fld "$s" x) + $(fld "$s" w) / 2 )) $(( $(fld "$s" y) + 20 ))"; }
+tmid() { s=$(tj "$1"); echo "$(( $(fld "$s" x) + $(fld "$s" w) / 2 )) $(( $(fld "$s" y) + $(fld "$s" h) / 2 ))"; }
+# tdrag BUTTON X0 Y0 X1 Y1: pressed, carried there in ten steps, let go
+tdrag() { td pointer $2 $3; sleep 0.3; td button $1 down
+	for k in 1 2 3 4 5 6 7 8 9 10; do td pointer $(( $2 + k * ($4 - $2) / 10 )) $(( $3 + k * ($5 - $3) / 10 )); sleep 0.05; done
+	sleep 0.2; td button $1 up; sleep 1.8; }
+# the tiled sheets on a screen, in the tiling's order
+tord() { tq | grep -o '{"title":"[a-z0-9]*"[^}]*}' | grep "\"screen\":\"$1\"" | grep '"tiled":true' \
+	| grep '"seen":true' | sed 's/{"title":"\([a-z0-9]*\)".*"seq":\([0-9]*\).*/\2 \1/' | sort -n \
+	| cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//'; }
+tfocus() { td pointer $(tmid "$1"); sleep 0.5; }
+# whole: no tiled sheet off its screen or over another, the tiles covering
+# their box (93%) and that box most of the screen (80%), and nothing seen
+# loose but the sheets named (FLOATING, a comma list)
+twhole() { tq | grep -o '{"title":"[a-z0-9]*"[^}]*}' | grep '"seen":true' | grep '"hidden":false' \
+	| sed 's/{"title":"\([a-z0-9]*\)".*"screen":"\([A-Z0-9-]*\)".*"x":\([-0-9]*\),"y":\([-0-9]*\),"w":\([0-9]*\),"h":\([0-9]*\),"tiled":\([a-z]*\).*"fullscreen":\([a-z]*\),"maximized":\([a-z]*\).*/\1 \2 \3 \4 \5 \6 \7 \8 \9/' \
+	| awk -v fl=",$1," '
+	BEGIN { sx["HEADLESS-1"]=0; sy["HEADLESS-1"]=0; sw["HEADLESS-1"]=1280; sh["HEADLESS-1"]=720
+		sx["HEADLESS-2"]=1280; sy["HEADLESS-2"]=180; sw["HEADLESS-2"]=960; sh["HEADLESS-2"]=540
+		sx["HEADLESS-3"]=2240; sy["HEADLESS-3"]=0; sw["HEADLESS-3"]=720; sh["HEADLESS-3"]=1280 }
+	{ if ($7 != "true") { if (index(fl, "," $1 ",") == 0 && $8 != "true" && $9 != "true") bad = bad " " $1 "-loose"; next }
+	  n++; t[n]=$1; s[n]=$2; x[n]=$3; y[n]=$4; w[n]=$5; h[n]=$6 }
+	END { for (i = 1; i <= n; i++) {
+		if (x[i] < sx[s[i]] - 1 || y[i] < sy[s[i]] - 1 || x[i] + w[i] > sx[s[i]] + sw[s[i]] + 1 \
+			|| y[i] + h[i] > sy[s[i]] + sh[s[i]] + 1) bad = bad " " t[i] "-off-its-screen"
+		for (j = i + 1; j <= n; j++) if (s[i] == s[j]) {
+			ox = (x[i]+w[i] < x[j]+w[j] ? x[i]+w[i] : x[j]+w[j]) - (x[i] > x[j] ? x[i] : x[j])
+			oy = (y[i]+h[i] < y[j]+h[j] ? y[i]+h[i] : y[j]+h[j]) - (y[i] > y[j] ? y[i] : y[j])
+			if (ox > 2 && oy > 2) bad = bad " " t[i] "-over-" t[j] }
+		k = s[i]; a[k] += w[i] * h[i]
+		if (!(k in x0) || x[i] < x0[k]) x0[k] = x[i]; if (!(k in y0) || y[i] < y0[k]) y0[k] = y[i]
+		if (x[i] + w[i] > x1[k]) x1[k] = x[i] + w[i]; if (y[i] + h[i] > y1[k]) y1[k] = y[i] + h[i] }
+	  for (k in a) { bb = (x1[k] - x0[k]) * (y1[k] - y0[k])
+		if (a[k] < 0.93 * bb || bb < 0.8 * sw[k] * sh[k]) bad = bad " " k "-has-holes" }
+	  if (bad != "") { print "not whole:" bad; exit 1 } }'; }
+# tok NAME [FLOATING]: the check after each move, whole and said so
+tok() { why=$(twhole "$2"); [ -z "$why" ] && pass "tile2: $1: whole (A: $(tord HEADLESS-1) | B: $(tord HEADLESS-2) | C: $(tord HEADLESS-3))" \
+	|| fail "tile2: $1: $why (A: $(tord HEADLESS-1) | B: $(tord HEADLESS-2) | C: $(tord HEADLESS-3))"; }
+sleep 5
+topen 640 400 a1 a2 a3; topen 1760 450 b1 b2; topen 2600 640 c1 c2 c3
+[ "$(tord HEADLESS-1)" = "a1 a2 a3" ] && [ "$(tord HEADLESS-2)" = "b1 b2" ] && [ "$(tord HEADLESS-3)" = "c1 c2 c3" ] \
+	&& pass "tile2: three screens, one turned, three, two and three sheets" \
+	|| fail "tile2: set out: A $(tord HEADLESS-1) | B $(tord HEADLESS-2) | C $(tord HEADLESS-3)"
+tok "laid out"
+# the preset's rule for kitty --class kitty-float: matched by the window's own
+# app_id (it has no desktop file; rules matched the desktop id alone)
+td pointer 640 400; sleep 0.3
+XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" "$tc" kf ssd app=kitty-float >/dev/null 2>&1 &
+kf_pid=$!; tup kf; sleep 2
+s=$(tj kf)
+[ "$(fld "$s" floating)" = true ] && [ "$(fld "$s" tiled)" = false ] && [ "$(tord HEADLESS-1)" = "a1 a2 a3" ] \
+	&& pass "tile2: rule app_id:^kitty-float\$ floats a window whose app_id is kitty-float" \
+	|| fail "tile2: kitty-float rule: $s"
+tok "a kitty-float window up" kf
+kill $kf_pid 2>/dev/null; wait $kf_pid 2>/dev/null; sleep 1.5
+# 1. by the heading, on its own screen: let go over another, the two change places
+tdrag left $(thead a1) $(tmid a3)
+[ "$(tord HEADLESS-1)" = "a3 a2 a1" ] && pass "tile2: heading (left) onto another: they change places" \
+	|| fail "tile2: heading onto another: A $(tord HEADLESS-1)"
+tok "heading drag (left button)"
+tdrag middle $(thead a2) $(tmid a3)
+[ "$(tord HEADLESS-1)" = "a2 a3 a1" ] && pass "tile2: heading (middle button) onto another: they change places" \
+	|| fail "tile2: middle button: A $(tord HEADLESS-1)"
+tok "heading drag (middle button)"
+tdrag right $(thead a3) $(tmid a2)
+[ "$(tord HEADLESS-1)" = "a3 a2 a1" ] && pass "tile2: heading (right button) onto another: they change places" \
+	|| fail "tile2: right button: A $(tord HEADLESS-1)"
+tok "heading drag (right button)"
+s=$(tj a1); tdrag left $(thead a1) $(( $(fld "$s" x) + 40 )) $(( $(fld "$s" y) + 120 ))
+[ "$(tord HEADLESS-1)" = "a3 a2 a1" ] && pass "tile2: let go in its own tile: back in it" || fail "tile2: own tile: A $(tord HEADLESS-1)"
+tok "dropped in its own tile"
+s=$(tj a2); tdrag left $(thead a1) $(( $(fld "$s" x) - 4 )) $(( $(fld "$s" y) + 100 ))
+[ "$(tord HEADLESS-1)" = "a3 a2 a1" ] && pass "tile2: let go in the gap between tiles: back in its tile" || fail "tile2: gap: A $(tord HEADLESS-1)"
+tok "dropped in a gap"
+tdrag left $(thead a2) 20 300
+tok "dropped at the left edge, over a tile"
+# 2. by the heading onto another screen: into the place of the one let go on, which moves one on
+tdrag left $(thead b1) $(tmid a2)
+case " $(tord HEADLESS-1) " in *" b1 a2 "*) [ "$(tord HEADLESS-2)" = b2 ] \
+	&& pass "tile2: heading drag from B onto a2 on A: b1 in a2's place ($(tord HEADLESS-1)), B closed up" \
+	|| fail "tile2: B after: $(tord HEADLESS-2)";; *) fail "tile2: b1 onto a2: A $(tord HEADLESS-1)";; esac
+[ "$(fld "$(tj b1)" workspace)" = 1 ] && pass "tile2: ... and in A's stack" || fail "tile2: b1 stack: $(tj b1)"
+tok "heading drag B -> A"
+tdrag left $(thead c1) $(tmid b2)
+[ "$(tord HEADLESS-2)" = "c1 b2" ] && [ "$(tord HEADLESS-3)" = "c2 c3" ] \
+	&& pass "tile2: from the turned screen C onto b2 on B: in its place, C closed up" \
+	|| fail "tile2: c1 onto b2: B $(tord HEADLESS-2) C $(tord HEADLESS-3)"
+tok "heading drag C (turned) -> B"
+# 3. Super and the left button: onto another's tile, the same; on its own screen, they change places
+tdrag super+left $(tmid a3) $(tmid c2)
+[ "$(tord HEADLESS-3)" = "a3 c2 c3" ] && pass "tile2: Super drag from A onto c2 on C: in c2's place" \
+	|| fail "tile2: Super drag onto c2: C $(tord HEADLESS-3)"
+tok "Super drag A -> C"
+tdrag super+left $(tmid b2) $(tmid c1)
+[ "$(tord HEADLESS-2)" = "b2 c1" ] && pass "tile2: Super drag on its own screen: they change places" \
+	|| fail "tile2: Super drag swap: B $(tord HEADLESS-2)"
+tok "Super drag on B"
+tdrag left $(thead c3) $(tmid a3)
+[ "$(tord HEADLESS-3)" = "c3 c2 a3" ] && pass "tile2: heading drag on the turned screen: they change places" \
+	|| fail "tile2: turned screen swap: C $(tord HEADLESS-3)"
+tok "heading drag on C (turned)"
+# 4. while another glides: a layout given and a sheet dragged at once
+td layout dwindle; tdrag left $(thead a1) $(tmid b1)
+tok "dragged while the others glide"
+td layout master; sleep 1.5
+# 5. by the keys: across a screen, into the tiling beside the one that way
+A0=$(tord HEADLESS-1)
+tfocus a1; td move left; td move left; sleep 1.5
+tok "move left twice on A"
+tfocus c2; td move right; sleep 0.2
+[ "$(fld "$(tj c2)" kb_mark)" = true ] && pass "tile2: moved by the keys: its tile ringed" || fail "tile2: no ring: $(tj c2)"
+sleep 1.5; tok "move right at the right of C (no screen there)"
+[ "$(fld "$(tj c2)" kb_mark)" = false ] && pass "tile2: ... and the ring gone a moment after (no Super held)" || fail "tile2: ring stays: $(tj c2)"
+s=$(tord HEADLESS-1); last=${s##* }
+tfocus "$last"; td move right; sleep 1.8
+[ "$(tord HEADLESS-2 | cut -d' ' -f1)" = "$last" ] && [ "$(fld "$(tj "$last")" workspace)" = 2 ] \
+	&& pass "tile2: move right from A's right column: first on B, in B's stack" \
+	|| fail "tile2: move right A->B: A $(tord HEADLESS-1) B $(tord HEADLESS-2) $(tj "$last")"
+tok "move right A -> B"
+td move left; sleep 1.8
+[ "$(tord HEADLESS-1 | grep -c "$last")" = 1 ] && pass "tile2: move left from B's master: back on A" \
+	|| fail "tile2: move left B->A: A $(tord HEADLESS-1) B $(tord HEADLESS-2)"
+s=$(tj "$last"); [ $(( $(fld "$s" x) + $(fld "$s" w) )) -ge 1260 ] \
+	&& pass "tile2: ... at A's right edge, the side it came in by" || fail "tile2: arrived on A away from its right edge: $s"
+tok "move left B -> A"
+td movetoscreen right; sleep 1.8
+case " $(tord HEADLESS-2) " in *" $last "*) [ "$(fld "$(tj "$last")" workspace)" = 2 ] \
+	&& pass "tile2: movetoscreen right: tiled on B, in B's stack (it was laid back on A)" \
+	|| fail "tile2: movetoscreen stack: $(tj "$last")";; *) fail "tile2: movetoscreen right: A $(tord HEADLESS-1) B $(tord HEADLESS-2)";; esac
+tok "movetoscreen right"
+s=$(tord HEADLESS-2); tfocus "${s##* }"; td move right; sleep 1.8
+case " $(tord HEADLESS-3) " in *" ${s##* } "*) pass "tile2: move right from B's right: onto the turned screen C";;
+	*) fail "tile2: move right B->C: B $(tord HEADLESS-2) C $(tord HEADLESS-3)";; esac
+s2=$(tj "${s##* }"); [ "$(fld "$s2" x)" -le 2260 ] \
+	&& pass "tile2: ... at C's left edge, the side it came in by" || fail "tile2: arrived on C away from its left edge: $s2"
+tok "move right B -> C (turned)"
+td movetoscreen down; sleep 1; tok "movetoscreen down (no screen there)"
+tfocus c3; td movetoworkspace 5; sleep 1.8; tok "movetoworkspace 5"
+td workspace 3; sleep 1.8; tok "back to stack 3"
+# 6. floating by the keys: stepped, a little, snapped, and back into the tiling with one key
+tfocus a1; td float; sleep 1.5
+s0=$(tj a1); td move right; sleep 0.3; s1=$(tj a1); td move down 8; sleep 0.3; s2=$(tj a1)
+dx=$(( $(fld "$s1" x) - $(fld "$s0" x) )); dy=$(( $(fld "$s2" y) - $(fld "$s1" y) ))
+[ "$dx" -ge 30 ] && [ "$dx" -le 50 ] && [ "$dy" -ge 5 ] && [ "$dy" -le 10 ] && [ "$(fld "$s2" tiled)" = false ] \
+	&& pass "tile2: floating, move right goes 40 pt ($dx px), move down 8 a little ($dy px)" \
+	|| fail "tile2: floating steps: dx $dx dy $dy $s2"
+tok "floating a1 moved by steps" a1
+td snap left; sleep 1.5; [ "$(fld "$(tj a1)" snapped)" = -1 ] && pass "tile2: floating: snap left lays it on the half" || fail "tile2: snap left: $(tj a1)"
+td snap up; sleep 1.5; [ "$(fld "$(tj a1)" maximized)" = true ] && pass "tile2: snap up opens it out" || fail "tile2: snap up: $(tj a1)"
+td float; sleep 1.8
+[ "$(fld "$(tj a1)" tiled)" = true ] && [ "$(fld "$(tj a1)" maximized)" = false ] \
+	&& pass "tile2: float again, opened out: back in the tiling with the one key" || fail "tile2: retile: $(tj a1)"
+tok "float toggled back"
+# 6b. opened out from the tiling by a double click on its heading (not floating): the float
+# key puts it back into its tile in one press, not floating and opened out
+A0=$(tord HEADLESS-1); s=$(tord HEADLESS-1); mx=${s%% *}
+td pointer $(thead "$mx"); sleep 0.3; td button left click 2; sleep 1.8
+[ "$(fld "$(tj "$mx")" maximized)" = true ] || fail "tile2: double click did not open $mx out: $(tj "$mx")"
+td float; sleep 1.8
+s=$(tj "$mx")
+[ "$(fld "$s" tiled)" = true ] && [ "$(fld "$s" maximized)" = false ] && [ "$(fld "$s" floating)" = false ] \
+	&& [ "$(tord HEADLESS-1)" = "$A0" ] \
+	&& pass "tile2: opened out by a double click, the float key: back in its own tile ($A0)" \
+	|| fail "tile2: float key on an opened-out tiled sheet: A $(tord HEADLESS-1) (was $A0) $s"
+tok "opened out, then the float key"
+# 7. sized by the keys: a tiled sheet's Super+Ctrl+arrows size its split, and it stays tiled
+tfocus a1; r0=$(tq | grep -o '"ratio":[0-9.]*' | cut -d: -f2); w0=$(fld "$(tj a1)" w)
+td snap right; sleep 1.5; w1=$(fld "$(tj a1)" w)
+[ "$(fld "$(tj a1)" tiled)" = true ] && [ "$w1" != "$w0" ] \
+	&& pass "tile2: snap right on a tiled sheet sizes its split ($w0 -> $w1 px wide), tiled still" \
+	|| fail "tile2: tiled snap right: $w0 -> $w1, $(tj a1)"
+tok "tiled sheet sized by the keys"
+XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" desk-ctl binds > /out/tile2-binds.txt 2>/dev/null
+[ "$(awk '{print $1}' /out/tile2-binds.txt | sort | uniq -d | wc -l)" = 0 ] && pass "tile2: no key bound twice ($(wc -l < /out/tile2-binds.txt) binds)" \
+	|| fail "tile2: keys bound twice: $(awk '{print $1}' /out/tile2-binds.txt | sort | uniq -d | tr '\n' ' ')"
+tfocus a2; td move right; sleep 0.6; XDG_RUNTIME_DIR="$t_rt" WAYLAND_DISPLAY="$t_wd" grim /out/tile2-ring.png 2>/dev/null && echo "     picture: tile2-ring.png"
+for p in $t_pids; do kill $p 2>/dev/null; done
+kill "$t_pid" 2>/dev/null; wait "$t_pid" 2>/dev/null
+grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-tile2.log | grep -q '^0$' \
+	&& pass "tile2: no crash in the log" || fail "tile2: crash in desk-tile2.log"
+# ---- end rr/tile2 ----
 # ---- end rr/tiling ----
 # ---- rr/dialogs: a dialog comes up at once, in the middle of its window on
 # its window's screen, with the keys; closed, the keys go straight back; a
@@ -1399,6 +1680,7 @@ grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk3.log | grep -q '^0$' 
 d_rt=/tmp/xdgd; d_cfg=/tmp/cfgd
 rm -rf "$d_rt" "$d_cfg"; mkdir -p "$d_rt" "$d_cfg/desk"; chmod 700 "$d_rt"
 cat > "$d_cfg/desk/shell.conf" <<'DEOF'
+terminal_style = plain
 lights_at_login = no
 weather = no
 tiling = yes
@@ -1668,6 +1950,21 @@ else
 	i=0; while ! grep -q 'MOCK ready' "$mlog" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
 	grep -q 'MOCK ready' "$mlog" && pass "rr/console: stand-in NM and BlueZ on a private bus" \
 		|| fail "rr/console: the mock did not start: $(cat /out/mock-netbt.out)"
+	# rr/console2: a VPN profile remembered from before (seen up once: its uuid, kind and name),
+	# and a stand-in for nm-connection-editor, so the "open settings" way can be seen taken
+	vstate="$XDG_STATE_HOME/desk/vpn-profiles"
+	mkdir -p "$XDG_STATE_HOME/desk"
+	# (twice, as a file edited by hand might have it: it is one profile)
+	printf 'dd862e7a-7e57-4000-8000-000000000002\twireguard\tKanazawa Lab\n%s\n' \
+		'dd862e7a-7e57-4000-8000-000000000002	wireguard	Kanazawa Lab' > "$vstate"
+	# and a trap: a stale .part that is a link elsewhere must not be written through
+	rm -f /tmp/rr-vpn-victim; ln -sf /tmp/rr-vpn-victim "$vstate.part"
+	vapps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+	mkdir -p "$vapps"
+	printf '#!/bin/sh\necho "nm-connection-editor $*" >> /out/nmce-stub.log\n' > /tmp/rr-nmce-stub
+	chmod +x /tmp/rr-nmce-stub
+	printf '[Desktop Entry]\nType=Application\nName=Network Connections\nExec=/tmp/rr-nmce-stub\n' \
+		> "$vapps/nm-connection-editor.desktop"
 	DESK_TEST_NO_POWER=1 DESK_PROFILE=1 desk --headless --size 1920x1080 > /out/desk-console.log 2>&1 &
 	desk_pid=$!
 	i=0
@@ -1696,6 +1993,13 @@ else
 		|| fail "rr/console: the console did not come up"
 	settle 3
 	shot 21-console-open-1080
+	# rr/console2: no VPN profile on this NetworkManager (the remembered one is not there): no tag
+	vq() { q | grep -o '"vpn":{[^}]*}'; }
+	vq | grep -q '"shown":false,"on":false,"n":0' && ! q | grep -q '"controls":{[^}]*"vpn":\[' \
+		&& ! desk-ctl do cabinet vpn >/dev/null 2>&1 \
+		&& pass "rr/console2: no VPN profile: no VPN tag on the rail, no VPN drawer" \
+		|| fail "rr/console2: VPN with none: $(vq)"
+
 	desk-ctl do cabinet wifi >/dev/null && pass "rr/console: the Wi-Fi drawer pulls out" \
 		|| fail "rr/console: cabinet wifi refused"
 	settle 2
@@ -1768,7 +2072,8 @@ else
 	# new one (not the name it first looked up), and the drawer must look round again
 	kill "$mock_pid" 2>/dev/null; wait "$mock_pid" 2>/dev/null; settle 1
 	mlog2=/out/mock-netbt-2.log
-	"$mock" "$mlog2" > /out/mock-netbt-2.out 2>&1 &
+	# (rr/console2: this NetworkManager has one VPN profile, up)
+	MOCK_VPNS='Kurosawa Office:vpn:up' "$mock" "$mlog2" > /out/mock-netbt-2.out 2>&1 &
 	mock_pid=$!
 	i=0; while ! grep -q 'MOCK ready' "$mlog2" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
 	settle 2
@@ -1779,6 +2084,71 @@ else
 		&& pass "rr/console: after BlueZ restarts, the drawer looks round and its agent answers the new BlueZ" \
 		|| fail "rr/console: after a BlueZ restart: $(cat "$mlog2")"
 	desk-ctl do cabinet shut >/dev/null; settle 2
+
+	# ---- rr/console2: the VPN tag (隧道), against the stand-in NetworkManager's VPN profiles ----
+	vpt() { q | grep -o '"vpn":\[[0-9]*,[0-9]*\]' | head -n 1 | sed 's/.*\[\(.*\),\(.*\)\]/\1 \2/'; }
+	i=0; while ! vq | grep -q '"shown":true' && [ $i -lt 40 ]; do sleep 0.5; i=$((i + 1)); done
+	vq | grep -q '"shown":true,"on":true,"n":1' && vpt | grep -q '^[0-9]* [0-9]*$' \
+		&& pass "rr/console2: one VPN profile, up: the 隧道 tag hangs on the rail, red side out" \
+		|| fail "rr/console2: VPN tag with one up: $(vq)"
+	grep -q 'Kurosawa Office' "$vstate" && grep -q '^d36a0436-7e57-4000-8000-000000000001	vpn	' "$vstate" \
+		&& pass "rr/console2: a VPN seen up is remembered by uuid, kind and name" \
+		|| fail "rr/console2: remembered: $(cat "$vstate")"
+	[ ! -e /tmp/rr-vpn-victim ] && [ -f "$vstate" ] && [ ! -L "$vstate" ] && [ ! -e "$vstate.part" ] \
+		&& [ "$(stat -c %a "$vstate")" = 600 ] && [ "$(grep -c Kanazawa "$vstate")" -eq 1 ] \
+		&& pass "rr/console2: the profiles file written safely: 0600, not through a linked .part, one line a uuid" \
+		|| fail "rr/console2: vpn-profiles write: $(ls -l "$vstate"* /tmp/rr-vpn-victim 2>&1 | tr '\n' ' ')"
+	shot 29-vpn-tag-1080
+	desk-ctl do "cabinet click $(vpt)" >/dev/null; settle 2
+	grep -q 'NM DeactivateConnection vpn=Kurosawa Office' "$mlog2" && vq | grep -q '"on":false' \
+		&& vq | grep -q '"tag":0.00' && pass "rr/console2: one VPN: the tag turned to the wood takes it down (DeactivateConnection)" \
+		|| fail "rr/console2: VPN down: $(vq) / $(grep 'NM .*vpn=' "$mlog2")"
+	desk-ctl do "cabinet click $(vpt)" >/dev/null; settle 2
+	grep -q 'NM ActivateConnection vpn=Kurosawa Office device=/' "$mlog2" && vq | grep -q '"on":true' \
+		&& pass "rr/console2: and turned back brings it up (ActivateConnection on the saved profile)" \
+		|| fail "rr/console2: VPN up: $(vq) / $(grep 'NM .*vpn=' "$mlog2")"
+	cab | grep -q '"drawer":""' && pass "rr/console2: one VPN: no drawer, the tag is the switch" \
+		|| fail "rr/console2: a drawer came out for one VPN: $(cab | head -c 80)"
+	# two profiles (the remembered WireGuard one now there too): the tag pulls out a drawer of them
+	kill "$mock_pid" 2>/dev/null; wait "$mock_pid" 2>/dev/null; settle 1
+	mlog3=/out/mock-netbt-3.log
+	MOCK_VPNS='Kurosawa Office:vpn,Kanazawa Lab:wireguard' "$mock" "$mlog3" > /out/mock-netbt-3.out 2>&1 &
+	mock_pid=$!
+	i=0; while ! vq | grep -q '"n":2' && [ $i -lt 60 ]; do sleep 0.5; i=$((i + 1)); done
+	vq | grep -q '"shown":true,"on":false,"n":2' \
+		&& pass "rr/console2: two VPN profiles, both down: the tag hangs, bare wood out" \
+		|| fail "rr/console2: two VPNs: $(vq)"
+	desk-ctl do "cabinet click $(vpt)" >/dev/null; settle 2
+	[ "$(cab | grep -o '"name":"[^"]*"' | wc -l)" -eq 2 ] && cab | grep -q '"drawer":"vpn"' \
+		&& row 'Kanazawa Lab' | grep -q '"note":"WireGuard"' && row 'Kurosawa Office' | grep -q '"on":false' \
+		&& pass "rr/console2: two VPNs: the tag pulls out the VPN drawer, both by name" \
+		|| fail "rr/console2: VPN drawer: $(cab | head -c 500)"
+	shot 30-vpn-drawer-1080
+	click "$(rowv 'Kanazawa Lab' x)" "$(rowv 'Kanazawa Lab' y)"; settle 2
+	grep -q 'NM ActivateConnection vpn=Kanazawa Lab' "$mlog3" && row 'Kanazawa Lab' | grep -q '"on":true' \
+		&& vq | grep -q '"on":true' \
+		&& pass "rr/console2: a row pressed brings that VPN up, and the tag turns red" \
+		|| fail "rr/console2: VPN row up: $(row 'Kanazawa Lab') / $(grep 'NM ' "$mlog3" | grep -v GetSettings)"
+	click "$(rowv 'Kanazawa Lab' x)" "$(rowv 'Kanazawa Lab' y)"; settle 2
+	grep -q 'NM DeactivateConnection vpn=Kanazawa Lab' "$mlog3" && vq | grep -q '"on":false' \
+		&& pass "rr/console2: pressed again, it goes down (DeactivateConnection)" \
+		|| fail "rr/console2: VPN row down: $(row 'Kanazawa Lab')"
+	click "$(rowv 'Kurosawa Office' x)" "$(rowv 'Kurosawa Office' y)" right; settle 2
+	grep -q 'console: nm-connection-editor.desktop, for the VPN' /out/desk-console.log \
+		&& vq | grep -q '"settings":1' \
+		&& pass "rr/console2: the right button on the VPN drawer opens nm-connection-editor" \
+		|| fail "rr/console2: VPN settings: $(vq) / $(grep 'console: .*settings\|nothing installed' /out/desk-console.log | tail -n 2)"
+	# (that turned back to the desk: round to the cabinet again for what follows)
+	i=0; while ! q | grep -q '"console":{"up":true' && [ $i -lt 120 ]; do
+		[ $((i % 10)) -eq 0 ] && desk-ctl do console >/dev/null; sleep 0.5; i=$((i + 1)); done
+	settle 2
+	! grep -q 'GetSettings type=vpn\|GetSettings type=wireguard\|GetSecrets' "$mlog" "$mlog2" "$mlog3" \
+		&& pass "rr/console2: no VPN profile's settings or secrets were ever asked for" \
+		|| fail "rr/console2: a VPN's settings were read: $(grep -h 'GetSettings type=v\|GetSettings type=w\|GetSecrets' "$mlog" "$mlog2" "$mlog3")"
+	! grep -q 'Kurosawa Office\|Kanazawa Lab' /out/desk-console.log \
+		&& pass "rr/console2: no VPN's name in the desk's log" || fail "rr/console2: a VPN's name was logged"
+	desk-ctl do cabinet shut >/dev/null; settle 1
+	mlog2=$mlog3   # (the stand-in the rest of the block talks to)
 
 	# ---- the tansu's face (2026-11-27): every control, pressed where the hit map puts it ----
 	# desk-ctl query's "console" has each control's point and state; a press is the cabinet's
@@ -1792,7 +2162,7 @@ else
 	near() { awk -v a="$1" -v b="$2" 'BEGIN { d = a - b; exit !(d < 0.06 && d > -0.06) }'; }
 	saw_log() { grep -q "$1" /out/desk-console.log; }
 	missing=""
-	for c in wifi bt vol bright soroban net key screen lock sleep air save night display mute lid; do
+	for c in wifi bt vol bright soroban net key screen lock sleep air save night display mute lid vpn; do
 		pt "$c" | grep -q '^[0-9]* [0-9]*$' || missing="$missing $c"
 	done
 	[ -z "$missing" ] && pass "rr/console: every control on the tansu's face is on the hit map" \
@@ -1902,16 +2272,20 @@ else
 	[ "$(cv key)" = 0.00 ] && [ "$(cv lid)" = 0.00 ] \
 		&& pass "rr/console: after the suspend the box is put back: key out, lid shut" \
 		|| fail "rr/console: key out: $(cv key) $(cv lid)"
-	# nothing ticks per frame while it stands still: three 2 s windows after it has settled.
-	# Measured: 4 a window (the desk's own once-a-second round, two frames a time); the console
-	# adds none standing still. A soroban slide (a reading held 2 s, then at most 13 frames)
-	# can land in one window and push it well over 6 -- taking the median of the three is what
-	# tolerates that one slide; 6 is the limit for the two quiet windows
-	settle 8
-	fr=$(grep 'profile 2' /out/desk-console.log | tail -n 3 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' \
-		| sort -n | sed -n 2p)
-	[ -n "$fr" ] && [ "$fr" -le 6 ] && pass "rr/console: standing still, $fr frames in 2 s (median of 3)" \
-		|| fail "rr/console: idle frames: $(grep 'profile 2' /out/desk-console.log | tail -n 3 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' | tr '\n' ' ')"
+	# nothing ticks per frame while it stands still. Measured: 4 a window (the desk's own
+	# once-a-second round, two frames a time); the console adds none standing still. With
+	# several suites at once (load ~8) the soroban's CPU row moves -- each slide is up to 13
+	# frames, and two slides spread over two windows read as 19 19 or 10 22 -- and that is the
+	# machine, not a regression. So the soroban's readings are held (desk-ctl cabinet
+	# hold-meters on: nothing else changes) while five 2 s windows are counted, and the median
+	# of the five is held to 6: a console that drew every frame would be 120 in every window
+	desk-ctl do cabinet hold-meters on >/dev/null
+	settle 12
+	fr=$(grep 'profile 2' /out/desk-console.log | tail -n 5 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' \
+		| sort -n | sed -n 3p)
+	[ -n "$fr" ] && [ "$fr" -le 6 ] && pass "rr/console: standing still, $fr frames in 2 s (median of 5, soroban held)" \
+		|| fail "rr/console: idle frames: $(grep 'profile 2' /out/desk-console.log | tail -n 5 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' | tr '\n' ' ')"
+	desk-ctl do cabinet hold-meters off >/dev/null
 	shot 28-console-after-1080
 	# and last, SLEEP and LOCK, one straight after the other: each locks the desk (SLEEP locks
 	# the door before the screens go dark), and SLEEP's darkness comes a moment after its stamp
@@ -1923,6 +2297,7 @@ else
 
 	kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 	kill "$mock_pid" "$(cat /tmp/rr-mockbus.pid)" 2>/dev/null
+	rm -f "$vapps/nm-connection-editor.desktop" "$vstate" /tmp/rr-nmce-stub
 	grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-console.log | grep -q '^0$' \
 		&& pass "rr/console: no crash in the log" || fail "rr/console: crash in log"
 fi
@@ -2102,6 +2477,59 @@ grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-lessons.log | grep -q
 	&& pass "lessons: no crash in the log" || fail "lessons: crash in log"
 export XDG_STATE_HOME=/tmp/state   # (integration: back to the desk whose lessons are done)
 # ==== (rr/dojo-lessons) ====
+
+# ==== rr/term: a terminal in its lacquered box, and kitty's files for the theme ====
+term_cfg=/tmp/cfg-term; rm -rf "$term_cfg"; mkdir -p "$term_cfg/desk"
+cat > "$term_cfg/desk/shell.conf" <<'TERMCONF'
+focus_follows_mouse = yes
+lights_at_login = no
+weather = no
+tiling = yes
+tiling_gap = 8
+graphics = low
+ui_style = redronin
+terminal_style = desk
+terminal_theme = yes
+rule = title:^floatme$ , float, size 700x400, center
+sleep_plugged = never
+TERMCONF
+XDG_CONFIG_HOME=$term_cfg desk --headless --size 1600x1000 > /out/desk-term.log 2>&1 &
+desk_pid=$!
+tc() { XDG_CONFIG_HOME=$term_cfg desk-ctl do terminal 2>/dev/null; }
+i=0; while [ $i -lt 240 ] && ! tc | grep -q '^ok'; do sleep 0.5; i=$((i + 1)); done
+tk=$term_cfg/desk/theme/kitty.conf
+[ -r "$tk" ] && grep -q '^color15 #' "$tk" && grep -q '^background #131114' "$tk" \
+	&& [ -r "$term_cfg/desk/theme/kitty-look.conf" ] \
+	&& pass "term: kitty.conf and kitty-look.conf written for the theme" \
+	|| fail "term: no kitty files: $(ls "$term_cfg/desk/theme" 2>&1)"
+XDG_CONFIG_HOME=$term_cfg foot -T tiled-one >/dev/null 2>&1 &
+XDG_CONFIG_HOME=$term_cfg foot -T floatme >/dev/null 2>&1 &
+i=0; while [ "$(tc | grep -c '^window foot')" -lt 2 ] && [ $i -lt 60 ]; do sleep 0.5; i=$((i + 1)); done
+settle 2
+[ "$(tc | grep -c '^window foot .* boxed$')" -eq 2 ] && tc | grep -q '^kitty /.*kitty.conf$' \
+	&& pass "term: foot tiled and floating, both in the box" || fail "term: not boxed: $(tc | tr '\n' ' ')"
+XDG_CONFIG_HOME=$term_cfg desk-ctl query | grep -q '"title":"floatme"[^}]*"floating":true' \
+	&& pass "term: the floating one floats" || fail "term: floatme not floating"
+grim /out/term-boxed.png && echo "     picture: term-boxed.png"
+# another theme: kitty's colours written again (Yuki: the same wood, nothing traced)
+XDG_CONFIG_HOME=$term_cfg desk-ctl do theme yuki >/dev/null; i=0
+while ! grep -q '^background #0f1219' "$tk" && [ $i -lt 40 ]; do sleep 0.5; i=$((i + 1)); done
+grep -q '^background #0f1219' "$tk" && grep -q "kitty's files written for yuki" /out/desk-term.log \
+	&& pass "term: the theme changed, kitty.conf with it" || fail "term: kitty.conf not Yuki's: $(grep '^background' "$tk")"
+settle 2; grim /out/term-yuki.png
+# plain: a terminal come since is on paper; terminal_theme = no: no file named
+sed -i 's/^terminal_style = desk/terminal_style = plain/; s/^terminal_theme = yes/terminal_theme = no/' "$term_cfg/desk/shell.conf"
+i=0; while ! tc | grep -q '^style plain' && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
+XDG_CONFIG_HOME=$term_cfg foot -T on-paper >/dev/null 2>&1 &
+i=0; while [ "$(tc | grep -c '^window foot')" -lt 3 ] && [ $i -lt 60 ]; do sleep 0.5; i=$((i + 1)); done
+settle 1
+tc | grep -q '^style plain' && tc | grep -q '^theme no' && tc | grep -q '^kitty none' \
+	&& [ "$(tc | grep -c '^window foot .* paper$')" -ge 1 ] \
+	&& pass "term: terminal_style = plain and terminal_theme = no are heard" || fail "term: plain/no: $(tc | tr '\n' ' ')"
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-term.log | grep -q '^0$' \
+	&& pass "term: no crash in the log" || fail "term: crash in log"
+# ==== (rr/term) ====
 
 # ==== rr/settings: Settings, everything in one place ====
 # The same checks as on the host (tests/redronin/settings-host.sh: its own desk, the stand-in

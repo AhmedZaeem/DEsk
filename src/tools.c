@@ -649,6 +649,23 @@ static int describe(const char *act, char *out, size_t n)
 		{ "center", "Centre the window", TOOLS_G_WINDOWS },
 		{ "promote", "Make it the master", TOOLS_G_TILING },
 		{ "split", "Turn the split a quarter", TOOLS_G_TILING },
+		/* rr/tile2: the window keys, in words */
+		{ "pseudo", "Pseudotile (its own size in its tile)", TOOLS_G_TILING },
+		{ "togglegroup", "Make a group, or undo it", TOOLS_G_TILING },
+		{ "moveoutofgroup", "Out of the group", TOOLS_G_TILING },
+		{ "lockactivegroup", "Lock the group, or unlock", TOOLS_G_TILING },
+		{ "lockgroups", "Lock every group, or unlock", TOOLS_G_TILING },
+		{ "fakefullscreen", "Full screen, inside its tile", TOOLS_G_WINDOWS },
+		{ "minimize", "Put by (the scratchpad)", TOOLS_G_WINDOWS },
+		{ "restorelast", "The last put by, back", TOOLS_G_WINDOWS },
+		{ "bringactivetotop", "Over the others", TOOLS_G_WINDOWS },
+		{ "focuscurrentorlast", "The window before", TOOLS_G_WINDOWS },
+		{ "togglespecial", "The scratchpad, down or up", TOOLS_G_WORKSPACES },
+		/* (rr/integrate: the rest of the tiling's keys, in words, not their names) */
+		{ "addmaster", "One master more", TOOLS_G_TILING },
+		{ "removemaster", "One master fewer", TOOLS_G_TILING },
+		{ "balance", "Even the tiles out", TOOLS_G_TILING },
+		{ "focusurgentorlast", "The window asking, or the one before", TOOLS_G_WINDOWS },
 		{ "terminal", "Terminal", TOOLS_G_PROGRAMS },
 		{ "browser", "Browser", TOOLS_G_PROGRAMS },
 		{ "files", "Files", TOOLS_G_PROGRAMS },
@@ -680,13 +697,43 @@ static int describe(const char *act, char *out, size_t n)
 			return SIMPLE[i].g;
 		}
 	}
+	if (!strcmp(verb, "orientation")) {
+		snprintf(out, n, "%s", !strcmp(a1, "prev") ? "The master to the side before"
+			: !strcmp(a1, "next") ? "The master to the next side" : "The master's side");
+		return TOOLS_G_TILING;
+	}
+	if (!strcmp(verb, "rotate")) {
+		snprintf(out, n, "%s", !strcmp(a1, "prev") ? "Every tile a place back"
+			: "Every tile a place on");
+		return TOOLS_G_TILING;
+	}
+	if (!strcmp(verb, "bringworkspace")) {
+		snprintf(out, n, "Bring workspace %s to this screen", a1[0] ? a1 : "N");
+		return TOOLS_G_WORKSPACES;
+	}
 	if (!strcmp(verb, "focus")) {
 		snprintf(out, n, "Focus %s", dir_word(a1));
 		return TOOLS_G_WINDOWS;
 	}
 	if (!strcmp(verb, "move")) {
-		snprintf(out, n, "Move window %s", dir_word(a1));
+		/* rr/tile2: a tiled one changes places; a floating one goes 40 pt, or a2 */
+		snprintf(out, n, a2[0] ? "Move window %s, a little" : "Move window %s", dir_word(a1));
 		return TOOLS_G_WINDOWS;
+	}
+	if (!strcmp(verb, "snap")) {
+		/* rr/tile2: a floating one snaps; a tiled one is sized by its split */
+		snprintf(out, n, "%s", !strcmp(a1, "left") ? "Snap left; tiled: narrower"
+			: !strcmp(a1, "right") ? "Snap right; tiled: wider"
+			: !strcmp(a1, "up") ? "Open out; tiled: shorter" : "Snap back; tiled: taller");
+		return TOOLS_G_WINDOWS;
+	}
+	if (!strcmp(verb, "changegroupactive")) {
+		snprintf(out, n, "%s in the group", !strcmp(a1, "b") ? "Previous" : "Next");
+		return TOOLS_G_TILING;
+	}
+	if (!strcmp(verb, "moveintogroup")) {
+		snprintf(out, n, "Into the group %s", dir_word(a1));
+		return TOOLS_G_TILING;
 	}
 	if (!strcmp(verb, "cycle")) {
 		snprintf(out, n, "%s window", !strcmp(a1, "prev") ? "Previous" : "Next");

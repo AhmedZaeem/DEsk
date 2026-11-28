@@ -150,6 +150,9 @@ enum {
 	/* rr/console (the tansu): the wooden block laid on the koto string, to mute it */
 	DESK_CC_MUTE,
 	DESK_CC_LID,
+	/* rr/console2: the third tag on the rail, 隧道 VPN -- there only when NetworkManager has a
+	 * VPN profile to offer (desk_console_state.vpn_shown) */
+	DESK_CC_VPN,
 	DESK_CC_COUNT,
 };
 
@@ -199,8 +202,10 @@ struct desk_console_state {
 	bool screens_ok;
 	int screens_said;
 	double screens_word;
-	/* rr/console: the two fuda tags in their flip, 0 the bare wood (off) .. 1 the red side */
-	double lever[2];
+	/* rr/console: the fuda tags in their flip, 0 the bare wood (off) .. 1 the red side: Wi-Fi,
+	 * Bluetooth and (rr/console2) the VPN */
+	double lever[3];
+	bool vpn_shown;     /* rr/console2: there is a VPN profile, so its tag hangs on the rail */
 	/* rr/console (the tansu): where each thing that shows a state by where it is has got to,
 	 * 0 .. 1, by DESK_CC_*: the shoji over the window (NIGHT), the block on the string (MUTE),
 	 * the cord tied (NET), a seal seated in its pad (AIR, SAVE). wm.c moves them, one motion
@@ -278,7 +283,7 @@ void desk_draw_console_idle(cairo_t *cr, int w, int h, double drawer_open);
  * lying on the washi that lines it; what is in it is the compositor's to fill (wm.c, from
  * netman.c and bluez.c). Nothing on the cabinet lights up under the pointer: a row, a tab or
  * a front answers to being pressed, and only then. */
-enum { DESK_CAB_NONE = 0, DESK_CAB_WIFI, DESK_CAB_BT };
+enum { DESK_CAB_NONE = 0, DESK_CAB_WIFI, DESK_CAB_BT, DESK_CAB_VPN };
 #define DESK_CAB_ROWS 40
 struct desk_cab_row {
 	char name[64];
@@ -318,7 +323,7 @@ enum {
 	DESK_CAB_HIT_NONE = 0,
 	DESK_CAB_HIT_ROW,        /* join, pair, connect, let go */
 	DESK_CAB_HIT_FORGET,     /* the 忘 / 除 tab at a row's end */
-	DESK_CAB_HIT_RESCAN,     /* 探 at the head */
+	DESK_CAB_HIT_RESCAN,     /* 探 at the head (the VPN drawer: 設, its settings) */
 	DESK_CAB_HIT_FRONT,      /* the drawer's own front: pushes it back in */
 	DESK_CAB_HIT_SLIP,       /* the slip, anywhere but its two tabs */
 	DESK_CAB_HIT_SLIP_OK,

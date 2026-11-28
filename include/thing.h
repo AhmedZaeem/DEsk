@@ -73,6 +73,9 @@ struct desk_thing {
 	/* It is the frame whatever the program would draw: the program is told it is tiled,
 	 * so it leaves out its own shadow and round corners. */
 	bool frame_always;
+	/* rr/term: it is laid in the tiling as paper is (a frame round a window, no more); without
+	 * this a thing always lies loose. */
+	bool tiles;
 	/* The window lies this far in from the thing's edge, and the thing's picture goes
 	 * pad past that edge on every side, for its shadow and what stands out from it. */
 	int inset_l, inset_t, inset_r, inset_b;

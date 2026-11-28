@@ -42,6 +42,7 @@
 #include "apps.h"
 #include "panel.h"
 #include "theme.h"
+#include "term.h"   /* rr/term */
 #ifdef DESK_HAVE_GPU
 #include "storm.h"
 #include "wstrans.h"
@@ -2233,6 +2234,10 @@ static const char *terminal_cmd(void)
 		"konsole", "gnome-terminal", "kgx", "xfce4-terminal", "mate-terminal",
 		"lxterminal", "tilix", "terminator",
 	};
+	/* rr/term: kitty in the theme, when there is one to be in (term.h) */
+	if (desk_term_kitty_conf() && on_path("kitty") && on_path("desk-terminal")) {
+		return "desk-terminal";
+	}
 	for (size_t i = 0; i < sizeof terms / sizeof terms[0]; i++) {
 		if (on_path(terms[i])) {
 			return terms[i];
@@ -14679,6 +14684,7 @@ static void shell_conf_defaults(struct shell_conf *c)
 	c->tap_click = true;
 	c->natural_scroll = false;
 	c->natural_wheel = false;
+	desk_term_conf_reset();   /* rr/term */
 	c->left_handed = false;
 	c->pointer_speed = 0.0;
 	c->kb_layout[0] = c->kb_second[0] = '\0';
@@ -14692,6 +14698,12 @@ static void shell_conf_defaults(struct shell_conf *c)
 static bool conf_other(struct shell_conf *c, const char *path, const char *key, const char *val)
 {
 	char why[200];
+	if (desk_term_conf_key(key, val, why, sizeof why)) {   /* rr/term (term.h) */
+		if (why[0]) {
+			wlr_log(WLR_ERROR, "%s: %s", path, why);
+		}
+		return true;
+	}
 	if (tile_conf_key(&c->tile, key, val, why, sizeof why)) {
 		if (why[0]) {
 			wlr_log(WLR_ERROR, "%s: %s", path, why);
@@ -15561,6 +15573,23 @@ static void tools_palette_from_theme(void)
 	desk_palette_set(&p);
 }
 
+/* rr/term: kitty's files for the theme, DESK_KITTY_CONF for the programs started, and the
+ * kitty windows started with them told to read them again (term.h) */
+static void term_theme_applied(void)
+{
+	bool fresh = desk_term_write_kitty(desk_theme_now());
+	const char *kc = desk_term_kitty_conf();
+	if (kc) {
+		setenv("DESK_KITTY_CONF", kc, 1);
+	} else {
+		unsetenv("DESK_KITTY_CONF");
+	}
+	if (fresh) {
+		int n = desk_term_tell_kitty();
+		wlr_log(WLR_INFO, "rr/term: kitty's files written for %s; %d kitty told", desk_theme_now()->id, n);
+	}
+}
+
 static void theme_applied(struct desk_server *server, bool first, bool changed)
 {
 	const struct desk_theme *t = desk_theme_now();
@@ -15576,6 +15605,7 @@ static void theme_applied(struct desk_server *server, bool first, bool changed)
 	}
 	setenv("DESK_THEME", t->id, 1);
 	setenv("DESK_THEME_GTK", t->gtk, 1);
+	term_theme_applied();   /* rr/term */
 	if (!changed) {
 		return;   /* (only the files again: a desk/fuzzel.ini made since is included) */
 	}
@@ -27191,13 +27221,20 @@ static void group_unmapped(struct desk_toplevel *v)
  * is seen in its place -- once its rules are read (a rule may float it or
  * send it away), and never a dialog, a file chooser or another such
  * transient, which stays floating over its parent. */
+/* rr/term: a thing that is not laid in the tiling (thing.h tiles) */
+static bool thing_loose(const struct desk_toplevel *v)
+{
+	const struct desk_thing *t = view_thing(v);
+	return t && !t->tiles;
+}
+
 static void group_join_new(struct desk_server *server, struct desk_toplevel *v)
 {
 	unsigned gid = v->g_join;
 	v->g_join = 0;
 	if (!gid || !server->tiling || v->gid || !v->scene_tree || v->unmanaged || v->ime_popup
 			|| v->floating || v->pinned || v->fullscreen || v->maximized || v->above
-			|| view_thing(v) || v->ws == TILE_WS_SPECIAL || (tile_dialog(v) && !v->rule_tile)) {
+			|| thing_loose(v) || v->ws == TILE_WS_SPECIAL || (tile_dialog(v) && !v->rule_tile)) {
 		return;
 	}
 	struct desk_toplevel *f = NULL, *w;
@@ -27564,7 +27601,7 @@ static bool special_takes(struct desk_toplevel *v)
 	return v->ws == TILE_WS_SPECIAL && v->scene_tree && !v->unmanaged && !v->ime_popup
 		&& !v->pinned && !v->floating && !v->ws_hidden && v->sheet.phase == SHEET_IDLE
 		&& !v->sheet.in_drawer && !v->fullscreen && !v->maximized && !v->sp_leaving
-		&& v->scene_tree->node.enabled && !view_thing(v);
+		&& v->scene_tree->node.enabled && !thing_loose(v);
 }
 
 /* above the screen's top edge, as far as the sheet is tall */
@@ -27816,7 +27853,7 @@ static bool tile_declines_max(struct desk_toplevel *v, bool want)
 	 * button, a double click on its tabs or its header bar) */
 	coming_up = coming_up || (v->tiled && !(v->user_at > 0.0 && now - v->user_at < 0.5));
 	return want && coming_up && !v->maximized && v->server->tiling && !v->floating && !v->pinned
-		&& !v->unmanaged && !view_thing(v) && !tile_dialog(v)
+		&& !v->unmanaged && !thing_loose(v) && !tile_dialog(v)
 		&& !view_refuses(v, THING_NO_HALF);
 }
 
@@ -27963,7 +28000,7 @@ static bool tile_takes(struct desk_toplevel *v, struct wlr_output *out)
 {
 	if (!v->scene_tree || v->unmanaged || v->ime_popup || (v->floating && !tile_held(v)) || v->pinned
 		|| v->ws_hidden || !tile_ws_here(v) || v->sheet.phase != SHEET_IDLE || v->sheet.in_drawer
-		|| v->fullscreen || v->maximized || v->above || view_thing(v) || v->ua_on
+		|| v->fullscreen || v->maximized || v->above || thing_loose(v) || v->ua_on
 		|| view_refuses(v, THING_NO_HALF) || !v->scene_tree->node.enabled) {
 		return false;
 	}

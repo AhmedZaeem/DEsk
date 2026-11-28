@@ -380,6 +380,7 @@ if wayland_client.found()
     ['xdg-shell', wp / 'stable/xdg-shell/xdg-shell.xml'],
     ['xdg-decoration-unstable-v1', wp / 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml'],
     ['xdg-dialog-v1', wp / 'staging/xdg-dialog/xdg-dialog-v1.xml'],   # rr/dialogs
+    ['xdg-output-unstable-v1', wp / 'unstable/xdg-output/xdg-output-unstable-v1.xml'],   # rr/settings
   ]
     client_protos += custom_target(spec[0] + '-client-protocol.h',
       input: spec[1],
@@ -398,12 +399,21 @@ if wayland_client.found()
     settings_deps += wayland_cursor
     settings_args += '-DDESK_HAVE_WL_CURSOR=1'
   endif
+  # rr/settings: Settings asks NetworkManager and BlueZ itself, over the system bus
+  # (sysbus.c's: a test's private one under DESK_SYSTEM_BUS_ADDRESS), and PipeWire
+  # through wpctl (settings-live.c); the login door's maker is in this source tree
+  settings_live_args = settings_args + ['-DDESK_SOURCE_ROOT="' + meson.project_source_root() + '"']
+  settings_live_deps = []
+  if sdbus.found()
+    settings_live_args += '-DDESK_HAVE_POST=1'
+    settings_live_deps += sdbus
+  endif
   executable('desk-settings',
-    ['src/settings.c'] + client_protos,
-    c_args: settings_args,
+    ['src/settings.c', 'src/settings-live.c', 'src/sysbus.c'] + client_protos,
+    c_args: settings_live_args,
     include_directories: include_directories('include'),
     link_with: [draw_lib, sound_lib],
-    dependencies: settings_deps + sound_deps,
+    dependencies: settings_deps + sound_deps + settings_live_deps,
     install: true,
   )
   configure_file(
@@ -435,7 +445,7 @@ if wayland_client.found()
   )
   subdir('applications')
 endif
-summary({'Shell Settings (wayland-client)': wayland_client.found()})
+summary({'Settings (wayland-client)': wayland_client.found()})
 
 # The calculator on the shelves as well as in the drawer (2026-11-12): DEsk takes it out of the
 # drawer when its line is taken, and desk-ctl does from anywhere else

@@ -2664,6 +2664,7 @@ static void prof_report(double now)
 
 void server_schedule_frames(struct desk_server *server);
 static void settings_open(void);
+static void settings_open_at(const char *leaf);   /* rr/settings */
 /* more than one screen (see there) */
 struct wlr_output *first_output(struct desk_server *server);
 static struct wlr_output *screen_at(struct desk_server *server, double x, double y);
@@ -16743,7 +16744,7 @@ static void drawer_item_usual(const struct desk_server *server, const struct des
 	}
 	case DRAWER_PANEL:
 		it->look = DESK_ICON_GEAR;
-		snprintf(it->name, sizeof it->name, "%s", TR("Shell Settings"));
+		snprintf(it->name, sizeof it->name, "%s", TR("Settings"));
 		it->seed = 7;
 		break;
 	case DRAWER_CAMERA:
@@ -23592,6 +23593,29 @@ static void render_unpublish(void)
 }
 
 /* Shell Settings, from its desktop file, or by name, or from beside this. */
+/* rr/settings: Settings opened at a leaf (network, sound ...); with none, as settings_open */
+static void settings_open_at(const char *leaf)
+{
+	if (!leaf || !*leaf) {
+		settings_open();
+		return;
+	}
+	char exe[512];
+	if (on_path("desk-settings")) {
+		snprintf(exe, sizeof exe, "desk-settings");
+	} else {
+		ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+		exe[n > 0 ? n : 0] = '\0';
+		char *slash = strrchr(exe, '/');
+		if (!slash || (size_t)(slash - exe) + sizeof "/desk-settings" >= sizeof exe) {
+			return;
+		}
+		memcpy(slash, "/desk-settings", sizeof "/desk-settings");
+	}
+	char *const argv[] = { exe, "--section", (char *)leaf, NULL };
+	spawn_argv(argv);
+}
+
 static void settings_open(void)
 {
 	const struct desk_app_list *l = desk_apps_acquire();
@@ -23665,7 +23689,7 @@ static void cpu_letter(struct desk_server *server)
 	snprintf(note.desktop, sizeof note.desktop, "desk-settings");
 	note.n_actions = 1;
 	snprintf(note.action_key[0], sizeof note.action_key[0], "desk-settings");
-	snprintf(note.action_label[0], sizeof note.action_label[0], "%s", TR("Shell Settings"));
+	snprintf(note.action_label[0], sizeof note.action_label[0], "%s", TR("Settings"));
 	desk_post_own(&note);
 	wlr_log(WLR_INFO, "a letter: the screen is drawn on the CPU");
 #endif
@@ -31169,6 +31193,11 @@ static bool tile_do_act(struct desk_server *server, const struct tile_action *a,
 		break;
 	case TILE_ACT_SOUND:
 		ok = sound_preview(server, a->cmd);   /* Red Ronin sound */
+		break;
+	case TILE_ACT_SETTINGS:
+		/* rr/settings: Settings, at the leaf asked for (one Settings at a time: one already
+		 * open turns to it) */
+		settings_open_at(a->cmd);
 		break;
 	case TILE_ACT_RESIZE:
 		ok = at_desk && tile_resize(server, a->num, a->num2);

@@ -471,10 +471,18 @@ static void test_rr_tiling2(void)
 	CHECK(b && b->action.act == TILE_ACT_WORKSPACE && b->action.arg == TILE_WS_NEXT,
 		"Super+Ctrl+L still the next stack");
 	char line[200];
-	tile_combo_parse("SUPER+I", &mods, &sym, err, sizeof err);
+	/* (rr/settings: a master more moved to Super+Ctrl+I; Super+I opens Settings) */
+	tile_combo_parse("SUPER+CTRL+I", &mods, &sym, err, sizeof err);
 	b = tile_bind_find(&c, mods, &sym, 1);
 	CHECK(b && (tile_bind_format(b, line, sizeof line), strstr(line, "addmaster")), "format: %s",
 		b ? line : "none");
+	tile_combo_parse("SUPER+I", &mods, &sym, err, sizeof err);
+	b = tile_bind_find(&c, mods, &sym, 1);
+	CHECK(b && b->action.act == TILE_ACT_SETTINGS, "Super+I opens Settings");
+	struct tile_action sa;
+	CHECK(tile_action_parse("settings sound", &sa, err, sizeof err) && sa.act == TILE_ACT_SETTINGS
+		&& !strcmp(sa.cmd, "sound"), "settings takes a leaf: %s", err);
+	CHECK(!tile_action_parse("settings ../x", &sa, err, sizeof err), "settings refuses a path");
 }
 /* ---- end rr/tiling ---- */
 

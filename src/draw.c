@@ -25422,6 +25422,7 @@ static int wrap_lines(cairo_t *cr, const char *s, double w, char out[][256], int
 #define FORM_OPT_LH 28.0
 #define FORM_HAND_LH 18.0
 #define FORM_ROWS 64
+#define FORM_TEXT_LH 19.0   /* rr/settings: a line of a table to read (DESK_FORM_TEXT) */
 
 /* Where everything on the form goes, w wide: each row's top and height;
  * its label's lines; a choice's words, or an action's pencilled word (in
@@ -25969,6 +25970,20 @@ static void form_layout(cairo_t *cr, double w, const struct desk_shell_form *f,
 		const struct desk_form_row *r = &f->rows[i];
 		L->y[i] = y;
 		L->nlab[i] = L->nopt[i] = L->nhand[i] = L->nl[i] = L->nwarn[i] = 0;
+		/* rr/settings: a place kept for what is not there (yet) takes no room */
+		if (r->kind != DESK_FORM_SECTION && !r->label) {
+			L->h[i] = 0.0;
+			continue;
+		}
+		if (r->kind == DESK_FORM_TEXT) {
+			int lines = 1;
+			for (const char *p = r->label; *p; p++) {
+				lines += *p == '\n';
+			}
+			L->h[i] = 12.0 + lines * FORM_TEXT_LH + 8.0;
+			y += L->h[i];
+			continue;
+		}
 		if (r->kind == DESK_FORM_SECTION) {
 			/* what the part is about, if it says, under its rule, as wide */
 			form_wrap_note(cr, r, right - m, L, i);
@@ -26122,11 +26137,30 @@ void desk_shell_form_row_span(double w, const struct desk_shell_form *f, int i, 
 	free(L);
 }
 
+bool desk_shell_form_opt_at(double w, const struct desk_shell_form *f, int i, int k, double *x,
+	double *y)
+{
+	struct form_layout *L = calloc(1, sizeof *L);
+	if (!L) {
+		return false;
+	}
+	form_layout_bare(w, f, L);
+	bool ok = i >= 0 && i < f->n && i < FORM_ROWS && k >= 0 && k < L->nopt[i]
+		&& !f->rows[i].swatch;
+	if (ok) {
+		*x = L->opt_x[i][k] + L->opt_w[i][k] * 0.5;
+		*y = L->opt_y[i][k] - 5.0;
+	}
+	free(L);
+	return ok;
+}
+
 static void form_caps(cairo_t *cr, const char *s, double x, double y, double size)
 {
 	cairo_save(cr);
 	form_font(cr, size, true);
-	cairo_set_source_rgba(cr, 0.36, 0.29, 0.21, 0.80);
+	/* (rr/settings: dark enough to read at its size, 4.5:1 on every theme's paper) */
+	cairo_set_source_rgba(cr, 0.29, 0.23, 0.16, 0.96);
 	char ch[8];
 	for (const char *p = s; *p;) {
 		p += cal_letter(p, ch);
@@ -26285,6 +26319,61 @@ void desk_draw_pad_paper(cairo_t *cr)
 	cairo_paint(cr);
 }
 
+/* rr/settings: a table to read (DESK_FORM_TEXT), its lines from y down, w wide: the left
+ * of each line in bold, the right in a column after the widest left (no wider than
+ * two-fifths of it), cut short with an ellipsis rather than run off the sheet. */
+static void form_text_table(cairo_t *cr, const char *text, double x, double y, double w)
+{
+	cairo_save(cr);
+	double col = 0.0;
+	form_font(cr, 13.0, true);
+	for (const char *p = text; *p;) {
+		size_t n = strcspn(p, "\n"), t = strcspn(p, "\t");
+		char left[160];
+		snprintf(left, sizeof left, "%.*s", (int)(t < n ? t : n), p);
+		cairo_text_extents_t e;
+		cairo_text_extents(cr, left, &e);
+		col = fmax(col, e.x_advance);
+		p += n + (p[n] == '\n');
+	}
+	col = fmin(col + 20.0, w * 0.42);
+	int k = 0;
+	for (const char *p = text; *p; k++) {
+		size_t n = strcspn(p, "\n"), t = strcspn(p, "\t");
+		char left[160], right[256];
+		snprintf(left, sizeof left, "%.*s", (int)(t < n ? t : n), p);
+		snprintf(right, sizeof right, "%.*s", t < n ? (int)(n - t - 1) : 0, t < n ? p + t + 1 : "");
+		double by = y + 14.0 + k * FORM_TEXT_LH;
+		if (k % 2 == 1) {
+			/* every other line on a faint band, so the eye keeps to its line */
+			cairo_set_source_rgba(cr, 0.30, 0.24, 0.17, 0.06);
+			cairo_rectangle(cr, x - 6.0, by - 14.0, w + 12.0, FORM_TEXT_LH);
+			cairo_fill(cr);
+		}
+		form_font(cr, 13.0, true);
+		cairo_set_source_rgba(cr, 0.18, 0.14, 0.10, 0.96);
+		cairo_move_to(cr, x, by);
+		cairo_show_text(cr, left);
+		form_font(cr, 13.0, false);
+		cairo_text_extents_t e;
+		cairo_text_extents(cr, right, &e);
+		size_t len = strlen(right);
+		while (len > 4 && e.x_advance > w - col) {
+			/* cut at a whole character, and an ellipsis after */
+			do {
+				len--;
+			} while (len > 0 && ((unsigned char)right[len] & 0xC0) == 0x80);
+			snprintf(right + len, sizeof right - len, "\xe2\x80\xa6");
+			cairo_text_extents(cr, right, &e);
+		}
+		cairo_set_source_rgba(cr, 0.22, 0.18, 0.14, 0.94);
+		cairo_move_to(cr, x + col, by);
+		cairo_show_text(cr, right);
+		p += n + (p[n] == '\n');
+	}
+	cairo_restore(cr);
+}
+
 void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_shell_form *f)
 {
 	/* nothing under the ink: the paper is the shell's, under this -- unless
@@ -26322,9 +26411,24 @@ void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_she
 			form_note(cr, L, i, m, 1.0);
 			continue;
 		}
+		if (r->kind != DESK_FORM_SECTION && !r->label) {
+			continue;   /* rr/settings: not there */
+		}
+		if (r->kind == DESK_FORM_TEXT) {
+			form_text_table(cr, r->label, m, y + 12.0, w - 2.0 * m);
+			continue;
+		}
 		/* the row under the hand, washed over a little, the way a page
-		 * goes lighter where the lamp is brought to it */
-		if (i == f->hover) {
+		 * goes lighter where the lamp is brought to it -- or, quietly
+		 * (rr/settings), ruled round once in ink */
+		if (i == f->hover && f->quiet_hover) {
+			cairo_save(cr);
+			cairo_set_line_width(cr, 1.0);
+			cairo_set_source_rgba(cr, 0.24, 0.19, 0.14, 0.62);
+			desk_rounded_path(cr, m - 9.5, y + 2.5, w - 2.0 * m + 19.0, L->h[i] - 7.0, 3.0);
+			cairo_stroke(cr);
+			cairo_restore(cr);
+		} else if (i == f->hover) {
 			cairo_set_source_rgba(cr, 1.0, 0.96, 0.84, 0.30);
 			desk_rounded_path(cr, m - 10.0, y + 2.0, w - 2.0 * m + 20.0, L->h[i] - 6.0, 6.0);
 			cairo_fill(cr);
@@ -26341,7 +26445,7 @@ void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_she
 			}
 		}
 		/* a program that is not there to open: its row printed faint */
-		double ink = r->kind == DESK_FORM_ACTION && !r->value ? 0.45 : 1.0;
+		double ink = r->kind == DESK_FORM_ACTION && !r->value ? 0.62 : 1.0;
 		if (r->kind == DESK_FORM_ACTION && r->icon) {
 			/* the program's own icon, where a box would be: whole, in the
 			 * middle of its square */
@@ -26376,7 +26480,7 @@ void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_she
 				bool firm = chosen || (date && (k == 1 || k == 4) && r->value != 0);
 				cairo_save(cr);
 				form_font(cr, 14.0, firm);
-				cairo_set_source_rgba(cr, 0.20, 0.16, 0.12, firm ? 0.95 : 0.70);
+				cairo_set_source_rgba(cr, 0.20, 0.16, 0.12, firm ? 0.95 : 0.80);
 				cairo_move_to(cr, ox, oy);
 				cairo_show_text(cr, r->options[k]);
 				cairo_restore(cr);
@@ -26453,7 +26557,8 @@ int desk_shell_form_hit(double w, double h, const struct desk_shell_form *f, dou
 	int n = f->n < FORM_ROWS ? f->n : FORM_ROWS;
 	for (int i = 0; i < n && hit < 0; i++) {
 		const struct desk_form_row *r = &f->rows[i];
-		if (r->kind == DESK_FORM_SECTION || fy < L->y[i] || fy >= L->y[i] + L->h[i]) {
+		if (r->kind == DESK_FORM_SECTION || r->kind == DESK_FORM_TEXT || !r->label
+			|| fy < L->y[i] || fy >= L->y[i] + L->h[i]) {
 			continue;
 		}
 		if (x < FORM_M - 10.0 || x > w - FORM_M + 10.0) {

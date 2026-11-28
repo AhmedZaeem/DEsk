@@ -182,6 +182,8 @@ enum tile_act {
 	                          * before) in the order change places (layoutmsg swapnext) */
 	TILE_ACT_BRING_WS,       /* arg a stack: shown on the screen the pointer is on, and made
 	                          * at home there (focusworkspaceoncurrentmonitor) */
+	/* ---- rr/settings ---- */
+	TILE_ACT_SETTINGS,       /* Settings opened (desk-settings); cmd: the leaf, if any */
 	TILE_ACT_COUNT,
 };
 

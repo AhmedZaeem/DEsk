@@ -363,10 +363,26 @@ static void refresh(void)
 	char active[128] = "";
 	get_path(g.dev, NM_WIFI, "ActiveAccessPoint", active, sizeof active);
 
-	/* the saved ones, by SSID */
+	/* the saved ones, by SSID -- rr/settings: only the wireless device's own
+	 * AvailableConnections, the profiles for a network in reach, which can only be Wi-Fi
+	 * ones. Not every profile there is (ListConnections): GetSettings is never asked of a
+	 * VPN or WireGuard profile (the owner, 2026-11-28; settings-live.h) */
 	static char conns[64][128];
 	char conn_ssid[64][64];
-	int nc = list_paths(NM_SETTINGS_PATH, NM_SETTINGS, "ListConnections", conns, 64);
+	int nc = 0;
+	{
+		sd_bus_error err = SD_BUS_ERROR_NULL;
+		sd_bus_message *reply = NULL;
+		if (sd_bus_get_property(g.bus, NM, g.dev, NM_DEV, "AvailableConnections", &err,
+				&reply, "ao") >= 0 && sd_bus_message_enter_container(reply, 'a', "o") >= 0) {
+			const char *o;
+			while (nc < 64 && sd_bus_message_read(reply, "o", &o) > 0) {
+				snprintf(conns[nc++], 128, "%s", o);
+			}
+		}
+		sd_bus_error_free(&err);
+		sd_bus_message_unref(reply);
+	}
 	for (int i = 0; i < nc; i++) {
 		saved_ssid(conns[i], conn_ssid[i], sizeof conn_ssid[i]);
 	}

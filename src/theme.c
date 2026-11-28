@@ -541,7 +541,8 @@ bool desk_theme_load_file(const char *path, struct desk_theme *t, char *why, siz
 				: !strcasecmp(n, "Desk") ? SEC_DESK : !strcasecmp(n, "Light") ? SEC_LIGHT
 				: !strcasecmp(n, "Lock") ? SEC_LOCK : !strcasecmp(n, "Fuzzel") ? SEC_FUZZEL
 				: SEC_OTHER;
-			if (sec == SEC_OTHER) {
+			/* rr/term: [Terminal] is src/term.c's, read there */
+			if (sec == SEC_OTHER && strcasecmp(n, "Terminal")) {
 				say(&r, "no section called [%s]", n);
 			}
 			continue;

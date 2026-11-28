@@ -20,6 +20,7 @@ export DESK_TEST_NO_POWER=1
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/desk" "$XDG_CACHE_HOME" /out
 chmod 700 "$XDG_RUNTIME_DIR"
 cat > "$XDG_CONFIG_HOME/desk/shell.conf" <<'EOF'
+terminal_style = plain
 focus_follows_mouse = yes
 lights_at_login = no
 weather = no
@@ -1040,6 +1041,7 @@ kill $dcpids 2>/dev/null; wait $dcpids 2>/dev/null
 m_rt=/tmp/xdg3; m_cfg=/tmp/cfg3
 rm -rf "$m_rt" "$m_cfg"; mkdir -p "$m_rt" "$m_cfg/desk"; chmod 700 "$m_rt"
 cat > "$m_cfg/desk/shell.conf" <<'MEOF'
+terminal_style = plain
 focus_follows_mouse = yes
 lights_at_login = no
 weather = no
@@ -1399,6 +1401,7 @@ grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk3.log | grep -q '^0$' 
 d_rt=/tmp/xdgd; d_cfg=/tmp/cfgd
 rm -rf "$d_rt" "$d_cfg"; mkdir -p "$d_rt" "$d_cfg/desk"; chmod 700 "$d_rt"
 cat > "$d_cfg/desk/shell.conf" <<'DEOF'
+terminal_style = plain
 lights_at_login = no
 weather = no
 tiling = yes
@@ -2102,6 +2105,59 @@ grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-lessons.log | grep -q
 	&& pass "lessons: no crash in the log" || fail "lessons: crash in log"
 export XDG_STATE_HOME=/tmp/state   # (integration: back to the desk whose lessons are done)
 # ==== (rr/dojo-lessons) ====
+
+# ==== rr/term: a terminal in its lacquered box, and kitty's files for the theme ====
+term_cfg=/tmp/cfg-term; rm -rf "$term_cfg"; mkdir -p "$term_cfg/desk"
+cat > "$term_cfg/desk/shell.conf" <<'TERMCONF'
+focus_follows_mouse = yes
+lights_at_login = no
+weather = no
+tiling = yes
+tiling_gap = 8
+graphics = low
+ui_style = redronin
+terminal_style = desk
+terminal_theme = yes
+rule = title:^floatme$ , float, size 700x400, center
+sleep_plugged = never
+TERMCONF
+XDG_CONFIG_HOME=$term_cfg desk --headless --size 1600x1000 > /out/desk-term.log 2>&1 &
+desk_pid=$!
+tc() { XDG_CONFIG_HOME=$term_cfg desk-ctl do terminal 2>/dev/null; }
+i=0; while [ $i -lt 240 ] && ! tc | grep -q '^ok'; do sleep 0.5; i=$((i + 1)); done
+tk=$term_cfg/desk/theme/kitty.conf
+[ -r "$tk" ] && grep -q '^color15 #' "$tk" && grep -q '^background #131114' "$tk" \
+	&& [ -r "$term_cfg/desk/theme/kitty-look.conf" ] \
+	&& pass "term: kitty.conf and kitty-look.conf written for the theme" \
+	|| fail "term: no kitty files: $(ls "$term_cfg/desk/theme" 2>&1)"
+XDG_CONFIG_HOME=$term_cfg foot -T tiled-one >/dev/null 2>&1 &
+XDG_CONFIG_HOME=$term_cfg foot -T floatme >/dev/null 2>&1 &
+i=0; while [ "$(tc | grep -c '^window foot')" -lt 2 ] && [ $i -lt 60 ]; do sleep 0.5; i=$((i + 1)); done
+settle 2
+[ "$(tc | grep -c '^window foot .* boxed$')" -eq 2 ] && tc | grep -q '^kitty /.*kitty.conf$' \
+	&& pass "term: foot tiled and floating, both in the box" || fail "term: not boxed: $(tc | tr '\n' ' ')"
+XDG_CONFIG_HOME=$term_cfg desk-ctl query | grep -q '"title":"floatme"[^}]*"floating":true' \
+	&& pass "term: the floating one floats" || fail "term: floatme not floating"
+grim /out/term-boxed.png && echo "     picture: term-boxed.png"
+# another theme: kitty's colours written again (Yuki: the same wood, nothing traced)
+XDG_CONFIG_HOME=$term_cfg desk-ctl do theme yuki >/dev/null; i=0
+while ! grep -q '^background #0f1219' "$tk" && [ $i -lt 40 ]; do sleep 0.5; i=$((i + 1)); done
+grep -q '^background #0f1219' "$tk" && grep -q "kitty's files written for yuki" /out/desk-term.log \
+	&& pass "term: the theme changed, kitty.conf with it" || fail "term: kitty.conf not Yuki's: $(grep '^background' "$tk")"
+settle 2; grim /out/term-yuki.png
+# plain: a terminal come since is on paper; terminal_theme = no: no file named
+sed -i 's/^terminal_style = desk/terminal_style = plain/; s/^terminal_theme = yes/terminal_theme = no/' "$term_cfg/desk/shell.conf"
+i=0; while ! tc | grep -q '^style plain' && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
+XDG_CONFIG_HOME=$term_cfg foot -T on-paper >/dev/null 2>&1 &
+i=0; while [ "$(tc | grep -c '^window foot')" -lt 3 ] && [ $i -lt 60 ]; do sleep 0.5; i=$((i + 1)); done
+settle 1
+tc | grep -q '^style plain' && tc | grep -q '^theme no' && tc | grep -q '^kitty none' \
+	&& [ "$(tc | grep -c '^window foot .* paper$')" -ge 1 ] \
+	&& pass "term: terminal_style = plain and terminal_theme = no are heard" || fail "term: plain/no: $(tc | tr '\n' ' ')"
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-term.log | grep -q '^0$' \
+	&& pass "term: no crash in the log" || fail "term: crash in log"
+# ==== (rr/term) ====
 
 echo "== $fails failed"
 exit "$fails"

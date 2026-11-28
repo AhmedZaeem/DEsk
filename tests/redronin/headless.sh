@@ -231,6 +231,7 @@ foot -T lesson >/dev/null 2>&1 &
 ls_wait '"lesson":2,.*"marks":"S' 60 && pass "lessons: a real terminal sealed lesson 1 and the scroll rolled on" \
 	|| fail "lessons: the terminal lesson did not advance: $(ls_st)"
 grim /out/lessons-2-sealed.png 2>/dev/null
+ls_wait '"lesson":2,.*"moving":false' 20   # (the wind on to it over: skip waits for a still scroll)
 desk-ctl do lessons skip >/dev/null; ls_wait '"lesson":3,.*"moving":false' 20 \
 	&& ls_st | grep -q '"marks":"SK' && pass "lessons: skip marks the lesson and moves on" \
 	|| fail "lessons: skip: $(ls_st)"
@@ -265,6 +266,35 @@ desk-ctl do lessons finish >/dev/null; ls_wait '"lessons":"certificate".*"moving
 ls_st | grep -q '"marks":"KKKKKKKKKK"' && pass "lessons: finish marks what was not done as skipped, not sealed" \
 	|| fail "lessons: finish faked seals: $(ls_st)"
 grim /out/lessons-4-menkyo.png 2>/dev/null
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+# A decision is kept as it is made, not when its movement is over: the desk
+# ended 0.1 s into the roll after skip all (or Later) still keeps it.
+lessons_up
+desk-ctl do lessons >/dev/null; ls_wait '"lessons":"open".*"lesson":1,.*"moving":false' 20
+desk-ctl do lessons skip-all >/dev/null; sleep 0.1
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+grep -q '^state = done' "$XDG_STATE_HOME/desk/lessons" && grep -q '^marks = KKKKKKKKKK' "$XDG_STATE_HOME/desk/lessons" \
+	&& pass "lessons: skip all is kept though the desk ends in the roll" \
+	|| fail "lessons: skip all lost in the roll: $(cat "$XDG_STATE_HOME/desk/lessons" 2>/dev/null)"
+lessons_up
+desk-ctl do lessons >/dev/null; ls_wait '"lessons":"open".*"lesson":1,.*"moving":false' 20
+desk-ctl do lessons pause >/dev/null; sleep 0.1
+kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
+grep -q '^state = paused' "$XDG_STATE_HOME/desk/lessons" && pass "lessons: Later is kept though the desk ends in the roll" \
+	|| fail "lessons: Later lost in the roll: $(cat "$XDG_STATE_HOME/desk/lessons" 2>/dev/null)"
+# A new account (no ~/.local/state at all) and a desk not started by
+# desk-session: the first login is still kept, the whole path made for it.
+newhome=/tmp/home-lessons-new; rm -rf "$newhome"; mkdir -p "$newhome"; rm -f /out/desk-lessons-home.log
+HOME=$newhome env -u XDG_STATE_HOME desk --headless --size 1600x1000 >> /out/desk-lessons-home.log 2>&1 &
+desk_pid=$!
+i=0
+while ! grep -q '^state = open' "$newhome/.local/state/desk/lessons" 2>/dev/null && [ $i -lt 120 ]; do
+	sleep 0.25; i=$((i + 1))
+done
+grep -q '^state = open' "$newhome/.local/state/desk/lessons" 2>/dev/null \
+	&& ! grep -q 'cannot keep where they got to' /out/desk-lessons-home.log \
+	&& pass "lessons: a new account with no ~/.local/state keeps its first login" \
+	|| fail "lessons: first login not kept on a new account: $(grep 'lessons:' /out/desk-lessons-home.log | tail -3)"
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-lessons.log | grep -q '^0$' \
 	&& pass "lessons: no crash in the log" || fail "lessons: crash in log"

@@ -211,6 +211,7 @@ static struct {
 	struct wl_event_source *timer;
 	struct wl_event_source *warm_timer;
 	struct wl_event_source *keys_idle;   /* keys_recheck, after this frame's work */
+	double open_now;       /* how far out, as last laid out (scroll_open) */
 	int warm_next;         /* the next piece of the warming (warm_cb), -1 none to do */
 	int warm_stage;        /* (within a piece done over several moments) */
 	double ready_seen;     /* when the room was first seen ready, 0 not yet */
@@ -325,7 +326,19 @@ static void state_save(void)
 	if (!state_dir(dir, sizeof dir)) {
 		return;
 	}
-	mkdir(dir, 0700);
+	/* the whole path (a new account may have no ~/.local/state yet, and a desk
+	 * not started by desk-session has had nothing make it) */
+	for (char *q = dir + 1;; q++) {
+		if (*q == '/' || *q == '\0') {
+			char c = *q;
+			*q = '\0';
+			mkdir(dir, 0700);
+			*q = c;
+			if (!c) {
+				break;
+			}
+		}
+	}
 	snprintf(path, sizeof path, "%s/lessons", dir);
 	snprintf(tmp, sizeof tmp, "%s/.lessons.new", dir);
 	FILE *f = fopen(tmp, "we");
@@ -333,8 +346,16 @@ static void state_save(void)
 		wlr_log(WLR_ERROR, "lessons: cannot keep where they got to (%s)", strerror(errno));
 		return;
 	}
+	/* (decided and still moving: kept as it will be once the movement is over) */
+	enum phase ph = L.phase;
+	if (L.anim == AN_ROLLUP) {
+		ph = L.after == AF_PAUSE ? PH_PAUSED : L.after == AF_CERT ? PH_CERT
+			: L.after == AF_END ? PH_OFF : ph;
+	} else if (L.anim == AN_CERT_OUT) {
+		ph = L.cert_back;
+	}
 	fprintf(f, "# the dojo's lessons (DEsk Red Ronin): where they got to\n"
-		"state = %s\nlesson = %d\nmarks = %s\n", phase_word(L.phase), L.cur + 1, L.marks);
+		"state = %s\nlesson = %d\nmarks = %s\n", phase_word(ph), L.cur + 1, L.marks);
 	if (L.menkyo[0]) {
 		fprintf(f, "menkyo = %s\n", L.menkyo);
 	}
@@ -1278,6 +1299,23 @@ static bool still(void)
 /* the rod at the scroll's right end (its jiku there), across */
 #define STAVE_U 10.0
 
+static double anim_t(void);
+
+/* how far out the scroll is (0 rolled .. 1 out), as paint draws it */
+static double scroll_open(void)
+{
+	double t = anim_t();
+	switch (L.phase) {
+	case PH_OPEN:
+		return L.anim == AN_UNROLL ? ease_out(t) : L.anim == AN_ROLLUP ? 1.0 - ease_in_out(t) : 1.0;
+	case PH_PAUSED:
+	case PH_WAITING:
+		return 0.0;
+	default:
+		return 1.0;
+	}
+}
+
 static void layout(struct desk_server *server)
 {
 	desk_lessons_facts(server, &L.f);
@@ -1290,14 +1328,21 @@ static void layout(struct desk_server *server)
 	/* (no wider than its words want: their column kept to a reading measure, so a
 	 * wide screen does not stretch it into a bar of empty paper) */
 	double sw = fmin(W - 2 * m, 1360 * u);
-	double x1 = L.f.desk_x + W - m, y1 = L.f.desk_y + H - 14 * u;
+	/* out, it lies in the middle of the desk's front; rolled, at its right-hand
+	 * corner (where it waits after Later, out of the windows' way): it slides
+	 * there as it rolls up, and from there as it unrolls -- by whole pixels, so
+	 * its pictures are only moved */
+	double xr = L.f.desk_x + W - m, y1 = L.f.desk_y + H - 14 * u;
+	double xc = round(L.f.desk_x + (W + sw) / 2);
+	L.open_now = scroll_open();
+	double x1 = xc + round((1.0 - L.open_now) * fmax(0.0, round(xr - xc)));
 	L.scroll = (struct box){ x1 - sw, y1 - sh, sw, sh };
 	/* the roller at the left (jiku), the paper, its silk cover and the stave at the right */
 	double jw = 20 * u, silk = 30 * u, stave = STAVE_U * u;
 	L.paper = (struct box){ L.scroll.x + jw, L.scroll.y + knob, sw - jw - silk - stave,
 		sh - 2 * knob };
 	/* rolled: all of it wound on the roller, its silk outside, at the right end */
-	L.rolled = (struct box){ x1 - 1.9 * jw - 6 * u, L.scroll.y - 2 * u, 1.9 * jw + 10 * u, sh + 4 * u };
+	L.rolled = (struct box){ xr - 1.9 * jw - 6 * u, L.scroll.y - 2 * u, 1.9 * jw + 10 * u, sh + 4 * u };
 	double ch = fmin(H * 0.84, 860 * u), cwid = ch * 0.64;
 	L.cert = (struct box){ L.f.desk_x + (W - cwid) / 2, L.f.desk_y + (H - ch) / 2 + 10 * u, cwid, ch };
 }
@@ -2270,7 +2315,8 @@ static struct {
 static void base_make(int bx, int by, int bw, int bh)
 {
 	double sc = L.f.scale > 0 ? L.f.scale : 1.0, u = L.u;
-	double key[6] = { L.scroll.x, L.scroll.y, L.scroll.w, L.scroll.h, sc, u };
+	/* (where it lies from the picture's corner: moved whole pixels, it is the same) */
+	double key[6] = { L.scroll.x - bx, L.scroll.y - by, L.scroll.w, L.scroll.h, sc, u };
 	if (g_base.surf && !memcmp(key, g_base.key, sizeof key)) {
 		return;
 	}
@@ -3299,10 +3345,8 @@ static void paint(struct desk_server *server)
 	switch (L.phase) {
 	case PH_OPEN:
 		hide_cert();
-		if (L.anim == AN_UNROLL) {
-			paint_scroll(server, ease_out(t), 0, 1);
-		} else if (L.anim == AN_ROLLUP) {
-			paint_scroll(server, 1.0 - ease_in_out(t), 0, 1);
+		if (L.anim == AN_UNROLL || L.anim == AN_ROLLUP) {
+			paint_scroll(server, L.open_now, 0, 1);   /* (as layout placed it for) */
 		} else if (L.anim == AN_WIND) {
 			paint_scroll(server, 1.0, t, 1);
 		} else if (L.anim == AN_STAMP) {
@@ -3425,6 +3469,8 @@ static void end_lessons(struct desk_server *server, enum after af)
 {
 	L.after = af;
 	anim_begin(server, AN_ROLLUP, af == AF_PAUSE ? 0.30 : 0.36);
+	/* kept as decided, not when the roll is over (a logout in it would lose it) */
+	state_save_soon(server);
 }
 
 /* the section in hand marked, and the next one wound on after a beat */
@@ -4109,6 +4155,7 @@ static void do_button(struct desk_server *server, enum btn b)
 	case BT_CERT:
 		if (L.phase == PH_CERT && L.anim == AN_NONE) {
 			anim_begin(server, AN_CERT_OUT, 0.30);
+			state_save_soon(server);
 		}
 		break;
 	default:

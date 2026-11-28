@@ -231,7 +231,7 @@ kept.
 ## Masters, the master's side, the ratio
 
 Each stack keeps these of its own, as it keeps its layout:
-- `addmaster` / `removemaster` (Super+I, Super+Shift+I; `layoutmsg
+- `addmaster` / `removemaster` (Super+Ctrl+I, Super+Shift+I; `layoutmsg
   addmaster` too): more masters share the master's side of `master`, and
   the middle of `centered`, one over the other. At least one; with as many
   masters as sheets, they share the whole screen.
@@ -367,7 +367,8 @@ yours always win. The set matches `~/.config/hypr/ronin-binds.lua`:
 | Super+Ctrl+Shift+H J K L | into the group that way |
 | Super+Ctrl+G, Super+Shift+G, Super+Ctrl+Shift+G | out of the group; lock the group in front; lock every group |
 | Super+Ctrl+Return | swap with the master |
-| Super+I, Super+Shift+I | a master more, fewer |
+| Super+I | Settings (`settings [LEAF]`: `settings sound` opens it at Sound) |
+| Super+Ctrl+I, Super+Shift+I | a master more, fewer |
 | Super+O, Super+Shift+O | the master's side: next, previous |
 | Super+Ctrl+R, Super+Shift+B | ratio 1/3, 1/2, 2/3 in turn; even the sheets |
 | Super+comma, Super+Shift+comma | rotate the tiling: next, previous |

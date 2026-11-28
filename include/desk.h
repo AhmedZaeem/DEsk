@@ -566,7 +566,12 @@ void desk_draw_window_base(cairo_t *cr, cairo_surface_t *blank, cairo_surface_t 
  * under it; the row under the hand and the word in it; how far the sheet is
  * slid up; where it is kept. */
 enum { DESK_FORM_SECTION, DESK_FORM_CHECK, DESK_FORM_CHOICE, DESK_FORM_DATE,
-	DESK_FORM_ACTION, DESK_FORM_SIGN };
+	DESK_FORM_ACTION, DESK_FORM_SIGN, DESK_FORM_TEXT };
+/* rr/settings: a table to read, not to set (DESK_FORM_TEXT): its label is the lines,
+ * "\n" between them, each "left\tright" -- the left in bold, the right in a column of
+ * its own. Never taken hold of. And a row whose label is NULL (other than a heading)
+ * is not on the form at all: a place kept for something that may come (a network, a
+ * device), that takes no room until it does. */
 /* A date is laid out as a choice's words are: back a month, the month,
  * on a month; back a day, the day, on a day; and none.
  * An action opens another program. "Open ›" is written after its label in
@@ -611,6 +616,8 @@ struct desk_shell_form {
 	int fan_row, fan_was;
 	double fan_t;
 	double sign_t;               /* a signature being written (0 < sign_t < 1); else all of it */
+	bool quiet_hover;            /* rr/settings: the row under the hand ruled round in ink,
+	                              * not washed lighter */
 };
 void desk_draw_shell_form(cairo_t *cr, double w, double h, const struct desk_shell_form *f);
 /* The shell's paper, fresh as a pad's sheet, over all of the clip. */
@@ -627,6 +634,10 @@ double desk_shell_form_height(double w, const struct desk_shell_form *f);
  * the row the keys are on in sight). */
 void desk_shell_form_row_span(double w, const struct desk_shell_form *f, int i, double *top,
 	double *height);
+/* rr/settings: where word k of row i is on the form, w wide (its middle, x and y, with the
+ * form unslid): false if the row has no such word. For tests that take hold of it. */
+bool desk_shell_form_opt_at(double w, const struct desk_shell_form *f, int i, int k, double *x,
+	double *y);
 /* The sheet on its way down: t runs 0 at the binder to 1 on the desk. */
 void desk_draw_sheet_flight(cairo_t *cr, cairo_surface_t *sheet,
 	double x0, double y0, double w0, double h0,

@@ -12,7 +12,12 @@
  * rr/console2: VPN profiles, from MOCK_VPNS="Name:vpn|wireguard[:up],..." (none without it),
  * each a Settings.Connection whose GetSettings and GetSecrets are logged (DEsk must call
  * neither on a VPN), brought up and down by ActivateConnection / DeactivateConnection, each up
- * one an active connection on NetworkManager's ActiveConnections. */
+ * one an active connection on NetworkManager's ActiveConnections.
+ *
+ * rr/settings: each profile says the file it is kept in (Filename, Flags), as the Settings
+ * program names a known tunnel by it while it is off; a WireGuard one that is up has a
+ * device of its own (type 29), as NetworkManager's has; the Wi-Fi radio and the Bluetooth
+ * adapter can be switched (and the switch is written down). */
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -170,11 +175,32 @@ static int conn_secrets(sd_bus_message *m, void *data, sd_bus_error *err)
 	return sd_bus_reply_method_return(m, "a{sa{sv}}", 0);
 }
 
+/* rr/settings: the file a profile is kept in, and its flags (none) */
+static int file_prop(sd_bus *b, const char *path, const char *iface, const char *prop,
+	sd_bus_message *reply, void *data, sd_bus_error *err, const char *name)
+{
+	(void)b, (void)path, (void)iface, (void)data, (void)err;
+	if (!strcmp(prop, "Flags")) {
+		return sd_bus_message_append(reply, "u", 0u);
+	}
+	char file[160];
+	snprintf(file, sizeof file, "/etc/NetworkManager/system-connections/%s.nmconnection", name);
+	return sd_bus_message_append(reply, "s", file);
+}
+
+static int conn_file(sd_bus *b, const char *path, const char *iface, const char *prop,
+	sd_bus_message *reply, void *data, sd_bus_error *err)
+{
+	return file_prop(b, path, iface, prop, reply, data, err, ((struct conn *)data)->ssid);
+}
+
 static const sd_bus_vtable CONN_VT[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_METHOD("GetSettings", "", "a{sa{sv}}", conn_settings, 0),
 	SD_BUS_METHOD("GetSecrets", "s", "a{sa{sv}}", conn_secrets, 0),
 	SD_BUS_METHOD("Delete", "", "", conn_delete, 0),
+	SD_BUS_PROPERTY("Filename", "s", conn_file, 0, 0),
+	SD_BUS_PROPERTY("Flags", "u", conn_file, 0, 0),
 	SD_BUS_VTABLE_END
 };
 
@@ -211,12 +237,23 @@ static int vpn_secrets(sd_bus_message *m, void *data, sd_bus_error *err)
 	return sd_bus_error_set(err, SD_BUS_ERROR_ACCESS_DENIED, "the mock does not say");
 }
 
+static int vpn_file(sd_bus *b, const char *path, const char *iface, const char *prop,
+	sd_bus_message *reply, void *data, sd_bus_error *err);
+
 static const sd_bus_vtable VPN_CONN_VT[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_METHOD("GetSettings", "", "a{sa{sv}}", vpn_settings, 0),
 	SD_BUS_METHOD("GetSecrets", "s", "a{sa{sv}}", vpn_secrets, 0),
+	SD_BUS_PROPERTY("Filename", "s", vpn_file, 0, 0),
+	SD_BUS_PROPERTY("Flags", "u", vpn_file, 0, 0),
 	SD_BUS_VTABLE_END
 };
+
+static int vpn_file(sd_bus *b, const char *path, const char *iface, const char *prop,
+	sd_bus_message *reply, void *data, sd_bus_error *err)
+{
+	return file_prop(b, path, iface, prop, reply, data, err, ((struct vpnp *)data)->id);
+}
 
 /* an active connection's properties: a VPN's, or the Wi-Fi one's (data NULL) */
 static int act_prop(sd_bus *b, const char *path, const char *iface, const char *prop,
@@ -364,10 +401,54 @@ static void join(const char *ssid)
 	dev_changed();
 }
 
+/* rr/settings: a WireGuard tunnel that is up has a device of its own (type 29), whose
+ * AvailableConnections hold its profile, as NetworkManager's has */
+#define WG_DEV_PATH NM_PATH "/Devices/9"
+
+static bool wg_up(void)
+{
+	for (int i = 0; i < nvpns; i++) {
+		if (VPNS[i].up && !strcmp(VPNS[i].type, "wireguard")) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static int wg_prop(sd_bus *b, const char *path, const char *iface, const char *prop,
+	sd_bus_message *reply, void *data, sd_bus_error *err)
+{
+	(void)b, (void)path, (void)iface, (void)data, (void)err;
+	if (!strcmp(prop, "DeviceType")) {
+		return sd_bus_message_append(reply, "u", 29u);
+	}
+	if (!strcmp(prop, "AvailableConnections")) {
+		sd_bus_message_open_container(reply, 'a', "o");
+		for (int i = 0; i < nvpns; i++) {
+			if (!strcmp(VPNS[i].type, "wireguard")) {
+				sd_bus_message_append(reply, "o", VPNS[i].path);
+			}
+		}
+		return sd_bus_message_close_container(reply);
+	}
+	return sd_bus_message_append(reply, "u", 100u);
+}
+
+static const sd_bus_vtable WG_VT[] = {
+	SD_BUS_VTABLE_START(0),
+	SD_BUS_PROPERTY("DeviceType", "u", wg_prop, 0, 0),
+	SD_BUS_PROPERTY("State", "u", wg_prop, 0, 0),
+	SD_BUS_PROPERTY("AvailableConnections", "ao", wg_prop, 0, 0),
+	SD_BUS_VTABLE_END
+};
+
 static int get_devices(sd_bus_message *m, void *data, sd_bus_error *err)
 {
 	(void)data;
 	(void)err;
+	if (wg_up()) {
+		return sd_bus_reply_method_return(m, "ao", 2, DEV_PATH, WG_DEV_PATH);
+	}
 	return sd_bus_reply_method_return(m, "ao", 1, DEV_PATH);
 }
 
@@ -492,9 +573,22 @@ static int nm_prop(sd_bus *b, const char *path, const char *iface, const char *p
 	return sd_bus_message_append(reply, "b", wifi_enabled);
 }
 
+/* rr/settings: the radio switched */
+static int nm_set(sd_bus *b, const char *path, const char *iface, const char *prop,
+	sd_bus_message *value, void *data, sd_bus_error *err)
+{
+	(void)b, (void)path, (void)iface, (void)prop, (void)data, (void)err;
+	int v = 0;
+	sd_bus_message_read(value, "b", &v);
+	wifi_enabled = v;
+	note("NM WirelessEnabled %d", v);
+	return 0;
+}
+
 static const sd_bus_vtable NM_VT[] = {
 	SD_BUS_VTABLE_START(0),
-	SD_BUS_PROPERTY("WirelessEnabled", "b", nm_prop, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+	SD_BUS_WRITABLE_PROPERTY("WirelessEnabled", "b", nm_prop, nm_set, 0,
+		SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
 	SD_BUS_PROPERTY("ActiveConnections", "ao", nm_prop, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
 	SD_BUS_METHOD("DeactivateConnection", "o", "", deactivate, 0),
 	SD_BUS_METHOD("GetDevices", "", "ao", get_devices, 0),
@@ -610,6 +704,7 @@ static struct bdev DEVS[] = {
 #define NDEVS (int)(sizeof DEVS / sizeof DEVS[0])
 static char agent_owner[64], agent_path[128];
 static int discovering;
+static int adp_powered = 1;
 
 static int bdev_prop(sd_bus *b, const char *path, const char *iface, const char *prop,
 	sd_bus_message *reply, void *data, sd_bus_error *err)
@@ -759,7 +854,16 @@ static int adp_prop(sd_bus *b, const char *path, const char *iface, const char *
 	if (!strcmp(prop, "Address")) {
 		return sd_bus_message_append(reply, "s", "AA:00:00:00:00:00");
 	}
-	return sd_bus_message_append(reply, "b", !strcmp(prop, "Powered") ? 1 : discovering);
+	return sd_bus_message_append(reply, "b", !strcmp(prop, "Powered") ? adp_powered : discovering);
+}
+
+static int adp_set(sd_bus *b, const char *path, const char *iface, const char *prop,
+	sd_bus_message *value, void *data, sd_bus_error *err)
+{
+	(void)b, (void)path, (void)iface, (void)prop, (void)data, (void)err;
+	sd_bus_message_read(value, "b", &adp_powered);
+	note("BZ Powered %d", adp_powered);
+	return 0;
 }
 
 static int adp_discovery(sd_bus_message *m, void *data, sd_bus_error *err)
@@ -794,7 +898,7 @@ static int adp_remove(sd_bus_message *m, void *data, sd_bus_error *err)
 static const sd_bus_vtable ADP_VT[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_PROPERTY("Address", "s", adp_prop, 0, 0),
-	SD_BUS_PROPERTY("Powered", "b", adp_prop, 0, 0),
+	SD_BUS_WRITABLE_PROPERTY("Powered", "b", adp_prop, adp_set, 0, 0),
 	SD_BUS_PROPERTY("Discovering", "b", adp_prop, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
 	SD_BUS_METHOD("StartDiscovery", "", "", adp_discovery, 0),
 	SD_BUS_METHOD("StopDiscovery", "", "", adp_discovery, 0),
@@ -887,6 +991,7 @@ int main(int argc, char **argv)
 	sd_bus_add_object_vtable(bus, NULL, NM_PATH, NM, NM_VT, NULL);
 	sd_bus_add_object_vtable(bus, NULL, DEV_PATH, NM ".Device", DEV_VT, NULL);
 	sd_bus_add_object_vtable(bus, NULL, DEV_PATH, NM ".Device.Wireless", WIFI_VT, NULL);
+	sd_bus_add_object_vtable(bus, NULL, WG_DEV_PATH, NM ".Device", WG_VT, NULL);
 	sd_bus_add_object_vtable(bus, NULL, SET_PATH, NM ".Settings", SET_VT, NULL);
 	for (int i = 0; i < NAPS; i++) {
 		snprintf(APS[i].path, sizeof APS[i].path, NM_PATH "/AccessPoint/%d", i + 1);

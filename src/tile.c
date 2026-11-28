@@ -418,6 +418,7 @@ static const char *const ACT_NAMES[TILE_ACT_COUNT] = {
 	[TILE_ACT_POWER] = "power",
 	[TILE_ACT_SUSPEND] = "suspend",
 	[TILE_ACT_REBOOT] = "reboot",
+	[TILE_ACT_SETTINGS] = "settings",   /* rr/settings */
 	[TILE_ACT_POWEROFF] = "poweroff",
 	[TILE_ACT_SCREEN] = "focusscreen",
 	[TILE_ACT_TO_SCREEN] = "movetoscreen",
@@ -817,6 +818,15 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 		return true;
 	}
 	switch (out->act) {
+	case TILE_ACT_SETTINGS:   /* rr/settings: nothing, or the leaf to open at ("settings sound") */
+		for (const char *c = arg; *c; c++) {
+			if (!isalnum((unsigned char)*c) || c - arg >= 31) {
+				say(err, errn, "settings takes the name of a leaf, such as sound, not \"%s\"", arg);
+				return false;
+			}
+		}
+		snprintf(out->cmd, sizeof out->cmd, "%s", arg);
+		return true;
 	case TILE_ACT_NOTE:   /* rr/tanzaku: nothing or "new [dye]" a new strip, "undo" the last back */
 		if (strlen(arg) >= sizeof out->cmd) {
 			say(err, errn, "%s", "note is new [dye] or undo");
@@ -1594,6 +1604,7 @@ void tile_bind_format(const struct tile_bind *b, char *out, size_t n)
 	case TILE_ACT_NOTE:      /* (their words after them: "note undo", "sound furin") */
 	case TILE_ACT_SOUND:
 	case TILE_ACT_CABINET:
+	case TILE_ACT_SETTINGS:   /* rr/settings */
 		snprintf(act, sizeof act, "%s%s%s", ACT_NAMES[a->act], a->cmd[0] ? " " : "", a->cmd);
 		break;
 	case TILE_ACT_FOCUS:
@@ -1809,7 +1820,8 @@ void tile_binds_redronin(struct tile_conf *c)
 		{ "SUPER+SHIFT+G", "lockactivegroup toggle" },
 		{ "SUPER+CTRL+SHIFT+G", "lockgroups toggle" },
 		{ "SUPER+CTRL+Return", "layoutmsg swapwithmaster" },
-		{ "SUPER+I", "addmaster" },
+		/* (rr/settings: Super+I is Settings now, below; a master more is Super+Ctrl+I) */
+		{ "SUPER+CTRL+I", "addmaster" },
 		{ "SUPER+SHIFT+I", "removemaster" },
 		{ "SUPER+O", "orientation next" },
 		{ "SUPER+SHIFT+O", "orientation prev" },
@@ -1829,6 +1841,9 @@ void tile_binds_redronin(struct tile_conf *c)
 		 * Super+Shift+Z is the tiling's restorelast, the other half of Super+Z */
 		{ "SUPER+SHIFT+N", "note new" },
 		{ "SUPER+ALT+N", "note undo" },
+		/* ---- rr/settings: Settings, as on most desktops ---- */
+		{ "SUPER+I", "settings" },
+		/* ---- (rr/settings) ---- */
 	};
 	/* rr/tiling: Super and the left button moves a sheet, the right one sizes it */
 	if (!c->mouse_set) {

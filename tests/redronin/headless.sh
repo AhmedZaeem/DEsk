@@ -2531,5 +2531,15 @@ grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-term.log | grep -q '^
 	&& pass "term: no crash in the log" || fail "term: crash in log"
 # ==== (rr/term) ====
 
+# ==== rr/settings: Settings, everything in one place ====
+# The same checks as on the host (tests/redronin/settings-host.sh: its own desk, the stand-in
+# NetworkManager and BlueZ on a private bus, a stand-in wpctl), on the processor at 1366x768.
+st_out=$(DESK_BIN=/usr/bin DESK_MOCK=${DESK_MOCK_NETBT:-/work/build-docker/desk-mock-netbt} \
+	SETTINGS_DESKTOP=/usr/share/applications/desk-settings.desktop SETTINGS_OUT=/out/settings \
+	SETTINGS_RENDERER=pixman SIZES=1366x768 sh /work/tests/redronin/settings-host.sh 2>&1)
+echo "$st_out" | sed -n 's/^\(PASS\|FAIL\): /\1: settings: /p'
+fails=$((fails + $(echo "$st_out" | grep -c '^FAIL')))
+# ==== (rr/settings) ====
+
 echo "== $fails failed"
 exit "$fails"

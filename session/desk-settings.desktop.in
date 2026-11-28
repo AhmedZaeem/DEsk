@@ -1,12 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=Shell Settings
-Name[ja]=シェルの設定
-GenericName=DEsk
-Comment=The desk's own settings, and the programs the rest of the machine is set in
-Comment[ja]=机そのものの設定と、このマシンのそのほかの設定を行うプログラム
-Keywords=settings;preferences;screen;lock;language;network;Wi-Fi;Bluetooth;sound;displays;resolution;printers;theme;icons;fonts;default programs;disks;
-Keywords[ja]=設定;画面;ロック;言語;ネットワーク;Wi-Fi;Bluetooth;サウンド;ディスプレイ;プリンター;テーマ;アイコン;フォント;既定のプログラム;ディスク;
+Name=Settings
+Name[ja]=設定
+GenericName=DEsk Settings
+GenericName[ja]=DEsk の設定
+Comment=Network, Bluetooth, sound, displays, the look of the desk, keys and tiling, power and everything else, in one place
+Comment[ja]=ネットワーク、Bluetooth、サウンド、画面、机の外観、キーとタイル配置、電源など、すべての設定をひとつの場所で
+Keywords=settings;shell;preferences;control;network;bluetooth;sound;display;theme;keyboard;Wi-Fi;VPN;WireGuard;volume;tiling;power;lock;language;notifications;users;login;printers;resolution;
+Keywords[ja]=設定;シェル;環境設定;コントロール;ネットワーク;Bluetooth;サウンド;画面;ディスプレイ;テーマ;キーボード;VPN;音量;タイル;電源;ロック;言語;通知;ユーザー;ログイン;
 Exec=@EXEC@
 Icon=@ICON@
 Categories=Settings;DesktopSettings;

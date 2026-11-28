@@ -55,6 +55,7 @@
 #include "touch.h"
 /* laying sheets out side by side, the stacks, and key binds (Red Ronin) */
 #include "tile.h"
+#include "confput.h"
 #include "tools.h"   /* Red Ronin: the study's system tools */
 #include "prof-sample.h"   /* rr/shelf-perf */
 #include "lessons.h"   /* Red Ronin: the dojo's lessons */
@@ -2686,6 +2687,7 @@ static void prof_report(double now)
 
 void server_schedule_frames(struct desk_server *server);
 static void settings_open(void);
+static void settings_open_at(const char *leaf);   /* rr/settings */
 /* more than one screen (see there) */
 struct wlr_output *first_output(struct desk_server *server);
 static struct wlr_output *screen_at(struct desk_server *server, double x, double y);
@@ -15283,6 +15285,69 @@ static void shell_conf_read_file(struct shell_conf *c, const char *path)
 /* One setting written into shell.conf the way Shell Settings writes one:
  * its line changed, or added, and everything else left as it was. It is
  * read again from there like any other change (shell_conf_poll). */
+/* rr/settings: what could not be written yet, the lock being held by Settings (or anyone):
+ * written from shell_conf_poll, the next second or so -- the desk's loop never waits for it */
+#define CONF_PENDING_MAX 16
+/* each line waiting: its key, its value, and what the file said for the key when it was put
+ * by (NULL: no such line) -- if the file says something else by the time it is written,
+ * Settings (or a hand) has set it since, and the newer word stands */
+static struct { char *key, *value, *was; } g_conf_pending[CONF_PENDING_MAX];
+static int g_conf_npending;
+
+/* the key's value in shell.conf now (malloc'd), or NULL for none */
+static char *shell_conf_value_of(const char *key)
+{
+	char path[512];
+	shell_conf_path(path, sizeof path);
+	FILE *f = path[0] ? fopen(path, "re") : NULL;
+	if (!f) {
+		return NULL;
+	}
+	char *line = NULL, *found = NULL;
+	size_t cap = 0;
+	size_t kl = strlen(key);
+	while (getline(&line, &cap, f) > 0) {
+		char *p = line;
+		while (*p == ' ' || *p == '\t') {
+			p++;
+		}
+		if (*p == '#' || strncmp(p, key, kl)) {
+			continue;
+		}
+		p += kl;
+		while (*p == ' ' || *p == '\t') {
+			p++;
+		}
+		if (*p != '=') {
+			continue;
+		}
+		p++;
+		while (*p == ' ' || *p == '\t') {
+			p++;
+		}
+		p[strcspn(p, "\r\n")] = '\0';
+		size_t e = strlen(p);
+		while (e > 0 && (p[e - 1] == ' ' || p[e - 1] == '\t')) {
+			p[--e] = '\0';
+		}
+		found = strdup(p);
+		break;
+	}
+	free(line);
+	fclose(f);
+	return found;
+}
+
+static void pending_drop(int k)
+{
+	free(g_conf_pending[k].key);
+	free(g_conf_pending[k].value);
+	free(g_conf_pending[k].was);
+	memmove(g_conf_pending + k, g_conf_pending + k + 1,
+		sizeof g_conf_pending[0] * (size_t)(g_conf_npending - k - 1));
+	g_conf_npending--;
+}
+
 static bool shell_conf_put(const char *key, const char *value)
 {
 	char path[512];
@@ -15290,53 +15355,88 @@ static bool shell_conf_put(const char *key, const char *value)
 	if (!path[0]) {
 		return false;
 	}
-	conf_dirs_for(path);
-	char tmp[600];
-	snprintf(tmp, sizeof tmp, "%s.new", path);
-	FILE *in = fopen(path, "re");
-	FILE *out = fopen(tmp, "we");
-	if (!out) {
-		if (in) {
-			fclose(in);
+	/* rr/settings: one writer at a time with Settings, read again under the lock, written
+	 * whole beside it and synced, through a symlink to its file (confput.h); a lock held
+	 * elsewhere waited on for 200 ms at most, then the line is kept to be written later */
+	char why[700] = "shell.conf is being written by another program: later";
+	/* (lines already waiting: this one waits behind them, not 200 ms more) */
+	int r = g_conf_npending > 0 ? DESK_CONF_BUSY : desk_conf_put(path, key, value,
+		"# DEsk's shell settings. Settings writes this; so may you.", 200, why, sizeof why);
+	if (r == DESK_CONF_BUSY) {
+		int k = 0;
+		while (k < g_conf_npending && strcmp(g_conf_pending[k].key, key)) {
+			k++;
 		}
-		wlr_log(WLR_ERROR, "cannot write %s", tmp);
-		return false;
-	}
-	bool done = false;
-	if (in) {
-		char line[512];
-		while (fgets(line, sizeof line, in)) {
-			char look[512];
-			snprintf(look, sizeof look, "%s", line);
-			char *s = conf_trim(look);
-			char *eq = *s == '#' ? NULL : strchr(s, '=');
-			if (eq) {
-				*eq = '\0';
-			}
-			if (eq && !strcmp(conf_trim(s), key)) {
-				if (!done) {
-					fprintf(out, "%s = %s\n", key, value);
-					done = true;
-				}
-				continue;
-			}
-			fputs(line, out);
+		if (k < g_conf_npending) {
+			/* the same key again: the newer value, behind the rest */
+			char *was = g_conf_pending[k].was;
+			g_conf_pending[k].was = NULL;
+			pending_drop(k);
+			k = g_conf_npending;
+			g_conf_pending[k].was = was;
+		} else if (k == CONF_PENDING_MAX) {
+			wlr_log(WLR_ERROR, "%s; and too much is waiting: %s not written", why, key);
+			return false;
+		} else {
+			g_conf_pending[k].was = shell_conf_value_of(key);
 		}
-		fclose(in);
-	} else {
-		fputs("# DEsk's shell settings. Shell Settings writes this; so may you.\n", out);
+		g_conf_pending[k].key = strdup(key);
+		g_conf_pending[k].value = strdup(value);
+		if (!g_conf_pending[k].key || !g_conf_pending[k].value) {
+			free(g_conf_pending[k].key);
+			free(g_conf_pending[k].value);
+			free(g_conf_pending[k].was);
+			return false;
+		}
+		g_conf_npending = k + 1;
+		wlr_log(WLR_INFO, "%s", why);
+		return true;
 	}
-	if (!done) {
-		fprintf(out, "%s = %s\n", key, value);
-	}
-	bool ok = fflush(out) == 0 && !ferror(out);
-	ok = fclose(out) == 0 && ok;
-	if (!ok || rename(tmp, path) != 0) {
-		wlr_log(WLR_ERROR, "cannot write %s", path);
-		unlink(tmp);
+	if (r != DESK_CONF_OK) {
+		wlr_log(WLR_ERROR, "%s", why);
 		return false;
 	}
 	return true;
+}
+
+/* the lines that were waiting, written now if the lock is free (in the order they came), each
+ * only if the file still says for its key what it said when it was put by; lock_ms: how long
+ * the lock may be waited for (0 from the tick, about a second at the end) */
+static void shell_conf_flush_wait(int lock_ms)
+{
+	while (g_conf_npending > 0) {
+		char path[512], why[700];
+		shell_conf_path(path, sizeof path);
+		char *now = shell_conf_value_of(g_conf_pending[0].key);
+		const char *was = g_conf_pending[0].was;
+		if ((now == NULL) != (was == NULL) || (now && strcmp(now, was))) {
+			wlr_log(WLR_INFO, "%s was set since (to %s): the desk's %s is not written over it",
+				g_conf_pending[0].key, now ? now : "nothing", g_conf_pending[0].value);
+			free(now);
+			pending_drop(0);
+			continue;
+		}
+		free(now);
+		int r = desk_conf_put(path, g_conf_pending[0].key, g_conf_pending[0].value,
+			"# DEsk's shell settings. Settings writes this; so may you.", lock_ms, why,
+			sizeof why);
+		if (r == DESK_CONF_BUSY) {
+			if (lock_ms > 0) {
+				wlr_log(WLR_ERROR, "%s: %d line%s of shell.conf not written", why,
+					g_conf_npending, g_conf_npending == 1 ? "" : "s");
+			}
+			return;
+		}
+		if (r != DESK_CONF_OK) {
+			wlr_log(WLR_ERROR, "%s", why);
+		}
+		pending_drop(0);
+	}
+}
+
+static void shell_conf_flush(void)
+{
+	shell_conf_flush_wait(0);
 }
 
 /* A display tool's scale: the size of a point, which is Shell Settings'
@@ -15639,6 +15739,7 @@ static void tile_conf_applied(struct desk_server *server, const struct tile_conf
 
 static void shell_conf_poll(struct desk_server *server)
 {
+	shell_conf_flush();   /* (rr/settings) */
 	char path[512];
 	shell_conf_path(path, sizeof path);
 	struct stat st;
@@ -16942,7 +17043,7 @@ static void drawer_item_usual(const struct desk_server *server, const struct des
 	}
 	case DRAWER_PANEL:
 		it->look = DESK_ICON_GEAR;
-		snprintf(it->name, sizeof it->name, "%s", TR("Shell Settings"));
+		snprintf(it->name, sizeof it->name, "%s", TR("Settings"));
 		it->seed = 7;
 		break;
 	case DRAWER_CAMERA:
@@ -23791,6 +23892,29 @@ static void render_unpublish(void)
 }
 
 /* Shell Settings, from its desktop file, or by name, or from beside this. */
+/* rr/settings: Settings opened at a leaf (network, sound ...); with none, as settings_open */
+static void settings_open_at(const char *leaf)
+{
+	if (!leaf || !*leaf) {
+		settings_open();
+		return;
+	}
+	char exe[512];
+	if (on_path("desk-settings")) {
+		snprintf(exe, sizeof exe, "desk-settings");
+	} else {
+		ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+		exe[n > 0 ? n : 0] = '\0';
+		char *slash = strrchr(exe, '/');
+		if (!slash || (size_t)(slash - exe) + sizeof "/desk-settings" >= sizeof exe) {
+			return;
+		}
+		memcpy(slash, "/desk-settings", sizeof "/desk-settings");
+	}
+	char *const argv[] = { exe, "--section", (char *)leaf, NULL };
+	spawn_argv(argv);
+}
+
 static void settings_open(void)
 {
 	const struct desk_app_list *l = desk_apps_acquire();
@@ -23864,7 +23988,7 @@ static void cpu_letter(struct desk_server *server)
 	snprintf(note.desktop, sizeof note.desktop, "desk-settings");
 	note.n_actions = 1;
 	snprintf(note.action_key[0], sizeof note.action_key[0], "desk-settings");
-	snprintf(note.action_label[0], sizeof note.action_label[0], "%s", TR("Shell Settings"));
+	snprintf(note.action_label[0], sizeof note.action_label[0], "%s", TR("Settings"));
 	desk_post_own(&note);
 	wlr_log(WLR_INFO, "a letter: the screen is drawn on the CPU");
 #endif
@@ -29715,6 +29839,58 @@ static bool focus_last(struct desk_server *server, bool urgent)
 	return true;
 }
 
+/* rr/settings: Settings, if it is open, brought to the front with the keys -- out of the
+ * scratchpad (put by, or minimised) onto this stack, its stack gone to, unfolded if it was
+ * folded. False when there is none open. */
+static bool settings_raise(struct desk_server *server)
+{
+	struct desk_toplevel *v, *found = NULL;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (!v->scene_tree || v->unmanaged || !v->xdg_toplevel || !v->xdg_toplevel->app_id
+			|| strcmp(v->xdg_toplevel->app_id, "desk-settings")) {
+			continue;
+		}
+		/* and only if it is Settings indeed -- the desk-settings program -- not any window that
+		 * calls itself that */
+		pid_t pid = 0;
+		struct wl_client *cl = wl_resource_get_client(v->xdg_toplevel->base->resource);
+		if (cl) {
+			wl_client_get_credentials(cl, &pid, NULL, NULL);
+		}
+		char link[64], exe[512];
+		snprintf(link, sizeof link, "/proc/%d/exe", (int)pid);
+		ssize_t k = pid > 0 ? readlink(link, exe, sizeof exe - 1) : -1;
+		exe[k > 0 ? k : 0] = '\0';
+		/* (the program replaced while it runs -- an upgrade -- is "... (deleted)") */
+		size_t el = strlen(exe);
+		if (el > 10 && !strcmp(exe + el - 10, " (deleted)")) {
+			exe[el - 10] = '\0';
+		}
+		const char *base = strrchr(exe, '/');
+		if (base && !strcmp(base + 1, "desk-settings")) {
+			found = v;
+			break;
+		}
+	}
+	if (!found) {
+		return false;
+	}
+	v = found;
+	if (v->ws == TILE_WS_SPECIAL && !server->special_shown) {
+		v->ws = server->ws;
+		v->ws_auto = false;
+		server->tile_sig = 0;
+		server->special_sig = 0;
+	}
+	tile_bring(v);
+	if (v->sheet.phase != SHEET_IDLE && v->sheet.phase != SHEET_UNFOLDING) {
+		sheet_begin_unfold(server, &v->sheet);
+	}
+	ws_enforce(server);
+	focus_toplevel(v);
+	return true;
+}
+
 /* minimize: put by in the scratchpad, out of sight, the stack it came from
  * kept; restorelast brings the last put by back to it, with the keys */
 static bool tile_minimize(struct desk_server *server)
@@ -31652,6 +31828,13 @@ static bool tile_do_act(struct desk_server *server, const struct tile_action *a,
 		break;
 	case TILE_ACT_SOUND:
 		ok = sound_preview(server, a->cmd);   /* Red Ronin sound */
+		break;
+	case TILE_ACT_SETTINGS:
+		/* rr/settings: Settings, at the leaf asked for (one Settings at a time: one already
+		 * open turns to it) */
+		if (!settings_raise(server) || a->cmd[0]) {
+			settings_open_at(a->cmd);   /* (one already open turns to the leaf, and stays) */
+		}
 		break;
 	case TILE_ACT_RESIZE:
 		ok = at_desk && tile_resize(server, a->num, a->num2);
@@ -47855,6 +48038,9 @@ int main(int argc, char **argv)
 	/* rr/console: the drawers' threads, which let go of the agent and the discovery */
 	netman_stop();
 	bluez_stop();
+	/* rr/settings: what was waiting to go into shell.conf, written before the desk goes (the
+	 * lock waited on for a second at most) */
+	shell_conf_flush_wait(1000);
 	wl_display_destroy_clients(server.wl_display);
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_xcursor_manager_destroy(server.cursor_mgr);

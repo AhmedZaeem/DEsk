@@ -53,8 +53,20 @@ fi
 size="${2:-2560x1440}"
 theme="${3:-${DESK_THEME:-}}"
 if [ ! -e "$dir/theme.conf" ]; then
+	# the shipped theme: from DEsk's source, or (installed as redronin-greeter, rr/settings)
+	# the one installed for SDDM
+	shipped=""
+	for s in "$here/packaging/redronin/sddm/red-ronin-dojo" /usr/share/sddm/themes/red-ronin-dojo \
+		/usr/local/share/sddm/themes/red-ronin-dojo; do
+		if [ -e "$s/theme.conf" ]; then shipped="$s"; break; fi
+	done
+	if [ -z "$shipped" ]; then
+		echo "redronin-greeter: no red-ronin-dojo theme to start from (DEsk's source, or" \
+			"/usr/share/sddm/themes/red-ronin-dojo)" >&2
+		exit 1
+	fi
 	mkdir -p "$dir"
-	cp -r "$here/packaging/redronin/sddm/red-ronin-dojo/." "$dir/"
+	cp -r "$shipped/." "$dir/"
 fi
 # the login's own code is always the shipped one: a folder made before is
 # brought up to date, or its older Main.qml would go into /usr/share with

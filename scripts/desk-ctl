@@ -164,6 +164,9 @@ Programs
   post                      the post box: the letters that came
   clipboard                 what was copied lately
   note [new DYE|undo]       a tanzaku strip out of the box, or the last thrown away back
+  settings [LEAF]           Settings (Super+I), at a leaf: network, bluetooth, sound,
+                            displays, appearance, keyboard, windows, power,
+                            notifications, users, language, lessons, programs, about
 
 System
   power                     the power tray: lock, log out, suspend, restart, power off

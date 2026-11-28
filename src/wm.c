@@ -49,6 +49,7 @@
 #include "touch.h"
 /* laying sheets out side by side, the stacks, and key binds (Red Ronin) */
 #include "tile.h"
+#include "prof-sample.h"   /* rr/shelf-perf */
 #include <wlr/types/wlr_layer_shell_v1.h>
 /* What a letter is, bus or no bus: without one the box is simply empty. */
 #include "post.h"
@@ -212,6 +213,7 @@ struct desk_shadow {
 	bool stretch;
 	bool glide;    /* gliding by itself to a size: stretched all the way, drawn once there */
 	bool low;               /* it is thick and heavy, and lies flat: no air under it */
+	bool slip;              /* rr/dialogs: a dialog's, drawn at half size and kept */
 };
 
 struct desk_sheet {
@@ -424,6 +426,7 @@ struct desk_sprite {
 	struct wlr_scene_buffer *node;
 	uint64_t key;
 	bool drawn;
+	bool blank;      /* rr/dialogs: drawn for key and nothing came of it (sprite_paint) */
 	int x, y;        /* on screen, as drawn: with the drawer shut */
 	int dw, dh;      /* how big it is shown there */
 	int ox, oy;      /* the overlay's pixel its picture's first pixel is */
@@ -696,6 +699,16 @@ struct desk_toplevel {
 	struct wl_listener set_title;
 	struct desk_sheet sheet;
 	struct desk_shadow shadow;
+	/* ---- rr/dialogs ---- */
+	double dlg_t0;            /* DESK_PROFILE_MAPS: when it mapped (real s); 0 done */
+	int dlg_frames, dlg_x, dlg_y;
+	bool dlg_seen;
+	bool focus_coming;        /* about to have the keys: its first frame is drawn so */
+	bool going;               /* coming off the desk: not drawn again on the way */
+	bool frame_stale;         /* its decoration let go of: the frame decided at its next commit */
+	bool dlg_par_set;         /* a dialog: where its window was last frame, to go with it */
+	int dlg_par_x, dlg_par_y;
+	/* ---- end rr/dialogs ---- */
 };
 
 /* A surface's word, by KDE's server-decoration protocol, on whose frame
@@ -714,6 +727,7 @@ struct desk_popup {
 	struct wl_listener commit;
 	struct wl_listener reposition;
 	struct wl_listener destroy;
+	bool seen;   /* rr/dialogs: DESK_PROFILE_MAPS logged it */
 };
 
 struct desk_keyboard {
@@ -2585,6 +2599,48 @@ bool shadow_accepts(struct wlr_scene_buffer *buffer, double *sx, double *sy)
 	return false;
 }
 
+/* ---- rr/dialogs: the last few dialogs' shadows, kept (shadow_sync_body) ---- */
+#define SLIP_SHADOWS_KEPT 4
+static struct { int w, h, gfx; double side, amount; struct wlr_buffer *buf; unsigned used; }
+	g_slip_shadow[SLIP_SHADOWS_KEPT];
+static unsigned g_slip_shadow_use;
+
+static struct wlr_buffer *shadow_slip_kept(int w, int h, double side, double amount)
+{
+	for (int i = 0; i < SLIP_SHADOWS_KEPT; i++) {
+		if (g_slip_shadow[i].buf && g_slip_shadow[i].w == w && g_slip_shadow[i].h == h
+			&& g_slip_shadow[i].side == side && g_slip_shadow[i].amount == amount
+			&& g_slip_shadow[i].gfx == (int)desk_gfx_level()) {
+			g_slip_shadow[i].used = ++g_slip_shadow_use;
+			return g_slip_shadow[i].buf;
+		}
+	}
+	return NULL;
+}
+
+static void shadow_slip_keep(int w, int h, double side, double amount, struct wlr_buffer *buf)
+{
+	int at = 0;
+	for (int i = 0; i < SLIP_SHADOWS_KEPT; i++) {
+		if (!g_slip_shadow[i].buf) {
+			at = i;
+			break;
+		}
+		at = g_slip_shadow[i].used < g_slip_shadow[at].used ? i : at;
+	}
+	if (g_slip_shadow[at].buf) {
+		wlr_buffer_unlock(g_slip_shadow[at].buf);
+	}
+	g_slip_shadow[at].w = w;
+	g_slip_shadow[at].h = h;
+	g_slip_shadow[at].side = side;
+	g_slip_shadow[at].amount = amount;
+	g_slip_shadow[at].gfx = (int)desk_gfx_level();
+	g_slip_shadow[at].buf = wlr_buffer_lock(buf);
+	g_slip_shadow[at].used = ++g_slip_shadow_use;
+}
+/* ---- end rr/dialogs ---- */
+
 static void shadow_sync_body(struct desk_shadow *sh, struct wlr_scene_tree *tree,
 	int w, int h, int screen_x, int screen_y, bool held)
 {
@@ -2602,9 +2658,31 @@ static void shadow_sync_body(struct desk_shadow *sh, struct wlr_scene_tree *tree
 	bool far = sh->node && !sh->glide && (w > sh->w * 1.25 || w * 1.25 < sh->w
 		|| h > sh->h * 1.25 || h * 1.25 < sh->h);
 	if (!sh->node || ((sh->w != w || sh->h != h) && (!sh->stretch || far))) {
-		struct desk_buf *buffer = buf_create(w + pad * 2, h + pad * 2);
-		desk_draw_shadow_sprite(buffer->cr, w, h, 7.0, sh->side, sh->amount);
-		scene_put(&sh->node, tree, buffer, 0, 0, NULL);
+		/* rr/dialogs: a dialog's shadow is all blur under a small sheet that
+		 * comes and goes: drawn at half the size, stretched, and kept for
+		 * the next time one that size comes up */
+		struct wlr_buffer *kept = sh->slip ? shadow_slip_kept(w, h, sh->side, sh->amount) : NULL;
+		if (kept) {
+			prof_upload(1, 1);
+			if (!sh->node) {
+				sh->node = scene_new(tree, kept);
+			} else {
+				scene_swap(sh->node, kept);
+			}
+			wlr_scene_node_set_position(&sh->node->node, 0, 0);
+			sh->node->node.data = NULL;
+		} else {
+			double k = sh->slip ? 0.5 : 1.0;
+			struct desk_buf *buffer = buf_create((int)ceil((w + pad * 2) * k),
+				(int)ceil((h + pad * 2) * k));
+			cairo_scale(buffer->cr, k, k);
+			desk_draw_shadow_sprite(buffer->cr, w, h, 7.0, sh->side, sh->amount);
+			if (sh->slip) {
+				cairo_surface_flush(buffer->surface);
+				shadow_slip_keep(w, h, sh->side, sh->amount, &buffer->base);
+			}
+			scene_put(&sh->node, tree, buffer, 0, 0, NULL);
+		}
 		scene_hold(sh->node);   /* read back under a corner (curl_underlay) */
 		sh->w = w;
 		sh->h = h;
@@ -2938,6 +3016,7 @@ void view_close(struct desk_toplevel *view)
 }
 
 static bool gfx_flat(void);
+static bool view_is_dialog(const struct desk_toplevel *v);   /* rr/dialogs */
 
 static void view_sync_shadow(struct desk_toplevel *view)
 {
@@ -2966,6 +3045,7 @@ static void view_sync_shadow(struct desk_toplevel *view)
 	view->shadow.stretch = view->sizing || view->ua_on;
 	view->shadow.glide = view->sz_glide;
 	view->shadow.low = thing && thing->shadow_low;
+	view->shadow.slip = view_is_dialog(view);   /* rr/dialogs */
 	shadow_sync(&view->shadow, view->scene_tree, view->outer_w, view->outer_h,
 		view->scene_tree->node.x, view->scene_tree->node.y, held);
 }
@@ -3712,6 +3792,7 @@ static void sprite_paint(struct desk_server *server, struct desk_sprite *sp,
 				wlr_scene_node_set_enabled(&sp->node->node, false);
 			}
 			sp->drawn = false;
+			sp->blank = true;   /* rr/dialogs */
 			return;
 		}
 		sp->bw = b->base.width;
@@ -3743,11 +3824,13 @@ static void sprite_paint(struct desk_server *server, struct desk_sprite *sp,
 			}
 		}
 		if (ax1 < 0) {
-			/* nothing to show yet, or at all */
+			/* nothing to show yet, or at all -- and nothing again for the
+			 * same key: not drawn again every second for it (rr/dialogs) */
 			if (sp->node) {
 				wlr_scene_node_set_enabled(&sp->node->node, false);
 			}
 			sp->drawn = false;
+			sp->blank = true;
 			cairo_surface_destroy(scratch);
 			return;
 		}
@@ -15655,6 +15738,7 @@ static void view_check_above(struct desk_toplevel *view)
 }
 
 static void focus_toplevel_ex(struct desk_toplevel *toplevel, bool raise);
+static void dialogs_raise_over(struct desk_toplevel *p);   /* rr/dialogs */
 
 void focus_toplevel(struct desk_toplevel *toplevel)
 {
@@ -15695,6 +15779,7 @@ static void focus_toplevel_ex(struct desk_toplevel *toplevel, bool raise)
 		wlr_scene_node_raise_to_top(&toplevel->scene_tree->node);
 		wl_list_remove(&toplevel->link);
 		wl_list_insert(&server->toplevels, &toplevel->link);
+		dialogs_raise_over(toplevel);   /* rr/dialogs */
 		views_above_raise(server);
 	}
 	if (!view_takes_keys(toplevel) || prev == surface) {
@@ -15793,6 +15878,216 @@ static bool chrome_accepts_f(struct wlr_scene_buffer *buffer, double *sx, double
 	return chrome_accepts(buffer, (int)*sx, (int)*sy);
 }
 
+/* ---- rr/dialogs: a window's dialogs ------------------------------------
+ *
+ * A dialog -- a transient (WM_TRANSIENT_FOR, xdg_toplevel.set_parent) or
+ * a modal X window -- is a slip laid on the sheet it belongs to, not a sheet
+ * of its own: offered no size (it knows its own), put down in the middle of
+ * its window on its window's screen, given the keys at once, kept over its
+ * window and moved with it, and, closed, taken off with no crumpling and the
+ * keys handed straight back. Its window keeps its heading inked meanwhile
+ * -- the keys are still its, in a way -- so neither is drawn again. */
+static struct desk_toplevel *dialog_parent(const struct desk_toplevel *v)
+{
+	struct desk_toplevel *p = NULL;
+#ifdef DESK_HAVE_XWAYLAND
+	if (v->xsurface) {
+		p = v->xsurface->parent ? v->xsurface->parent->data : NULL;
+		return p && p != v && p->scene_tree && !p->unmanaged ? p : NULL;
+	}
+#endif
+	if (v->xdg_toplevel && v->xdg_toplevel->parent && v->xdg_toplevel->parent->base) {
+		struct wlr_scene_tree *t = v->xdg_toplevel->parent->base->data;
+		p = t ? t->node.data : NULL;
+		struct wlr_surface *ps = p ? view_surface(p) : NULL;
+		return p && p != v && p->scene_tree && ps && ps->mapped ? p : NULL;
+	}
+	return NULL;
+}
+
+static bool view_is_dialog(const struct desk_toplevel *v)
+{
+	if (dialog_parent(v)) {
+		return true;
+	}
+#ifdef DESK_HAVE_XWAYLAND
+	if (v->xsurface) {
+		return v->xsurface->modal;
+	}
+#endif
+	return false;
+}
+
+/* drawn as the one with the keys: it has them, is about to, or one of its
+ * dialogs has them */
+static bool view_looks_focused(struct desk_toplevel *view)
+{
+	struct desk_server *server = view->server;
+	struct wlr_surface *fs = server->seat->keyboard_state.focused_surface;
+	if (view->focus_coming || (fs && fs == view_surface(view))) {
+		return true;
+	}
+	struct desk_toplevel *k = fs ? view_of_surface(server, fs) : NULL;
+	for (int i = 0; k && i < 4; i++) {
+		k = dialog_parent(k);
+		if (k == view) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* A dialog's paper is drawn only where it shows -- the margin round it --
+ * when the dialog covers the rest itself: all of it opaque (wl_surface's
+ * opaque region, an X window without alpha), the size the paper is for,
+ * and nothing being sized or glided. A big dialog's paper was a whole sheet
+ * drawn on the desk's thread as it came up, almost all of it under the
+ * dialog. Only a dialog: another sheet's lifted corner reads the paper of
+ * the sheets under it without their programs. */
+static bool dialog_paper_ring(struct desk_toplevel *view, struct wlr_surface *s,
+	const struct wlr_box *geo, int inner_w, int inner_h)
+{
+	if (!s || view->thing || view->sizing || view->sz_glide || view->ua_on || !view_is_dialog(view)
+		|| geo->width != inner_w || geo->height != inner_h || inner_w < 64 || inner_h < 64) {
+		return false;
+	}
+	pixman_region32_t *o = &s->opaque_region;
+	return pixman_region32_contains_rectangle(o, &(pixman_box32_t){ geo->x, geo->y,
+		geo->x + inner_w, geo->y + inner_h }) == PIXMAN_REGION_IN;
+}
+
+/* The papers of the last few dialogs, kept: one that comes up again the
+ * same size and with the same heading (the same "Save changes?", the same
+ * file chooser) is laid on the paper it had, not drawn again as it comes
+ * up. Keyed by all its paper is drawn from, and the look and the level. */
+#define DLG_PAPER_KEPT 4
+static struct { uint64_t key; struct wlr_buffer *buf; unsigned used; } g_dlg_paper[DLG_PAPER_KEPT];
+static unsigned g_dlg_paper_use;
+
+static uint64_t dialog_paper_look(uint64_t key)
+{
+	int look[2] = { (int)desk_gfx_level(), desk_ronin_style() };
+	return key_add(key, look, sizeof look);
+}
+
+static struct wlr_buffer *dialog_paper_kept(uint64_t key)
+{
+	key = dialog_paper_look(key);
+	for (int i = 0; i < DLG_PAPER_KEPT; i++) {
+		if (g_dlg_paper[i].buf && g_dlg_paper[i].key == key) {
+			g_dlg_paper[i].used = ++g_dlg_paper_use;
+			return g_dlg_paper[i].buf;
+		}
+	}
+	return NULL;
+}
+
+static void dialog_paper_keep(uint64_t key, struct wlr_buffer *buf)
+{
+	key = dialog_paper_look(key);
+	int at = 0;
+	for (int i = 0; i < DLG_PAPER_KEPT; i++) {
+		if (!g_dlg_paper[i].buf || g_dlg_paper[i].key == key) {
+			at = i;
+			break;
+		}
+		at = g_dlg_paper[i].used < g_dlg_paper[at].used ? i : at;
+	}
+	if (g_dlg_paper[at].buf) {
+		wlr_buffer_unlock(g_dlg_paper[at].buf);
+	}
+	g_dlg_paper[at].key = key;
+	g_dlg_paper[at].buf = wlr_buffer_lock(buf);
+	g_dlg_paper[at].used = ++g_dlg_paper_use;
+}
+
+/* in the middle of its window, all of it on its window's screen */
+static void dialog_place(struct desk_toplevel *v)
+{
+	struct desk_toplevel *p = dialog_parent(v);
+	if (!p || !v->scene_tree || v->outer_w <= 0 || v->outer_h <= 0) {
+		return;
+	}
+	struct wlr_box wa = screen_area(v->server, view_screen(p));
+	int x = p->scene_tree->node.x + (p->outer_w - v->outer_w) / 2;
+	int y = p->scene_tree->node.y + (p->outer_h - v->outer_h) / 2;
+	if (wa.width > 0 && wa.height > 0) {
+		x = x + v->outer_w > wa.x + wa.width ? wa.x + wa.width - v->outer_w : x;
+		y = y + v->outer_h > wa.y + wa.height ? wa.y + wa.height - v->outer_h : y;
+		x = x < wa.x ? wa.x : x;
+		y = y < wa.y ? wa.y : y;
+	}
+	wlr_scene_node_set_position(&v->scene_tree->node, x, y);
+	v->dlg_par_x = p->scene_tree->node.x;
+	v->dlg_par_y = p->scene_tree->node.y;
+	v->dlg_par_set = true;
+}
+
+/* its window raised: its dialogs over it again */
+static void dialogs_raise_over(struct desk_toplevel *p)
+{
+	struct desk_server *server = p->server;
+	struct desk_toplevel *d, *tmp;
+	struct wl_list mine;
+	wl_list_init(&mine);
+	wl_list_for_each_safe(d, tmp, &server->toplevels, link) {
+		if (d != p && d->scene_tree && dialog_parent(d) == p) {
+			wl_list_remove(&d->link);
+			wl_list_insert(mine.prev, &d->link);
+		}
+	}
+	struct wlr_scene_node *below = &p->scene_tree->node;
+	wl_list_for_each_reverse_safe(d, tmp, &mine, link) {
+		wl_list_remove(&d->link);
+		wl_list_insert(&server->toplevels, &d->link);
+		if (d->scene_tree->node.parent == below->parent) {
+			wlr_scene_node_place_above(&d->scene_tree->node, below);
+			below = &d->scene_tree->node;
+		}
+	}
+}
+
+/* Once a frame: a dialog whose window has moved goes the same way (a drag,
+ * the tiling laying it out, a glide). Nothing is drawn. */
+static void dialogs_tick(struct desk_server *server)
+{
+	struct desk_toplevel *d;
+	wl_list_for_each(d, &server->toplevels, link) {
+		if (!d->scene_tree || d->maximized || d->fullscreen || d == server->grabbed) {
+			continue;
+		}
+		struct desk_toplevel *p = dialog_parent(d);
+		if (!p) {
+			continue;
+		}
+		int px = p->scene_tree->node.x, py = p->scene_tree->node.y;
+		if (d->dlg_par_set && (px != d->dlg_par_x || py != d->dlg_par_y)) {
+			wlr_scene_node_set_position(&d->scene_tree->node,
+				d->scene_tree->node.x + px - d->dlg_par_x, d->scene_tree->node.y + py - d->dlg_par_y);
+			view_send_position(d);
+			view_sync_shadow(d);
+		}
+		d->dlg_par_x = px;
+		d->dlg_par_y = py;
+		d->dlg_par_set = true;
+	}
+}
+
+/* its dialog gone: the keys back to the window it belonged to, if they
+ * were the dialog's; else to whatever is on top */
+static void dialog_keys_back(struct desk_server *server, struct desk_toplevel *p)
+{
+	if (p && p->scene_tree && p->scene_tree->node.enabled && p->sheet.phase == SHEET_IDLE
+		&& view_takes_keys(p)) {
+		focus_toplevel(p);
+		if (server->seat->keyboard_state.focused_surface == view_surface(p)) {
+			return;
+		}
+	}
+	focus_next(server);
+}
+/* ---- end rr/dialogs ---- */
+
 static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int inner_h)
 {
 	if (!view->scene_tree || !view->surface_tree) {
@@ -15811,7 +16106,7 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 	view_insets(view, &l, &t, &r, &b);
 	const char *title = view_title(view);
 	struct wlr_surface *surface = view_surface(view);
-	bool focused = view->server->seat->keyboard_state.focused_surface == surface;
+	bool focused = view_looks_focused(view);   /* rr/dialogs */
 	/* Where the window proper starts in the client's surface: a client
 	 * that draws its own shadow draws it in a margin round the window,
 	 * and the sheet is the window, not the margin. */
@@ -15837,6 +16132,8 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 	key = key_add(key, what, sizeof what);
 	key = key_add(key, &view->thing, sizeof view->thing);
 	key = key_add(key, title, strlen(title));
+	bool ring = dialog_paper_ring(view, surface, &geo, inner_w, inner_h);   /* rr/dialogs */
+	key = key_add(key, &ring, sizeof ring);
 	if (view->chrome_key == key && (view->chrome || !framed)) {
 		return;
 	}
@@ -15866,6 +16163,20 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 	int bw = view->outer_w + pad * 2;
 	int bh = view->outer_h + pad * 2;
 	int pw = (int)ceil(bw * k), ph = (int)ceil(bh * k);
+	/* rr/dialogs: a dialog's paper as it was the last time it was up */
+	uint64_t kept_key = key_add(key_add(key, &pw, sizeof pw), &ph, sizeof ph);
+	struct wlr_buffer *kept = ring ? dialog_paper_kept(kept_key) : NULL;
+	if (kept) {
+		prof_upload(pw, ph);
+		if (!view->chrome) {
+			view->chrome = scene_new(view->scene_tree, kept);
+		} else {
+			scene_swap(view->chrome, kept);
+		}
+		wlr_scene_node_set_position(&view->chrome->node, -pad, -pad);
+		view->chrome->node.data = view;
+		goto placed;
+	}
 	struct desk_buf *buffer = buf_create(pw, ph);
 	if (pw != bw || ph != bh) {
 		cairo_scale(buffer->cr, (double)pw / bw, (double)ph / bh);
@@ -15875,6 +16186,14 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 		/* its paper's age as it will be where it is going, stretched */
 		desk_paper_age_hold(view->sz_to.width + l + r, view->sz_to.height + t + b);
 	}
+	if (ring) {
+		/* rr/dialogs: only the margin round the dialog is to be seen */
+		cairo_save(buffer->cr);
+		cairo_set_fill_rule(buffer->cr, CAIRO_FILL_RULE_EVEN_ODD);
+		cairo_rectangle(buffer->cr, 0, 0, bw, bh);
+		cairo_rectangle(buffer->cr, pad + l, pad + t, inner_w, inner_h);
+		cairo_clip(buffer->cr);
+	}
 	if (thing) {
 		thing->paint(buffer->cr, view, pad, pad, view->outer_w, view->outer_h, title, focused, false);
 	} else if (view->own_frame) {
@@ -15883,8 +16202,14 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 		desk_draw_window_frame(buffer->cr, pad, pad,
 			view->outer_w, view->outer_h, title, focused, 0, false);
 	}
+	if (ring) {
+		cairo_restore(buffer->cr);
+		cairo_surface_flush(buffer->surface);
+		dialog_paper_keep(kept_key, &buffer->base);
+	}
 	desk_paper_age_hold(0, 0);
 	scene_put(&view->chrome, view->scene_tree, buffer, -pad, -pad, view);
+placed:
 	wlr_scene_buffer_set_dest_size(view->chrome, bw, bh);
 	scene_hold(view->chrome);   /* read back under a corner (curl_underlay) */
 	/* The frame is a whole sheet of paper, the client lies on it: under
@@ -15916,7 +16241,7 @@ static void view_repaint_chrome(struct desk_toplevel *view)
 	/* opening out or folding back: the frame and the program's drawing
 	 * are away until the end, and view_unfold_finish paints the frame
 	 * again once ua_on is clear */
-	if (view->ua_on) {
+	if (view->ua_on || view->going) {   /* (rr/dialogs: going) */
 		return;
 	}
 	struct wlr_surface *s = view_surface(view);
@@ -17160,7 +17485,8 @@ static void view_throw_away(struct desk_toplevel *view)
 		}
 	}
 	if (!server->conf.throw_closed || server->quitting || !view->scene_tree || !view->scene_tree->node.enabled
-		|| view->unmanaged || view->sheet.phase != SHEET_IDLE
+		|| view->unmanaged || view_is_dialog(view) /* rr/dialogs: lifted off, not crumpled */
+		|| view->sheet.phase != SHEET_IDLE
 		|| view->outer_w < 60 || view->outer_h < 60 || !s || !s->buffer) {
 		return;
 	}
@@ -18802,12 +19128,13 @@ static void overlay_update(struct desk_server *server, bool force)
 	int unread = post_unread();
 	for (int i = 0; i < DESK_OVL_COUNT; i++) {
 		uint64_t key = desk_overlay_key(i, now, unread);
-		if (!force && server->ovl[i].drawn && key == server->ovl[i].key) {
+		if (!force && (server->ovl[i].drawn || server->ovl[i].blank) && key == server->ovl[i].key) {
 			continue;
 		}
 		server->ovl[i].key = key;
+		server->ovl[i].blank = false;   /* rr/dialogs */
 		sprite_draw(server, i, now, unread);
-	}
+		}
 	/* the things on the desk are what the rest over it lies on, and the mat
 	 * is what they lie on -- a clear one over what is under it -- whenever
 	 * their pictures were first put up */
@@ -19563,9 +19890,26 @@ static bool clock_axis(struct desk_server *server, const struct wlr_pointer_axis
 /* Once a tick: what the machine is drawing, the input method, the tray
  * and what is playing. The tick comes ten times a second while the shelf is up; the
  * record of what was drawn is a second at a time all the same. */
+/* rr/dialogs: the longest part of the clock's chore this round */
+static void round_said(const char *what, double ms);
+static const char *g_clock_part;
+static double g_clock_part_ms;
+
+static void clock_part(struct desk_server *server, const char *what, double ms)
+{
+	(void)server;
+	if (ms > g_clock_part_ms) {
+		g_clock_part_ms = ms;
+		g_clock_part = what;
+	}
+	round_said(what, ms);
+}
+
 static void clock_tick(struct desk_server *server)
 {
 	struct desk_supply *s = &server->clk.supply;
+	g_clock_part = NULL;
+	g_clock_part_ms = 0.0;
 	/* a look a second, taken on a thread of its own: each new one is a
 	 * second of the hour's draw */
 	unsigned looks = desk_supply_latest(s);
@@ -19592,21 +19936,28 @@ static void clock_tick(struct desk_server *server)
 			server->clk.pc_reads++;
 		}
 	}
+	/* rr/dialogs: each part timed, so a long round names the part of the
+	 * clock's chore that was long (the 774 ms once seen) */
+#define CLOCK_PART(name, call) do { double p0_ = monotonic_sec(); call; \
+	clock_part(server, name, (monotonic_sec() - p0_) * 1000.0); } while (0)
 #ifdef DESK_HAVE_POST
-	desk_ime_tick();
-	desk_tray_tick();
-	desk_media_tick();
+	CLOCK_PART("the input method", desk_ime_tick());
+	CLOCK_PART("the tray", desk_tray_tick());
+	CLOCK_PART("the players", desk_media_tick());
 #endif
-	things_say(server);
-	desk_occasion_tick();
+	CLOCK_PART("the things' words", things_say(server));
+	CLOCK_PART("the occasions", desk_occasion_tick());
 	/* programs installed or taken away while the desk is up: read in
 	 * again, but not under the hand of somebody at the bookcase */
 	char why[600];
-	if (!shelf_up(server) && desk_apps_look(why, sizeof why)) {
+	bool apps = false;
+	CLOCK_PART("the programs", apps = !shelf_up(server) && desk_apps_look(why, sizeof why));
+	if (apps) {
 		wlr_log(WLR_INFO, "programs: %s; reading them again", why);
 	}
-	show_midnight_check(server);
-	clock_publish(server);
+	CLOCK_PART("midnight", show_midnight_check(server));
+	CLOCK_PART("the clock's word", clock_publish(server));
+#undef CLOCK_PART
 }
 
 /* ---- the tray: slips under the Control Panel -------------------------
@@ -21840,6 +22191,38 @@ static void termites_requests(struct desk_server *server)
 	}
 }
 
+/* ---- rr/dialogs: DESK_PROFILE_TICKS=1 also puts every once-a-second round
+ * of 8 ms or more in the log, chore by chore ---- */
+static char g_round_said[512];
+static int g_round_said_n, g_round_on = -1;
+
+static bool round_on(void)
+{
+	if (g_round_on < 0) {
+		const char *e = getenv("DESK_PROFILE_TICKS");
+		g_round_on = e && *e && *e != '0';
+	}
+	return g_round_on;
+}
+
+static void round_said(const char *what, double ms)
+{
+	if (round_on() && ms >= 0.5 && g_round_said_n < (int)sizeof g_round_said - 64) {
+		g_round_said_n += snprintf(g_round_said + g_round_said_n,
+			sizeof g_round_said - (size_t)g_round_said_n, " %s %.1f;", what, ms);
+	}
+}
+
+static void round_said_end(double round_ms)
+{
+	if (round_on() && round_ms >= 8.0) {
+		wlr_log(WLR_INFO, "rr-dialogs: a round of %.1f ms:%s", round_ms, g_round_said);
+	}
+	g_round_said_n = 0;
+	g_round_said[0] = 0;
+}
+/* ---- end rr/dialogs ---- */
+
 /* One of the round's chores, timed: the screen stands still while it is
  * done, so a round that is long says in the log which chore it was. */
 static void tick_chore(struct desk_server *server, const char *what,
@@ -21852,6 +22235,7 @@ static void tick_chore(struct desk_server *server, const char *what,
 		server->tick_worst_ms = ms;
 		server->tick_worst = what;
 	}
+	round_said(what, ms);   /* rr/dialogs */
 }
 
 static int tick_cb(void *data)
@@ -21913,12 +22297,15 @@ static int tick_cb(void *data)
 	/* A round of a tenth of a second is a hitch anybody can see; it is
 	 * put in the log (once a minute at most), and a desk-report shows it. */
 	double round_ms = (monotonic_sec() - round_at) * 1000.0;
+	round_said_end(round_ms);   /* rr/dialogs */
 	if (round_ms >= 100.0 && real_sec() - server->tick_said_at >= 60.0) {
 		server->tick_said_at = real_sec();
+		bool clk = server->tick_worst && !strcmp(server->tick_worst, "the clock") && g_clock_part;
 		wlr_log(WLR_INFO, "the once-a-second round took %.0f ms, the screen standing still "
-			"meanwhile; the longest of it was %s (%.0f ms)", round_ms,
+			"meanwhile; the longest of it was %s (%.0f ms)%s%s%s", round_ms,
 			server->tick_worst ? server->tick_worst : "nothing in particular",
-			server->tick_worst_ms);
+			server->tick_worst_ms, clk ? ", most of that " : "", clk ? g_clock_part : "",
+			"");   /* rr/dialogs: which part of the clock's */
 	}
 	if (server->tick) {
 		int ms = 1000;
@@ -38598,6 +38985,7 @@ static void output_frame_work(struct desk_server *server)
 {
 	tick_report();
 	TICK_T(tile_tick, tile_tick(server));
+	TICK_T(dialogs_tick, dialogs_tick(server));   /* rr/dialogs */
 	TICK_T(folds_tick, folds_tick(server));
 	TICK_T(things, for (const struct desk_thing *const *t = desk_things; *t; t++) {
 		if ((*t)->tick) {
@@ -38659,6 +39047,110 @@ static void output_commit(struct wl_listener *listener, void *data)
 	snip_still_landed(output->server);
 }
 
+/* ---- rr/dialogs: DESK_PROFILE_MAPS=1 ---------------------------------
+ *
+ * How long a window takes from mapping to being on the screen and still:
+ * one log line when its first frame with it shown goes out ("seen") and
+ * one when it has the keys and has stopped moving ("ready"), in ms since
+ * it mapped and in frames. To find what makes a dialog slow to come up. */
+static int g_dlg_prof = -1;
+static struct wlr_xdg_popup *g_dlg_popup;   /* a menu that has mapped and not been seen */
+static double g_dlg_popup_t;
+static struct wlr_scene_node *g_dlg_or;      /* an X11 menu (override-redirect), the same */
+static double g_dlg_or_t;
+
+static bool dlg_prof_on(void)
+{
+	if (g_dlg_prof < 0) {
+		const char *e = getenv("DESK_PROFILE_MAPS");
+		g_dlg_prof = e && *e && *e != '0';
+	}
+	return g_dlg_prof;
+}
+
+static void dlg_prof_mark(struct desk_toplevel *view)
+{
+	if (!dlg_prof_on()) {
+		return;
+	}
+	view->dlg_t0 = real_sec();
+	view->dlg_frames = 0;
+	view->dlg_seen = false;
+	view->dlg_x = view->dlg_y = INT_MIN;
+}
+
+/* gone: how long that took, and who has the keys now (and from then, how
+ * long until it is ready) */
+static void dlg_prof_gone(struct desk_toplevel *view, double t0)
+{
+	if (g_dlg_prof != 1) {
+		return;
+	}
+	struct desk_server *server = view->server;
+	struct desk_toplevel *k = view_of_surface(server, server->seat->keyboard_state.focused_surface);
+	wlr_log(WLR_INFO, "rr-dialogs: %s went in %.1f ms, the keys to %s (t %.4f)", view_title(view),
+		(real_sec() - t0) * 1000.0, k ? view_title(k) : "nobody", t0);
+	if (k && k != view) {
+		k->dlg_t0 = t0;
+		k->dlg_frames = 0;
+		k->dlg_seen = true;
+		k->dlg_x = k->dlg_y = INT_MIN;
+	}
+}
+
+static void dlg_prof_frame(struct desk_server *server)
+{
+	if (g_dlg_prof != 1) {
+		return;
+	}
+	double now = real_sec();
+	if (g_dlg_popup && g_dlg_popup->base->data) {
+		struct wlr_scene_tree *pt = g_dlg_popup->base->data;
+		int x, y;
+		if (wlr_scene_node_coords(&pt->node, &x, &y)) {
+			wlr_log(WLR_INFO, "rr-dialogs: a menu seen after %.1f ms at %d,%d",
+				(now - g_dlg_popup_t) * 1000.0, x, y);
+			g_dlg_popup = NULL;
+		}
+	}
+	int ox, oy;
+	if (g_dlg_or && wlr_scene_node_coords(g_dlg_or, &ox, &oy)) {
+		wlr_log(WLR_INFO, "rr-dialogs: an X11 menu seen after %.1f ms at %d,%d",
+			(now - g_dlg_or_t) * 1000.0, ox, oy);
+		g_dlg_or = NULL;
+	}
+	struct desk_toplevel *v;
+	wl_list_for_each(v, &server->toplevels, link) {
+		if (v->dlg_t0 <= 0.0 || !v->scene_tree) {
+			continue;
+		}
+		v->dlg_frames++;
+		int x, y;
+		bool shown = wlr_scene_node_coords(&v->scene_tree->node, &x, &y);
+		bool still = shown && x == v->dlg_x && y == v->dlg_y && !v->ua_on
+			&& v->sheet.phase == SHEET_IDLE && !v->sz_glide;
+		v->dlg_x = x;
+		v->dlg_y = y;
+		double ms = (now - v->dlg_t0) * 1000.0;
+		if (shown && !v->dlg_seen) {
+			v->dlg_seen = true;
+			wlr_log(WLR_INFO, "rr-dialogs: %s seen after %.1f ms, %d frames, at %d,%d (t %.4f)",
+				view_title(v), ms, v->dlg_frames, x, y, v->dlg_t0);
+		}
+		bool keys = server->seat->keyboard_state.focused_surface == view_surface(v);
+		if (still && (keys || !view_takes_keys(v))) {
+			wlr_log(WLR_INFO, "rr-dialogs: %s ready after %.1f ms, %d frames%s",
+				view_title(v), ms, v->dlg_frames, keys ? ", has the keys" : "");
+			v->dlg_t0 = 0.0;
+		} else if (ms > 5000.0) {
+			wlr_log(WLR_INFO, "rr-dialogs: %s not ready after 5 s (shown %d, keys %d)",
+				view_title(v), shown, keys);
+			v->dlg_t0 = 0.0;
+		}
+	}
+}
+/* ---- end rr/dialogs: DESK_PROFILE_MAPS ---- */
+
 static void output_frame(struct wl_listener *listener, void *data)
 {
 	struct desk_output *output = wl_container_of(listener, output, frame);
@@ -38699,6 +39191,7 @@ static void output_frame(struct wl_listener *listener, void *data)
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	wlr_scene_output_send_frame_done(scene_output, &now);
+	dlg_prof_frame(output->server);   /* rr/dialogs */
 	if (!output->server->first_frame_logged) {
 		output->server->first_frame_logged = true;
 		wlr_log(WLR_INFO, "the first frame (%.2f s)", real_sec() - g_start_real);
@@ -39244,6 +39737,8 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data)
 	}
 	wl_list_insert(&toplevel->server->toplevels, &toplevel->link);
 	tile_view_mapped(toplevel);
+	dlg_prof_mark(toplevel);   /* rr/dialogs */
+	toplevel->going = toplevel->frame_stale = false;
 	/* onto the sheet taken out of a binder for it, or the next place down */
 	struct desk_base *b = toplevel->xdg_toplevel->parent ? NULL
 		: base_claim(toplevel->server, toplevel);
@@ -39260,11 +39755,22 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data)
 	 * with a header bar does: it is laid on our paper, or left as it is
 	 * (shell.conf) */
 	view_frame_init(toplevel);
+	/* rr/dialogs: drawn once, as it will be with the keys, not once without
+	 * them and again a moment later; a dialog in the middle of its window */
+	toplevel->focus_coming = (!toplevel->thing || !(toplevel->thing->no & THING_NO_KEYS))
+		&& view_takes_keys(toplevel);
 	view_repaint_chrome(toplevel);
+	if (dialog_parent(toplevel)) {
+		dialog_place(toplevel);
+	}
 	view_sync_shadow(toplevel);
 	view_check_above(toplevel);
 	if (!toplevel->thing || !(toplevel->thing->no & THING_NO_KEYS)) {
 		focus_toplevel(toplevel);
+	}
+	if (toplevel->focus_coming) {
+		toplevel->focus_coming = false;
+		view_repaint_chrome(toplevel);   /* (only if the keys went elsewhere after all) */
 	}
 	base_after_map(toplevel->server, toplevel);
 	/* asked to be opened out, or for the whole screen, before it was up --
@@ -39299,6 +39805,9 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 		}
 		return;
 	}
+	double gone_t0 = dlg_prof_on() ? real_sec() : 0.0;   /* rr/dialogs */
+	struct desk_toplevel *dlg_parent = dialog_parent(toplevel);
+	toplevel->going = true;
 	/* while what it last drew is still there to screw up */
 	view_throw_away(toplevel);
 	group_unmapped(toplevel);   /* rr/tiling */
@@ -39320,10 +39829,12 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 	/* the frame and the shadow are ours, not the client's: they go off
 	 * the screen with it */
 	wlr_scene_node_set_enabled(&toplevel->scene_tree->node, false);
-	/* the keys go to whatever is on top now, not nowhere */
+	/* the keys go to whatever is on top now, not nowhere -- a dialog's back
+	 * to its window (rr/dialogs) */
 	if (server->seat->keyboard_state.focused_surface == view_surface(toplevel)) {
-		focus_next(server);
+		dialog_keys_back(server, dlg_parent);
 	}
+	dlg_prof_gone(toplevel, gone_t0);   /* rr/dialogs */
 	end_check(server);
 }
 
@@ -39351,6 +39862,12 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
 		}
 		return;
 	}
+	if (toplevel->frame_stale) {
+		toplevel->frame_stale = false;   /* rr/dialogs: deco_destroy */
+		if (toplevel->scene_tree && toplevel->scene_tree->node.enabled && !toplevel->going) {
+			view_frame_update(toplevel);
+		}
+	}
 	if (toplevel->ime_popup) {
 		/* the same place as it grows and shrinks, and the cursor moves */
 		if (toplevel->scene_tree->node.enabled) {
@@ -39364,6 +39881,9 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
 		int ow, oh;
 		const struct desk_thing *thing = thing_coming(toplevel);
 		window_offer(toplevel->server, &ow, &oh, thing);
+		if (toplevel->xdg_toplevel->parent && !thing) {
+			ow = oh = 0;   /* rr/dialogs: a dialog knows its own size */
+		}
 		wlr_xdg_toplevel_set_size(toplevel->xdg_toplevel, ow, oh);
 		/* and the most there is room for, for a program that sizes itself (xdg_wm_base 4) */
 		if (wl_resource_get_version(toplevel->xdg_toplevel->resource)
@@ -39590,6 +40110,10 @@ static void xdg_popup_commit(struct wl_listener *listener, void *data)
 	if (popup->xdg_popup->base->initial_commit) {
 		popup_keep_on_screen(popup);
 		wlr_xdg_surface_schedule_configure(popup->xdg_popup->base);
+	} else if (dlg_prof_on() && !popup->seen && popup->xdg_popup->base->surface->mapped) {
+		popup->seen = true;   /* rr/dialogs: DESK_PROFILE_MAPS */
+		g_dlg_popup = popup->xdg_popup;
+		g_dlg_popup_t = real_sec();
 	}
 }
 
@@ -39606,6 +40130,9 @@ static void xdg_popup_destroy(struct wl_listener *listener, void *data)
 {
 	struct desk_popup *popup = wl_container_of(listener, popup, destroy);
 	(void)data;
+	if (g_dlg_popup == popup->xdg_popup) {
+		g_dlg_popup = NULL;   /* rr/dialogs */
+	}
 	wl_list_remove(&popup->commit.link);
 	wl_list_remove(&popup->reposition.link);
 	wl_list_remove(&popup->destroy.link);
@@ -39682,9 +40209,15 @@ static void deco_destroy(struct wl_listener *listener, void *data)
 	struct desk_toplevel *view = wl_container_of(listener, view, deco_destroy);
 	(void)data;
 	deco_forget(view);
-	/* it draws its own from now on */
+	/* it draws its own from now on -- a dialog, at its next commit: one going
+	 * lets go of its decoration first, and was drawn again as it went
+	 * (rr/dialogs) */
 	if (view->scene_tree && view->scene_tree->node.enabled) {
-		view_frame_update(view);
+		if (view_is_dialog(view)) {
+			view->frame_stale = true;
+		} else {
+			view_frame_update(view);
+		}
 	}
 }
 
@@ -39884,9 +40417,9 @@ static void xview_place(struct desk_toplevel *view)
 	int w = view->outer_w, h = view->outer_h;
 	int x, y;
 	if (parent && parent->scene_tree && !parent->unmanaged) {
-		/* a dialog: over the window it belongs to */
+		/* a dialog: in the middle of the window it belongs to (rr/dialogs) */
 		x = parent->scene_tree->node.x + (parent->outer_w - w) / 2;
-		y = parent->scene_tree->node.y + (parent->outer_h - h) / 3;
+		y = parent->scene_tree->node.y + (parent->outer_h - h) / 2;
 	} else if (asked) {
 		/* it asked to be somewhere: -geometry +x+y, or where it was left */
 		x = xs->x - l;
@@ -39938,6 +40471,10 @@ static void xview_map(struct wl_listener *listener, void *data)
 		view->scene_tree = wlr_scene_tree_create(server->layer_xover);
 		view->surface_tree = wlr_scene_subsurface_tree_create(view->scene_tree, xs->surface);
 		wlr_scene_node_set_position(&view->scene_tree->node, xs->x, xs->y);
+		if (dlg_prof_on()) {
+			g_dlg_or = &view->scene_tree->node;   /* rr/dialogs: DESK_PROFILE_MAPS */
+			g_dlg_or_t = real_sec();
+		}
 		/* never while the door is locked: the keys are the lock's; and
 		 * never the input method's candidates, which say they take the
 		 * keys (IBus's are a "normal" window that accepts input) and took
@@ -39951,6 +40488,7 @@ static void xview_map(struct wl_listener *listener, void *data)
 		}
 		return;
 	}
+	dlg_prof_mark(view);   /* rr/dialogs */
 	view_frame_init(view);
 	view->scene_tree = wlr_scene_tree_create(server->layer_win);
 	view->scene_tree->node.data = view;
@@ -39958,6 +40496,8 @@ static void xview_map(struct wl_listener *listener, void *data)
 	view->chrome_key = 0;
 	int iw = xs->surface->current.width > 0 ? xs->surface->current.width : xs->width;
 	int ih = xs->surface->current.height > 0 ? xs->surface->current.height : xs->height;
+	/* rr/dialogs: drawn once, as it will be with the keys */
+	view->focus_coming = (!view->thing || !(view->thing->no & THING_NO_KEYS)) && view_takes_keys(view);
 	view_paint_chrome(view, iw, ih);
 	xview_place(view);
 	wl_list_insert(&server->toplevels, &view->link);
@@ -39973,6 +40513,10 @@ static void xview_map(struct wl_listener *listener, void *data)
 	view_check_above(view);
 	if (!view->thing || !(view->thing->no & THING_NO_KEYS)) {
 		focus_toplevel(view);
+	}
+	if (view->focus_coming) {
+		view->focus_coming = false;
+		view_repaint_chrome(view);   /* (only if the keys went elsewhere after all) */
 	}
 	base_after_map(server, view);
 	wlr_log(WLR_INFO, "an X11 window comes onto the desk: %s (%s) at %d,%d, %dx%d%s",
@@ -39992,6 +40536,9 @@ static void xview_unmap_now(struct desk_toplevel *view)
 	}
 	struct wlr_surface *s = view->xsurface->surface;
 	bool had_keys = s && server->seat->keyboard_state.focused_surface == s;
+	double gone_t0 = dlg_prof_on() ? real_sec() : 0.0;   /* rr/dialogs */
+	bool was_managed = !view->unmanaged;
+	struct desk_toplevel *dlg_parent = was_managed ? dialog_parent(view) : NULL;
 	if (!view->unmanaged) {
 		view_throw_away(view);
 		group_unmapped(view);   /* rr/tiling */
@@ -40006,6 +40553,9 @@ static void xview_unmap_now(struct desk_toplevel *view)
 		sheet_cleanup(view->server, &view->sheet);
 		wl_list_remove(&view->link);
 	}
+	if (g_dlg_or == &view->scene_tree->node) {
+		g_dlg_or = NULL;   /* rr/dialogs */
+	}
 	wlr_scene_node_destroy(&view->scene_tree->node);
 	view->scene_tree = NULL;
 	view->surface_tree = NULL;
@@ -40018,7 +40568,10 @@ static void xview_unmap_now(struct desk_toplevel *view)
 	view->maximized = 0;
 	view->unmanaged = false;
 	if (had_keys) {
-		focus_next(server);
+		dialog_keys_back(server, dlg_parent);   /* rr/dialogs */
+	}
+	if (was_managed) {
+		dlg_prof_gone(view, gone_t0);   /* rr/dialogs */
 	}
 	end_check(server);
 }
@@ -40831,6 +41384,7 @@ int main(int argc, char **argv)
 			g_trace.f);
 		g_prof.on = true;
 	}
+	desk_sample_start();   /* rr/shelf-perf: DESK_PROFILE_SAMPLE */
 	int lock_fd = desk_claim_session();
 	if (lock_fd == -2) {
 		wlr_log(WLR_ERROR, "DEsk is already running. "

@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+# desk-sample-report FILE [FROM TO] [--top N] -- what DESK_PROFILE_SAMPLE
+# found: the functions the desk's thread was in (self) and under
+# (inclusive), each as a share of the samples (a sample a millisecond of
+# the thread's CPU). FROM and TO, CLOCK_MONOTONIC seconds, keep a stretch;
+# --under FUNC keeps the samples in FUNC and says what it called.
+# Names come from addr2line (binutils), module by module.
+import collections
+import subprocess
+import sys
+
+
+def main():
+    args = [a for a in sys.argv[1:]]
+    top = 30
+    if "--top" in args:
+        i = args.index("--top")
+        top = int(args[i + 1])
+        del args[i:i + 2]
+    under = None
+    if "--under" in args:
+        i = args.index("--under")
+        under = args[i + 1]
+        del args[i:i + 2]
+    if not args:
+        sys.exit(__doc__ or "usage: desk-sample-report FILE [FROM TO]")
+    t0, t1 = (float(args[1]), float(args[2])) if len(args) >= 3 else (0.0, 1e18)
+    maps, samples = [], []
+    for line in open(args[0], errors="replace"):
+        if line.startswith("map "):
+            f = line.split()
+            if len(f) >= 7 and "x" in f[2]:
+                lo, hi = (int(x, 16) for x in f[1].split("-"))
+                maps.append((lo, hi, int(f[3], 16), f[6]))
+        elif line.startswith("s "):
+            f = line.split()
+            t = float(f[1])
+            if t0 <= t < t1:
+                samples.append([int(x, 16) for x in f[2:]])
+    base = {}
+    for line in open(args[0], errors="replace"):
+        if line.startswith("map "):
+            f = line.split()
+            if len(f) >= 7 and int(f[3], 16) == 0 and f[6] not in base:
+                base[f[6]] = int(f[1].split("-")[0], 16)
+    want = collections.defaultdict(set)
+    for s in samples:
+        for k, a in enumerate(s):
+            for lo, hi, off, path in maps:
+                if lo <= a < hi:
+                    want[path].add(a - (1 if k else 0) - base.get(path, lo - off))
+                    break
+    names = {}
+    for path, offs in want.items():
+        offs = sorted(offs)
+        try:
+            out = subprocess.run(["addr2line", "-f", "-C", "-e", path] + ["%x" % o for o in offs],
+                                 capture_output=True, text=True, timeout=120).stdout.split("\n")
+        except (OSError, subprocess.SubprocessError):
+            out = []
+        short = path.rsplit("/", 1)[-1]
+        for i, o in enumerate(offs):
+            fn = out[2 * i] if 2 * i < len(out) else "??"
+            names[(path, o)] = (fn if fn != "??" else "?") + ("" if short == "desk" else " [%s]" % short)
+
+    def name(a, k):
+        for lo, hi, off, path in maps:
+            if lo <= a < hi:
+                return names.get((path, a - (1 if k else 0) - base.get(path, lo - off)), "?")
+        return "?"
+
+    self_c, incl_c, kids = collections.Counter(), collections.Counter(), collections.Counter()
+    kept = []
+    for s in samples:
+        fs = [name(a, k) for k, a in enumerate(s)]
+        if under is not None:
+            if under not in fs:
+                continue
+            i = fs.index(under)
+            kids[fs[i - 1] if i > 0 else "(self)"] += 1
+        kept.append(s)
+        self_c[fs[0]] += 1
+        for fn in set(fs):
+            incl_c[fn] += 1
+    n = max(1, len(samples))
+    print("%d samples (ms of the thread's CPU)" % len(samples))
+    if under is not None:
+        print("-- %s: %d samples, %.1f%%; what it called" % (under, len(kept), 100.0 * len(kept) / n))
+        for fn, c in kids.most_common(top):
+            print("%6.1f%% %6d  %s" % (100.0 * c / n, c, fn))
+    print("-- self")
+    for fn, c in self_c.most_common(top):
+        print("%6.1f%% %6d  %s" % (100.0 * c / n, c, fn))
+    print("-- inclusive")
+    for fn, c in incl_c.most_common(top):
+        print("%6.1f%% %6d  %s" % (100.0 * c / n, c, fn))
+
+
+main()

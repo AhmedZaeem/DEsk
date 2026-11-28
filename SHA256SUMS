@@ -260,6 +260,7 @@ cee13b7526baba85fbf3fa3fb8b7e1dd760ff26d701ac4c60e62e4d72bb40a9f  ./include/save
 6a334f99290487a22c5cee23ebdca90663dfaf73a039cdef72bc7f56e9fd3feb  ./include/sysbus.h
 391e1a511b33c407beb1f0e2b21a49edce6ebd0cc92a60d278e066cb1ba4941e  ./include/tanzaku-paint.h
 4c65296474a6f9fff4cbd549d8ad6d8e8f50a63330eb121f8246d71326078a21  ./include/tanzaku.h
+dcb5f7a9a69f74b1f2354053c6e95b0a2011fab351fea95cbcba4dd4ec4cb937  ./include/testenv.h
 1bfae76bf98c7177959c7ccba283c22c72bfd06145501f0bad597cd8d7b989a5  ./include/theme.h
 c6d219b0d69b0daba5f532fb51b9f6652205feb79cc0aa79dbbaa390223fc7ab  ./include/thing.h
 b113b46ec5d5bb8664b8920b2761833b49d369e1ec60556c226b33d5909d9ef9  ./include/tile.h
@@ -267,7 +268,7 @@ a756a5b745a8a777b20e26669d919f928d258f6f9bd5f5b50029b52e6b206c57  ./include/tool
 89d5f3cab192fc86f78895487602bab564d52d5bf9ae52156c730d2120e52a38  ./include/touch.h
 c66ceb68f5593ae2fb99a3f849694af74cf9e53173ff734a5038d8d47507cd81  ./include/tray.h
 391d50d8945d98bfc5259a7a8553b26c46d930bd408c996f6bde299937675918  ./include/wstrans.h
-0eba9ef6c4ca9e26daf6193367292d1a3b7fe6372cac5be1c392ce0ca493a092  ./meson.build
+73ea58005c6302e94bec9f6d426ff4d442db4a655a8b8bc58edbd23862e2028f  ./meson.build
 d71a97f44854ceed9b3c1c68506b083ce22099977388599e1eabaed37002deed  ./meson_options.txt
 9c6ac02d33ce0d74215981aa198957b0996bd98afd4656035361657fd1b4ca38  ./packaging/debian/desk-desktop.equivs
 19538e97fb4df85bdf715b2386ddf539dc15e734db32ce892db029daa0717253  ./packaging/nix/.gitignore
@@ -286,7 +287,7 @@ db6a5307667b23406eac16677b1d2dc5e6ca56d14a68c62cc5eaa32a1462072e  ./packaging/re
 29b65ff9042856e538b80c44dd68dcf5fa7b8e4563b905bfd53fb9540becca6e  ./packaging/redronin/iso/airootfs/etc/nftables.conf
 e6e4ba1e08232d9f981c08ea98126c8047c05999ddbe2d6d6a17f296e20cf004  ./packaging/redronin/iso/airootfs/etc/sddm.conf.d/10-red-ronin.conf
 243d97cb8c4ee0dff93ebf408e3c0a44dacab97a7bc4c1f85ce6bd23c900cb8a  ./packaging/redronin/iso/airootfs/etc/skel/.config/desk/fuzzel.ini
-047bc9ceae7dd10a40248f3f2719f7d6b14cac71c6808582c83edeb2e050b1f0  ./packaging/redronin/iso/airootfs/etc/skel/.config/desk/shell.conf
+32d745ccd790c210474ca783cc931d7abaff50688a0e015ef8afa08c088c848e  ./packaging/redronin/iso/airootfs/etc/skel/.config/desk/shell.conf
 5aff70dc2dacce914e81f1c8381c87b3d606ac6ffde45d960cb64ae952b65bb5  ./packaging/redronin/iso/airootfs/etc/systemd/system/redronin-live.service
 6a4aceb57c837cf01a4781533ae617272a2e8f039bb1c4cc2ad45d4a2244e7f2  ./packaging/redronin/iso/airootfs/etc/systemd/zram-generator.conf
 f4275bc69238fc6580462c5744ca6df6b6e26f943800997e50ade3517a1198de  ./packaging/redronin/iso/airootfs/usr/local/bin/redronin-install
@@ -370,7 +371,7 @@ b2eb7ba01f459d83e5cccb81d0d661312e53fe64accb0f7f9ef06ea552a7f506  ./session/desk
 0a176988a73a3075c9ac996114c410a3d40811b82256a115dbb8a6ac84034372  ./session/desk-notepad.desktop.in
 3e631379a3dbb2dd35c04841e25cd38792a6ccab0c78c923a51f7cf36965b387  ./session/desk-notepad.png
 e94c74636704f305252e037257b6bce28f7cdee2a16fd02446c519d210596ad9  ./session/desk-portals.conf
-8617110cd666b9df2a008fe8bbeb186b53d4fbea71c7d2533b3090be78cf5408  ./session/desk-session
+07fda4a518c706d0eaac2ed35a5bce6225e36a6de06ac5ff4aecc75e5c4c4ffc  ./session/desk-session
 1572007d51bfc7d2f156117025c44f5b93fa9ca19c90a563e723bd08b80faa38  ./session/desk-settings.desktop.in
 35b4b975d4c67783a620779a6d3f00168165b5b6fd682abbcd1bf27186799954  ./session/desk-settings.png
 8eaba04740b6c31679687127ba155e3339e64d117d68ae8521134577a340acda  ./session/desk-window.desktop
@@ -397,7 +398,7 @@ eb23705c2674065e550d75e4e989620c74fdb455a360599c50461eddfc7d6b95  ./src/handwrit
 d251bd180c7d0e1bf0506febd2eb7235288df720f9a463f446d057066bb01624  ./src/ime.c
 0ed6ee4ecd3c940f1b5d31f345399d116c6a7c01675ac9eb7d9d5ac9612a5012  ./src/index.c
 823d7948a789e20478f0ec44a0eae40c529838e1705edbf10156690b4b5b98d5  ./src/keyboardart.c
-c44a39525a87db74cf48b704cc9509e2cae92feb1fdd1b8bd8e08c658865825f  ./src/lessons.c
+eda78625baed9ee8f793b1d1a2cf77e5f63019d78aa106a346e6a7006c34175e  ./src/lessons.c
 e04db7c2b016662c162a455044d3029d05b5d06934bcbfd05136a2f8144033fd  ./src/lock.c
 1c18d2f315ea3bdbca52506292e821bacefb2ca091018a54c91f45cad32d219a  ./src/look.c
 559b48a2d7cc8e1b86c2f685ef9a9a359fab5eb4ab8f7c3a56556ff7d0202eef  ./src/lookfile.c
@@ -411,10 +412,10 @@ e33edd9999cb7d80888d780eca528abe026b87dc29328c7bac208b181fab06af  ./src/notebook
 962428406516b10179b0a3c6543c073aaecbb03301a47ba95372e4b6e7d12533  ./src/notepad.c
 3c25e272a179885d591a442a0d4d24678ac4d17d4a647473ab6a8670803673bd  ./src/occasion.c
 01313f1de07ae1a215eb6ecaf1fd666bf4b0c814cee60d4a685a1c8804fa934c  ./src/orient.c
-87f4b0403e2dac1b720f476763271408d95d0aa2dd9dfef274d0be37ca9411f0  ./src/panel.c
+4bc490f79951cd48592f3bf6e32be7475e7b5b381e5d7747cc637acfcdfbe9b8  ./src/panel.c
 c42d9c4dccfb57c82e48e0010b06b9daecea4e3323bdf52368d23dfd8c8c817c  ./src/phone.c
 5453719ea7e590d08a78185b8f53974fc10654ebe7bdf001f6ee6b8afb562070  ./src/post.c
-df3b1fcb64d7b192ed9c0e13647dbce1cc7fe6221f2639e9b123d1afc3a16b0a  ./src/power.c
+caa996352d9b3c1f94c5b9af14c3af732e91ba2914e26cd29f24383941dea11c  ./src/power.c
 0f1cdc258650cae982d2d062b8b50aab2e9cc6ce9a19ce898f1d110a71858055  ./src/preview.c
 2935ae0baab072f5dbd0fe78e890be392374a92183776457e2666ae3ab9c2bc9  ./src/prof-sample.c
 77006509f65c6c8f7c44fb4005002bba3a5df0fe2e05078ce671f4242fd4d67e  ./src/rec.c
@@ -429,6 +430,7 @@ a0de54e1285e331267cce42eb7390d19b69fe1d87dad50ceeacbf24201293e9b  ./src/sfx.c
 d2bfc2a883bed8864a54374b490d246a9aa1ea9013ef1625f5193ea6765fde49  ./src/sysbus.c
 bb7a8092de1964c48798240e633950f31204c3d19230648fc4777f096c462599  ./src/tanzaku-paint.c
 08183fcbec5afca7bc893877010e8851f7be8fc581693181860065ec7c7f12e6  ./src/tanzaku.c
+3340d4007c7958c1868edbef93ee55f31e38539719003bc50ed49a1b1f66f695  ./src/testenv.c
 ce5a64daa56506c204d69eccb867f214d4af399cec09549a54ade9258752c8d7  ./src/theme.c
 60d9abe0d9fafcd573a56d1dd1bcc79b38612903511c3878a42b645fa442094d  ./src/thing-calc.c
 fd6c7520ca1c81514c20a379a3915bf99df28fe57057e8eaade95255e8bc6546  ./src/thing-clipboard.c
@@ -436,14 +438,14 @@ fd6c7520ca1c81514c20a379a3915bf99df28fe57057e8eaade95255e8bc6546  ./src/thing-cl
 08bddf9ad4f82e0a3f67d86fd4ec8f7d9b3ddabdb3e9e3dcb52337fcd47cb45e  ./src/thing-mat.c
 1eabaf171fdef18d6f6750c4d103e295989bb3d655784be867ed0f3cd0908e05  ./src/thing-notebook.c
 4a6b64fe89424ac0e691a38c097159029e6251cd59b09d4ec0703b9327a610b0  ./src/thing-phone.c
-d04732df395b6c9ee2b02460d81a5d2482f499af24c45c718fd2a3dd06465b47  ./src/thing-tanzaku.c
+6d84a9e850c72cebccc30dc403b712a6fac904d72f2825c41b051bcf61c5d0ac  ./src/thing-tanzaku.c
 1fdb82e00f50f784173c801f9a70d417c81a85069bcc1a44e4c4ff59fb5d29b5  ./src/things.c
 8f89005c89ba9b57d809adc6eabb8d0d556d4fc81768095c3d255ede3dcf8925  ./src/tile.c
 f201afb8445f4bace176793d4fd2355ffbe314a475212b1d977f1ce26f396bed  ./src/tools.c
 ff5ac35771d7337b2a1cd184bc9e9e4d13bed45c918eb173dfe268fa36b3ed7f  ./src/touch.c
 2c6a618dae877ea979543d050d2073e40513237d6fcf93fd8cbd3450bbf3fbaa  ./src/tray.c
-74d934f9d73503044537d6f70d2f08825e162947fe4490a6386c8a842f798641  ./src/user.c
-e41ad771d7d25b0ea535feaca99ac3964f9fc2a1fafd87839690eb34a4a8d7f8  ./src/wm.c
+7c4208cf3812f0511660cb494a74adc53d7ea964666a10588d1f60c481c07cb9  ./src/user.c
+36a8a711b803cb0c37f53c023bc116b4f6aeecf211afce42efd050ca937439e3  ./src/wm.c
 ea6458ffcfefc48a0f788ed8f78586020c38a463956c35d1b087abe98ac607b7  ./src/wstrans.c
 0683981758b875a8641033808f91c6b5f1606e454cd6f00b20c3d1e4ad49069e  ./src/wstrans.glsl
 7bd49f4d4012ce47fb7201fbc44e6ce9ed508a50b4f7307cc7080b2841829dac  ./tests/calc-test.c
@@ -452,7 +454,7 @@ ea6458ffcfefc48a0f788ed8f78586020c38a463956c35d1b087abe98ac607b7  ./src/wstrans.
 bfb064a4b74304115be256331a01ff82ab514af46edc5204adb052a7d3567af2  ./tests/redronin/film-host.sh
 673b11f73fc7caa47a195a965523a0a257510407b75130239e51f83c6ef57462  ./tests/redronin/greeter.sh
 d1ae4f7cc5e4dc1be18f1c3ac2148b4ac3e89868dd1c0a86e9602bd67cb70e62  ./tests/redronin/gtk_contrast.py
-523e9b5af33e55fdfd07decf03935564bbb718cfd77e118ff60dd9fb6e1977ab  ./tests/redronin/headless.sh
+cbaf083e69d1d018cda090935521f01dd75019165e68c68d177327321174524e  ./tests/redronin/headless.sh
 2ec6649002542f2d97293ad467ecd6d28139700adf09b41f0b3ba2e6eae85fc9  ./tests/redronin/layershell.sh
 82070a6bf8fdf7d4e7058ad30720914f66979b8288f2056dddea39f763240714  ./tests/redronin/mock-bus.conf
 15ff0c7d1d45982c879f4b3da13ca782dd7921b3ac6ea01fce79622cc648a3be  ./tests/redronin/mock-netbt.c
@@ -460,8 +462,10 @@ b08c26f47b676a23a785806872e0ee95ef9eeaaa50cb51b0b2563f5b0517c716  ./tests/redron
 8cd22f1011564f34a4dc0c54eb06ce4919e4eb45a8df0fb3c3829c38543a61b5  ./tests/redronin/sound-post.sh
 1af8057a810fb9b371572f77af6206f5251f43eb23239f4c9f0be419ec36c732  ./tests/redronin/sounds.sh
 b130479c537a6239e4b95a20f844c16e411c6fe1f9b50932acbc576182f6d998  ./tests/redronin/spectrogram.py
-494f44c80fcd6c88d38db8a77073e1acea12a1b03c8ef329bfc193ad69dec2cf  ./tests/redronin/tile-client.c
+8a123528d5d25673bf02addef7cd03f0460dd7005a17553577fa1b972eaed78f  ./tests/redronin/tile-client.c
 92121207d2ea30093384df0dc493c9bd0072f5f293d34336746de23d904634e2  ./tests/redronin/tools-2d.sh
+ff40dbd645124f40a254d7761778ca1d4214e48e99d251dd30460807de42d0f6  ./tests/redronin/x11-dialog-client.c
+6d6f941be2083e71b1065d1ec6a333fa670c6a8cc6222da665fa4bd7a07a80b2  ./tests/redronin/x11-dialogs.sh
 33d1303a4281d3af2c46e60cafb65eb789e077c363c3bb85996f6314b4a7c839  ./tests/sfx-render.c
 1d648a51bf6e72d1e5444a2b9b85e23fb8e329b9c9f7431609247a1599181938  ./tests/shelf-test.c
 9d6ac0e985030a7b194e748141695e5100a1580c59112cd6cd195dd83c6cac6f  ./tests/sysbus-test.c

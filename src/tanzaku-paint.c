@@ -446,6 +446,7 @@ struct kept {
 	int colour, pw, ph;
 	double scale, k;
 	const struct tz_dye *dye;
+	unsigned gen;   /* tz_palette_gen when it was made */
 	cairo_surface_t *s;
 	unsigned used;
 };
@@ -459,7 +460,8 @@ static cairo_surface_t *kept_find(struct kept *list, const struct tz_strip *s, d
 	int oldest = 0;
 	for (int i = 0; i < KEPT; i++) {
 		if (list[i].s && list[i].id == s->id && list[i].colour == s->colour && list[i].pw == pw
-			&& list[i].ph == ph && list[i].scale == scale && list[i].k == k && list[i].dye == d) {
+			&& list[i].ph == ph && list[i].scale == scale && list[i].k == k && list[i].dye == d
+			&& list[i].gen == tz_palette_gen()) {
 			list[i].used = ++g_turn;
 			return list[i].s;
 		}
@@ -478,7 +480,7 @@ static void kept_put(struct kept *list, int slot, const struct tz_strip *s, doub
 		cairo_surface_destroy(list[slot].s);
 	}
 	list[slot] = (struct kept){ .id = s->id, .colour = s->colour, .pw = pw, .ph = ph, .scale = scale,
-		.k = k, .dye = tz_palette(s->colour), .s = surf, .used = ++g_turn };
+		.k = k, .dye = tz_palette(s->colour), .gen = tz_palette_gen(), .s = surf, .used = ++g_turn };
 }
 
 static cairo_surface_t *body(const struct tz_strip *s, double k, double scale)

@@ -559,7 +559,7 @@ desk-ctl do layout master >/dev/null; settle 2
 # rules: sent to stack 4 silently; floated, sized and centred
 foot -T sent >/dev/null 2>&1 &
 wait_windows 4; settle 3
-jw sent | grep -q '"workspace":4,' && jw sent | grep -q '"hidden":true' && q | grep -q '^{"workspace":1,' \
+jw sent | grep -q '"workspace":4,' && jw sent | grep -q '"hidden":true' && q | grep -q '^{"theme":"[^"]*","workspace":1,' \
 	&& pass "rule: sent to stack 4, the desk staying on 1" || fail "rule workspace: $(jw sent)"
 desk-ctl do workspace 4 >/dev/null; settle 3
 s=$(jw sent)

@@ -105,6 +105,7 @@ static struct {
 	struct wlr_scene_buffer *holder;
 	struct desk_buf *holder_pic;
 	double hx, hy, hk;               /* the box's top left, and the scale it was made at */
+	unsigned h_gen;                  /* tz_palette_gen the box was made in */
 	int hox, hoy;
 	/* writing */
 	struct strip *edit;
@@ -393,9 +394,11 @@ static void holder_show(void)
 	double k = kpt(), hx, hy;
 	holder_place(&hx, &hy);
 	double sc = o && o->scale > 0.5 ? o->scale : 1.0;
-	if (T.holder_pic && fabs(k - T.hk) < 1e-6 && hx == T.hx && hy == T.hy) {
+	if (T.holder_pic && fabs(k - T.hk) < 1e-6 && hx == T.hx && hy == T.hy
+		&& T.h_gen == tz_palette_gen()) {
 		return;
 	}
+	T.h_gen = tz_palette_gen();   /* (the strips in the box are in the dyes too) */
 	int ox, oy, pw, ph;
 	cairo_surface_t *s = tz_holder_picture(k, sc, -1, &ox, &oy, &pw, &ph);
 	struct desk_buf *nb = buf_of(s);

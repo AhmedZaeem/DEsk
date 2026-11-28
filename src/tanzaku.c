@@ -40,10 +40,18 @@ const struct tz_dye *tz_palette(int colour)
 	return &g_dyes[colour];
 }
 
+static unsigned g_palette_gen;
+
+unsigned tz_palette_gen(void)
+{
+	return g_palette_gen;
+}
+
 void tz_palette_set(const struct tz_dye *dyes)
 {
 	/* copied: a theme may hand over an array of its own that does not last */
 	static struct tz_dye theirs[TZ_COLOURS];
+	g_palette_gen++;   /* (pictures kept in the old dyes are not taken for the new: tz_palette_gen) */
 	if (dyes) {
 		memcpy(theirs, dyes, sizeof theirs);
 		g_dyes = theirs;

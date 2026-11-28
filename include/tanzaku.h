@@ -65,6 +65,9 @@ struct tz_dye {
 const struct tz_dye *tz_palette(int colour);
 /* A theme's own dyes, TZ_COLOURS of them (NULL: Ronin Night's again). */
 void tz_palette_set(const struct tz_dye *dyes);
+/* Changes with every tz_palette_set: a picture kept in the dyes of another is not reused (the
+ * dyes are copied into the one array, so their address does not tell one set from another). */
+unsigned tz_palette_gen(void);
 const char *tz_colour_name(int colour);
 /* "indigo", "persimmon", "green", "rose", "cream" (and "ai", "kaki"...): -1 if none. */
 int tz_colour_parse(const char *s);

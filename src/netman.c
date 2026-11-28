@@ -9,14 +9,18 @@
 #include "netman.h"
 #include "sysbus.h"
 
+#include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/eventfd.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <wayland-server-core.h>
@@ -33,6 +37,7 @@
 #define NM_SETTINGS_PATH NM_PATH "/Settings"
 #define NM_SETTINGS NM ".Settings"
 #define NM_CONN NM ".Settings.Connection"
+#define NM_ACTIVE NM ".Connection.Active"
 #define PROPS "org.freedesktop.DBus.Properties"
 
 #define CALL_USEC (8ull * 1000000ull)
@@ -40,6 +45,9 @@
 #define WATCH_S 8.0
 /* and never more often than this, however much NetworkManager says */
 #define SETTLE_S 0.4
+/* rr/console2: the VPN tag is on the cabinet whether a drawer is out or not, so its picture is
+ * made again whenever NetworkManager says anything (settled), and at least this often */
+#define VPN_POLL_S 15.0
 
 struct sd_bus *desk_sysbus_open(void)
 {
@@ -48,10 +56,10 @@ struct sd_bus *desk_sysbus_open(void)
 	return desk_sysbus_connect(&bus, false) < 0 ? NULL : bus;
 }
 
-enum cmd_kind { CMD_SCAN = 1, CMD_CONNECT, CMD_FORGET, CMD_DISCONNECT };
+enum cmd_kind { CMD_SCAN = 1, CMD_CONNECT, CMD_FORGET, CMD_DISCONNECT, CMD_VPN_UP, CMD_VPN_DOWN };
 struct cmd {
 	enum cmd_kind kind;
-	char ssid[64];
+	char ssid[64];     /* (CMD_VPN_*: the profile's uuid) */
 	char psk[128];
 	bool has_psk;
 };
@@ -61,6 +69,19 @@ struct ap_where {
 	char ssid[64];
 	char ap[128];
 	char conn[128];    /* the saved connection, or "" */
+};
+
+/* rr/console2: a VPN profile the thread knows -- remembered (uuid, kind, name), and where it is
+ * on the bus now: its profile, and its active connection while it is up */
+struct vpn_known {
+	char uuid[40];
+	char id[64];
+	bool wireguard;
+	char conn[128];
+	char active[128];
+	uint32_t state;    /* NM_ACTIVE_CONNECTION_STATE_*, while active[0] */
+	unsigned seen;     /* when it was last seen up, in g.vpn_clock's ticks: the least recent
+	                    * is the one forgotten to make room */
 };
 
 static struct {
@@ -86,6 +107,12 @@ static struct {
 	struct nm_state st;
 	double scan_until, busy_until;
 	char busy_ssid[64];
+	/* rr/console2: the VPN profiles */
+	struct vpn_known vpn[NM_VPNS_MAX];
+	int nvpn;
+	bool vpn_loaded, vpn_dirty;
+	double vpn_last;
+	unsigned vpn_clock;
 } g = { .mu = PTHREAD_MUTEX_INITIALIZER, .wake_fd = -1, .tell_fd = -1 };
 
 static double now_s(void)
@@ -318,6 +345,38 @@ static int list_paths(const char *path, const char *iface, const char *method,
 	return n;
 }
 
+/* a property that is an ao: up to max of its paths */
+static int get_paths(const char *path, const char *iface, const char *name, char (*out)[128],
+	int max)
+{
+	sd_bus_error err = SD_BUS_ERROR_NULL;
+	sd_bus_message *reply = NULL;
+	int n = 0;
+	if (sd_bus_get_property(g.bus, NM, path, iface, name, &err, &reply, "ao") >= 0
+		&& sd_bus_message_enter_container(reply, 'a', "o") >= 0) {
+		const char *o;
+		while (n < max && sd_bus_message_read(reply, "o", &o) > 0) {
+			snprintf(out[n++], 128, "%s", o);
+		}
+	}
+	sd_bus_error_free(&err);
+	sd_bus_message_unref(reply);
+	return n;
+}
+
+static bool get_str(const char *path, const char *iface, const char *name, char *out, size_t n)
+{
+	sd_bus_error err = SD_BUS_ERROR_NULL;
+	char *v = NULL;
+	int r = sd_bus_get_property_string(g.bus, NM, path, iface, name, &err, &v);
+	sd_bus_error_free(&err);
+	if (r >= 0 && v) {
+		snprintf(out, n, "%s", v);
+	}
+	free(v);
+	return r >= 0;
+}
+
 static int ap_order(const void *a, const void *b)
 {
 	const struct nm_ap *x = a, *y = b;
@@ -363,10 +422,13 @@ static void refresh(void)
 	char active[128] = "";
 	get_path(g.dev, NM_WIFI, "ActiveAccessPoint", active, sizeof active);
 
-	/* the saved ones, by SSID */
+	/* the saved ones, by SSID. rr/console2: only the profiles NetworkManager says this
+	 * wireless device could use (its AvailableConnections) are read for their SSID -- never
+	 * every profile there is (Settings.ListConnections), which would read the settings of a
+	 * VPN's profile too, and nothing of a VPN's is read here but its name */
 	static char conns[64][128];
 	char conn_ssid[64][64];
-	int nc = list_paths(NM_SETTINGS_PATH, NM_SETTINGS, "ListConnections", conns, 64);
+	int nc = get_paths(g.dev, NM_DEV, "AvailableConnections", conns, 64);
 	for (int i = 0; i < nc; i++) {
 		saved_ssid(conns[i], conn_ssid[i], sizeof conn_ssid[i]);
 	}
@@ -460,6 +522,347 @@ static void refresh(void)
 	st->busy = joining || (g.busy_ssid[0] && now < g.busy_until);
 	snprintf(st->joining, sizeof st->joining, "%s", g.busy_ssid);
 	publish();
+}
+
+/* ---- rr/console2: the VPN profiles ---------------------------------------------------------
+ *
+ * What NetworkManager says of a VPN without being asked for its settings: an active connection's
+ * Id, Uuid, Type and State. One seen up is remembered by uuid, kind and name, one a line,
+ * "uuid<TAB>vpn|wireguard<TAB>name", in $XDG_STATE_HOME/desk/vpn-profiles (0600); one
+ * remembered is offered while NetworkManager has a profile with its uuid. Nothing is logged of
+ * any of it but how many there are. */
+
+static bool vpn_file(char *out, size_t n)
+{
+	const char *st = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+	int k = st && *st ? snprintf(out, n, "%s/desk/vpn-profiles", st)
+		: home && *home ? snprintf(out, n, "%s/.local/state/desk/vpn-profiles", home) : -1;
+	return k > 0 && (size_t)k < n;
+}
+
+static bool uuid_ok(const char *u)
+{
+	size_t n = strlen(u);
+	if (n < 8 || n > 36) {
+		return false;
+	}
+	for (size_t i = 0; i < n; i++) {
+		if (!isxdigit((unsigned char)u[i]) && u[i] != '-') {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* a name as it may be shown and kept: no tab, no line, nothing that moves the pen */
+static void clean_name(char *s)
+{
+	for (; *s; s++) {
+		if ((unsigned char)*s < 0x20 || *s == 0x7f) {
+			*s = ' ';
+		}
+	}
+}
+
+static void vpn_load(void)
+{
+	g.vpn_loaded = true;
+	g.nvpn = 0;
+	char path[1024];
+	if (!vpn_file(path, sizeof path)) {
+		return;
+	}
+	FILE *f = fopen(path, "r");
+	if (!f) {
+		return;
+	}
+	char line[256];
+	while (g.nvpn < NM_VPNS_MAX && fgets(line, sizeof line, f)) {
+		line[strcspn(line, "\n")] = '\0';
+		char *t1 = strchr(line, '\t');
+		char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+		if (!t2) {
+			continue;
+		}
+		*t1 = *t2 = '\0';
+		if (!uuid_ok(line) || (strcmp(t1 + 1, "vpn") && strcmp(t1 + 1, "wireguard"))) {
+			continue;
+		}
+		bool dup = false;
+		for (int i = 0; i < g.nvpn && !dup; i++) {
+			dup = !strcmp(g.vpn[i].uuid, line);
+		}
+		if (dup) {
+			continue;   /* (a file edited by hand: the first line for a uuid is the one) */
+		}
+		struct vpn_known *v = &g.vpn[g.nvpn++];
+		memset(v, 0, sizeof *v);
+		snprintf(v->uuid, sizeof v->uuid, "%s", line);
+		snprintf(v->id, sizeof v->id, "%s", t2 + 1);
+		clean_name(v->id);
+		v->wireguard = !strcmp(t1 + 1, "wireguard");
+		v->seen = ++g.vpn_clock;   /* (kept least recent first) */
+	}
+	fclose(f);
+}
+
+static int vpn_seen_order(const void *a, const void *b)
+{
+	const struct vpn_known *x = a, *y = b;
+	return x->seen < y->seen ? -1 : x->seen > y->seen;
+}
+
+/* the folder the file goes in: made if it is not there (its parent must be), and used only if
+ * it is a real folder of this user's, not a link, and nobody else may write in it */
+static bool vpn_dir_ok(const char *dir)
+{
+	struct stat sb;
+	if (lstat(dir, &sb) < 0) {
+		if (errno != ENOENT || mkdir(dir, 0700) < 0 || lstat(dir, &sb) < 0) {
+			return false;
+		}
+	}
+	return S_ISDIR(sb.st_mode) && sb.st_uid == getuid() && !(sb.st_mode & 022);
+}
+
+static void vpn_save(void)
+{
+	char path[1024], tmp[1100], dir[1024];
+	if (!vpn_file(path, sizeof path)) {
+		return;
+	}
+	snprintf(dir, sizeof dir, "%s", path);
+	char *slash = strrchr(dir, '/');
+	if (!slash || slash == dir) {
+		return;
+	}
+	*slash = '\0';
+	if (!vpn_dir_ok(dir)) {
+		wlr_log(WLR_INFO, "netman: the VPN profiles are not kept: no folder of the user's for them");
+		return;
+	}
+	snprintf(tmp, sizeof tmp, "%s.part", path);
+	unlink(tmp);   /* (one left by a save that died part way) */
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+	if (!f) {
+		if (fd >= 0) {
+			close(fd);
+			unlink(tmp);
+		}
+		return;
+	}
+	/* least recently seen first, as vpn_load reads them back */
+	struct vpn_known by[NM_VPNS_MAX];
+	memcpy(by, g.vpn, sizeof by[0] * (size_t)g.nvpn);
+	qsort(by, (size_t)g.nvpn, sizeof by[0], vpn_seen_order);
+	for (int i = 0; i < g.nvpn; i++) {
+		fprintf(f, "%s\t%s\t%s\n", by[i].uuid, by[i].wireguard ? "wireguard" : "vpn", by[i].id);
+	}
+	bool ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
+	ok = fclose(f) == 0 && ok;
+	if (!ok || rename(tmp, path) < 0) {
+		unlink(tmp);
+		return;
+	}
+	int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dfd >= 0) {
+		fsync(dfd);
+		close(dfd);
+	}
+}
+
+static int vpn_order(const void *a, const void *b)
+{
+	const struct nm_vpn *x = a, *y = b;
+	int c = strcasecmp(x->id, y->id);
+	return c ? c : strcmp(x->uuid, y->uuid);
+}
+
+static void refresh_vpn(void)
+{
+	if (!g.vpn_loaded) {
+		vpn_load();
+	}
+	for (int i = 0; i < g.nvpn; i++) {
+		g.vpn[i].conn[0] = g.vpn[i].active[0] = '\0';
+		g.vpn[i].state = 0;
+	}
+	bool learnt = false;
+	/* the active ones: each says what it is */
+	char act[32][128];
+	int na = get_paths(NM_PATH, NM, "ActiveConnections", act, 32);
+	for (int i = 0; i < na; i++) {
+		char type[32] = "", uuid[40] = "", id[64] = "", conn[128] = "";
+		bool is_vpn = false;
+		uint32_t state = 0;
+		if (!get_str(act[i], NM_ACTIVE, "Type", type, sizeof type)) {
+			continue;
+		}
+		get_bool(act[i], NM_ACTIVE, "Vpn", &is_vpn);
+		bool wg = !strcmp(type, "wireguard");
+		if (!wg && !is_vpn && strcmp(type, "vpn")) {
+			continue;   /* not a VPN: nothing more of it is read */
+		}
+		if (!get_str(act[i], NM_ACTIVE, "Uuid", uuid, sizeof uuid) || !uuid_ok(uuid)) {
+			continue;
+		}
+		get_str(act[i], NM_ACTIVE, "Id", id, sizeof id);
+		clean_name(id);
+		get_u32(act[i], NM_ACTIVE, "State", &state);
+		get_path(act[i], NM_ACTIVE, "Connection", conn, sizeof conn);
+		int k = 0;
+		while (k < g.nvpn && strcmp(g.vpn[k].uuid, uuid)) {
+			k++;
+		}
+		if (k == g.nvpn) {
+			if (g.nvpn == NM_VPNS_MAX) {
+				/* full: the one seen up least lately goes -- never one that is up now (seen
+				 * this time round), and if every one is, this one is not remembered */
+				int old = -1;
+				for (int j = 0; j < g.nvpn; j++) {
+					if (!g.vpn[j].active[0] && (old < 0 || g.vpn[j].seen < g.vpn[old].seen)) {
+						old = j;
+					}
+				}
+				if (old < 0) {
+					continue;
+				}
+				k = old;
+			} else {
+				g.nvpn++;
+			}
+			memset(&g.vpn[k], 0, sizeof g.vpn[k]);
+			snprintf(g.vpn[k].uuid, sizeof g.vpn[k].uuid, "%s", uuid);
+			learnt = true;
+		}
+		struct vpn_known *v = &g.vpn[k];
+		if (id[0] && strcmp(v->id, id)) {
+			snprintf(v->id, sizeof v->id, "%s", id);
+			learnt = true;
+		}
+		if (v->wireguard != wg) {
+			v->wireguard = wg;
+			learnt = true;
+		}
+		snprintf(v->active, sizeof v->active, "%s", act[i]);
+		snprintf(v->conn, sizeof v->conn, "%s", conn);
+		v->state = state;
+		v->seen = ++g.vpn_clock;
+	}
+	if (learnt) {
+		vpn_save();
+	}
+	/* the rest: is the profile still there? */
+	for (int i = 0; i < g.nvpn; i++) {
+		struct vpn_known *v = &g.vpn[i];
+		if (v->conn[0]) {
+			continue;
+		}
+		sd_bus_error err = SD_BUS_ERROR_NULL;
+		sd_bus_message *reply = NULL;
+		const char *o = NULL;
+		if (sd_bus_call_method(g.bus, NM, NM_SETTINGS_PATH, NM_SETTINGS, "GetConnectionByUuid",
+				&err, &reply, "s", v->uuid) >= 0 && sd_bus_message_read(reply, "o", &o) >= 0
+			&& o) {
+			snprintf(v->conn, sizeof v->conn, "%s", o);
+		}
+		sd_bus_error_free(&err);
+		sd_bus_message_unref(reply);
+	}
+	struct nm_state *st = &g.st;
+	int before = st->nvpn;
+	st->nvpn = 0;
+	for (int i = 0; i < g.nvpn && st->nvpn < NM_VPNS_MAX; i++) {
+		const struct vpn_known *v = &g.vpn[i];
+		if (!v->conn[0]) {
+			continue;   /* no such profile (now): not offered */
+		}
+		struct nm_vpn *o = &st->vpn[st->nvpn++];
+		memset(o, 0, sizeof *o);
+		snprintf(o->id, sizeof o->id, "%s", v->id[0] ? v->id : "VPN");
+		snprintf(o->uuid, sizeof o->uuid, "%s", v->uuid);
+		o->wireguard = v->wireguard;
+		/* NM_ACTIVE_CONNECTION_STATE_ACTIVATING 1, ACTIVATED 2, DEACTIVATING 3 */
+		o->active = v->active[0] && v->state == 2;
+		o->busy = v->active[0] && (v->state == 1 || v->state == 3);
+	}
+	qsort(st->vpn, st->nvpn, sizeof st->vpn[0], vpn_order);
+	if (st->nvpn != before) {
+		wlr_log(WLR_INFO, "netman: %d VPN profile%s to offer", st->nvpn, st->nvpn == 1 ? "" : "s");
+	}
+	g.vpn_last = now_s();
+	g.vpn_dirty = false;
+}
+
+/* what the VPN tag would show, to tell when it has changed */
+static unsigned vpn_sig(void)
+{
+	unsigned h = 2166136261u ^ (unsigned)g.st.nvpn;
+	for (int i = 0; i < g.st.nvpn; i++) {
+		const struct nm_vpn *v = &g.st.vpn[i];
+		for (const char *p = v->uuid; *p; p++) {
+			h = (h ^ (unsigned char)*p) * 16777619u;
+		}
+		for (const char *p = v->id; *p; p++) {
+			h = (h ^ (unsigned char)*p) * 16777619u;
+		}
+		h = (h ^ (v->active ? 1u : 0u) ^ (v->busy ? 2u : 0u)) * 16777619u;
+	}
+	for (const char *p = g.st.vpn_said; *p; p++) {
+		h = (h ^ (unsigned char)*p) * 16777619u;
+	}
+	return h;
+}
+
+static const struct vpn_known *vpn_of(const char *uuid)
+{
+	for (int i = 0; i < g.nvpn; i++) {
+		if (!strcmp(g.vpn[i].uuid, uuid)) {
+			return &g.vpn[i];
+		}
+	}
+	return NULL;
+}
+
+static void do_vpn(const struct cmd *c)
+{
+	const struct vpn_known *v = vpn_of(c->ssid);
+	if (!v || !v->conn[0]) {
+		g.st.vpn_refused++;
+		snprintf(g.st.vpn_said, sizeof g.st.vpn_said, "%s", "that VPN is not there now");
+		return;
+	}
+	sd_bus_error err = SD_BUS_ERROR_NULL;
+	int r = 0;
+	if (c->kind == CMD_VPN_UP) {
+		if (v->active[0]) {
+			return;   /* up already, or on its way */
+		}
+		/* the profile as it is saved, NetworkManager choosing the device it goes over */
+		r = sd_bus_call_method(g.bus, NM, NM_PATH, NM, "ActivateConnection", &err, NULL, "ooo",
+			v->conn, "/", "/");
+	} else {
+		if (!v->active[0]) {
+			return;
+		}
+		r = sd_bus_call_method(g.bus, NM, NM_PATH, NM, "DeactivateConnection", &err, NULL, "o",
+			v->active);
+	}
+	const char *what = c->kind == CMD_VPN_UP ? "could not bring the VPN up"
+		: "could not take the VPN down";
+	if (r < 0) {
+		wlr_log(WLR_ERROR, "netman: %s: %s", what, err.message ? err.message : strerror(-r));
+		g.st.vpn_refused++;
+		snprintf(g.st.vpn_said, sizeof g.st.vpn_said, "%s", c->kind == CMD_VPN_UP
+			? (err.name && strstr(err.name, "NoSecrets") ? "it needs its password: settings"
+				: "could not bring it up") : "could not take it down");
+	} else {
+		wlr_log(WLR_INFO, "netman: a VPN asked %s", c->kind == CMD_VPN_UP ? "up" : "down");
+		g.st.vpn_said[0] = '\0';
+	}
+	sd_bus_error_free(&err);
+	g.vpn_dirty = true;
 }
 
 /* ---- doing what it is asked ---------------------------------------------------------------- */
@@ -577,6 +980,10 @@ static void run(struct cmd *c)
 		}
 		break;
 	}
+	case CMD_VPN_UP:
+	case CMD_VPN_DOWN:
+		do_vpn(c);
+		break;
 	case CMD_DISCONNECT:
 		if (g.dev[0]) {
 			r = sd_bus_call_method(g.bus, NM, g.dev, NM_DEV, "Disconnect", &err, NULL, "");
@@ -592,12 +999,40 @@ static void run(struct cmd *c)
 	g.dirty = true;
 }
 
-static int on_signal(sd_bus_message *m, void *data, sd_bus_error *err)
+static bool is_active_conns(sd_bus_message *m, const char *key, const char *sig, void *data)
 {
 	(void)m;
+	(void)sig;
+	if (!strcmp(key, "ActiveConnections")) {
+		*(bool *)data = true;
+	}
+	return false;   /* (passed over, whatever it is) */
+}
+
+/* Anything NetworkManager says makes the networks' picture stale; only what touches the
+ * active connections makes the VPNs' (an access point's strength changes every few seconds,
+ * and the 15 s look round covers the rest) */
+static int on_signal(sd_bus_message *m, void *data, sd_bus_error *err)
+{
 	(void)data;
 	(void)err;
 	g.dirty = true;
+	const char *iface = sd_bus_message_get_interface(m);
+	const char *member = sd_bus_message_get_member(m);
+	if (!iface || !member) {
+		return 0;
+	}
+	if (!strcmp(iface, NM_ACTIVE) && !strcmp(member, "StateChanged")) {
+		g.vpn_dirty = true;
+	} else if (!strcmp(iface, PROPS) && !strcmp(member, "PropertiesChanged")) {
+		const char *path = sd_bus_message_get_path(m), *of = NULL;
+		bool hit = false;
+		if (path && !strcmp(path, NM_PATH) && sd_bus_message_read(m, "s", &of) >= 0 && of
+			&& !strcmp(of, NM)) {
+			walk_asv(m, is_active_conns, &hit);
+		}
+		g.vpn_dirty |= hit;
+	}
 	return 0;
 }
 
@@ -633,6 +1068,7 @@ static void *thread_main(void *arg)
 		for (int i = 0; i < nt; i++) {
 			if (first) {
 				refresh();   /* where things are, before doing anything to them */
+				refresh_vpn();
 				first = false;
 			}
 			run(&todo[i]);
@@ -644,15 +1080,36 @@ static void *thread_main(void *arg)
 				&& now - last >= SETTLE_S)) {
 			refresh();
 			g.dirty = false;
-			first = false;
 			last = now_s();
 			now = last;
 		}
+		/* rr/console2: the VPN tag's picture, drawer or no drawer */
+		bool vpn_busy = false;
+		for (int i = 0; i < g.st.nvpn; i++) {
+			vpn_busy |= g.st.vpn[i].busy;
+		}
+		double vpn_every = vpn_busy ? 1.0 : VPN_POLL_S;
+		if (first || ((g.vpn_dirty || now - g.vpn_last > vpn_every)
+				&& now - g.vpn_last >= SETTLE_S)) {
+			unsigned had = vpn_sig();
+			refresh_vpn();
+			now = now_s();
+			if (vpn_sig() != had) {
+				publish();   /* (after the networks' own picture, if one was made just now) */
+			}
+		}
+		first = false;
 		int timeout = -1;
 		if (watch || busy) {
 			double next = g.dirty ? last + SETTLE_S : last + (busy ? 1.0 : WATCH_S);
 			timeout = (int)((next - now) * 1000.0) + 1;
 			timeout = timeout < 1 ? 1 : timeout;
+		}
+		{
+			double next = g.vpn_dirty ? g.vpn_last + SETTLE_S : g.vpn_last + vpn_every;
+			int t = (int)((next - now) * 1000.0) + 1;
+			t = t < 1 ? 1 : t;
+			timeout = timeout < 0 || t < timeout ? t : timeout;
 		}
 		struct pollfd pf[2] = {
 			{ .fd = sd_bus_get_fd(g.bus), .events = (short)sd_bus_get_events(g.bus) },
@@ -820,6 +1277,16 @@ void netman_disconnect(void)
 	queue(&c);
 }
 
+void netman_vpn_set(const char *uuid, bool up)
+{
+	if (!uuid || !*uuid) {
+		return;
+	}
+	struct cmd c = { .kind = up ? CMD_VPN_UP : CMD_VPN_DOWN };
+	snprintf(c.ssid, sizeof c.ssid, "%s", uuid);
+	queue(&c);
+}
+
 #else /* no libsystemd: the drawer says there is no NetworkManager to ask */
 
 struct sd_bus *desk_sysbus_open(void)
@@ -868,5 +1335,11 @@ void netman_forget(const char *ssid)
 
 void netman_disconnect(void)
 {
+}
+
+void netman_vpn_set(const char *uuid, bool up)
+{
+	(void)uuid;
+	(void)up;
 }
 #endif

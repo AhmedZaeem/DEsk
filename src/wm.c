@@ -1740,8 +1740,19 @@ struct desk_server {
 	 * A lever goes over in CC_LEVER_S with a settle at the end of its throw (cc_lever_at). A
 	 * drawer comes out to you along one curve, and the slot it left stays dark; what is in it
 	 * is netman.c's and bluez.c's, copied in as it changes (cab_fill). */
-	double cc_lever[2], cc_lever_from[2], cc_lever_start[2], cc_lever_to[2];
-	bool cc_lever_moving[2];
+	double cc_lever[3], cc_lever_from[3], cc_lever_start[3], cc_lever_to[3];
+	bool cc_lever_moving[3];
+	/* rr/console2: the VPN profiles NetworkManager has to offer (netman.c: names, uuids and
+	 * whether each is up -- nothing else of them), and the tag's wish after a press until
+	 * NetworkManager says it is so: 1 up, 0 down, -1 none */
+	struct nm_vpn cc_vpns[NM_VPNS_MAX];
+	int cc_nvpn;
+	char cc_vpn_said[96];
+	int cc_vpn_want;
+	double cc_vpn_want_until;
+	unsigned cc_vpn_refused, cc_vpn_refused_then;   /* NetworkManager's refusals: now, at the press */
+	bool cc_nm_present;
+	int cc_settings_opened;         /* for desk-ctl query: the full settings asked for */
 	/* (the tansu) each thing that shows a state by where it is -- the shoji, the block on the
 	 * string, the cord's knot, a seal seated -- where it is, from where, to where, since when
 	 * (cc_mv_step); and the soroban's three rows, the same way (cc_bead_step) */
@@ -1752,6 +1763,7 @@ struct desk_server {
 	int cc_bead_from[3], cc_bead_to[3], cc_bead_pend[3];
 	bool cc_bead_moving[3];
 	double cc_meters_at;            /* when the meters were last read for the soroban */
+	bool cc_meters_held;            /* desk-ctl cabinet hold-meters: the soroban not read (tests) */
 	int cc_mute_want;               /* the block laid on or taken off, before the mixer says: -1 */
 	int cc_lock_count, cc_sleep_count;   /* for desk-ctl query: LOCK and SLEEP pressed */
 	/* desk-ctl query's points to press each control at, found once for a layout (cc_query) */
@@ -9975,6 +9987,8 @@ static void console_state(const struct desk_server *server,
 	/* rr/console: where each tag is in its turn, and everything else that moves */
 	st->lever[0] = server->cc_lever[0];
 	st->lever[1] = server->cc_lever[1];
+	st->lever[2] = server->cc_lever[2];
+	st->vpn_shown = server->cc_nvpn > 0;
 	for (int i = 0; i < DESK_CC_COUNT; i++) {
 		st->mv[i] = server->cc_mv[i];
 	}
@@ -10080,6 +10094,8 @@ static int cc_paint_order(int k)
 
 /* rr/console (below) */
 static bool cc_lever_step(struct desk_server *server, int k, double now);
+static bool cc_vpn_up(const struct desk_server *server);
+static void cab_pull(struct desk_server *server, int which);
 static bool cc_mv_step(struct desk_server *server, double now, bool snap);
 static bool cc_bead_step(struct desk_server *server, double now, bool snap);
 static bool cab_step(struct desk_server *server, double now);
@@ -10263,7 +10279,8 @@ static void console_toggle(struct desk_server *server)
 	cab_put_away(server);
 	server->cc_lever[0] = server->cc_wifi ? 1.0 : 0.0;
 	server->cc_lever[1] = server->cc_bt ? 1.0 : 0.0;
-	server->cc_lever_moving[0] = server->cc_lever_moving[1] = false;
+	server->cc_lever[2] = cc_vpn_up(server) ? 1.0 : 0.0;
+	server->cc_lever_moving[0] = server->cc_lever_moving[1] = server->cc_lever_moving[2] = false;
 	double now = monotonic_sec();
 	double cur = server->cc_t;
 	server->cc_from = cur;
@@ -10611,6 +10628,7 @@ static int console_live_cb(void *data)
 	bool cab_going = cab_step(server, now);
 	bool levers = cc_lever_step(server, 0, now);
 	levers = cc_lever_step(server, 1, now) || levers;
+	levers = cc_lever_step(server, 2, now) || levers;
 	if (server->cc_mute_want >= 0 && server->cc_meters.muted == (server->cc_mute_want != 0)) {
 		server->cc_mute_want = -1;   /* the mixer has it now */
 	}
@@ -10895,6 +10913,31 @@ static void console_press(struct desk_server *server, int which)
 		break;
 	}
 	switch (which) {
+	case DESK_CC_VPN:
+		/* rr/console2: one VPN, the tag turns it on or off; more than one, they are in the
+		 * drawer, each by name */
+		if (server->cc_nvpn <= 0) {
+			return;   /* (no tag hangs there) */
+		}
+		if (server->cc_nvpn > 1) {
+			cab_pull(server, DESK_CAB_VPN);
+			return;
+		} else {
+			const struct nm_vpn *v = &server->cc_vpns[0];
+			bool up = !cc_vpn_up(server);
+			if (v->busy) {
+				snd_at(server, DESK_SND_KEY_PRESS, server->cursor->x, 0.35);
+				return;   /* on its way: let it get there */
+			}
+			server->cc_vpn_want = up ? 1 : 0;
+			server->cc_vpn_want_until = monotonic_sec() + 30.0;
+			server->cc_vpn_refused_then = server->cc_vpn_refused;
+			netman_vpn_set(v->uuid, up);
+			snd_at(server, up ? DESK_SND_CC_LEVER_UP : DESK_SND_CC_LEVER_DOWN, server->cursor->x,
+				1.0);
+			wlr_log(WLR_INFO, "console: the VPN tag turned %s", up ? "on" : "off");
+		}
+		break;
 	case DESK_CC_WIFI:
 	case DESK_CC_BT: {
 		bool wifi = which == DESK_CC_WIFI;
@@ -10967,7 +11010,8 @@ static void console_open_settings(struct desk_server *server, int which)
 	static const char *const DISPLAYS[] = { "network.cycles.wdisplays.desktop",
 		"nwg-displays.desktop", "xfce-display-settings.desktop",
 		"mate-display-properties.desktop", NULL };
-	const char *const *ids = which == DESK_CC_NET || which == DESK_CC_WIFI ? NETWORK
+	const char *const *ids = which == DESK_CC_NET || which == DESK_CC_WIFI
+			|| (which == DESK_CC_VPN && server->cc_nvpn > 0) ? NETWORK
 		: which == DESK_CC_BT ? BLUETOOTH : which == DESK_CC_VOL ? SOUND
 		: which == DESK_CC_DISPLAY ? DISPLAYS : NULL;
 	if (!ids) {
@@ -10981,7 +11025,9 @@ static void console_open_settings(struct desk_server *server, int which)
 	if (app) {
 		wlr_log(WLR_INFO, "console: %s, for the %s", app->id,
 			which == DESK_CC_BT ? "Bluetooth lever" : which == DESK_CC_VOL
-				? "volume knob" : which == DESK_CC_DISPLAY ? "screens" : "network");
+				? "volume knob" : which == DESK_CC_DISPLAY ? "screens"
+				: which == DESK_CC_VPN ? "VPN" : "network");
+		server->cc_settings_opened++;
 		desk_app_launch(app);
 	} else {
 		wlr_log(WLR_INFO, "console: nothing installed to show this in full");
@@ -11108,7 +11154,9 @@ static bool cc_mv_step(struct desk_server *server, double now, bool snap)
 #define CC_BEAD_HOLD_S 2.0
 static bool cc_bead_step(struct desk_server *server, double now, bool snap)
 {
-	if (snap || now - server->cc_meters_at >= 0.5) {
+	/* (held for a test that counts the frames of a cabinet standing still: a machine under load
+	 * moves the CPU row, and each slide is frames that are not a regression) */
+	if (snap || (!server->cc_meters_held && now - server->cc_meters_at >= 0.5)) {
 		double dt = snap ? 0.0 : now - server->cc_meters_at;
 		desk_meters_read(&server->cc_meters);
 		server->cc_meters_at = now;
@@ -11159,10 +11207,26 @@ static bool cc_bead_step(struct desk_server *server, double now, bool snap)
 	return going;
 }
 
+/* rr/console2: is the VPN tag turned to its red side -- the wish after a press, until
+ * NetworkManager has said so or the wish has run out; else whether any VPN is up */
+static bool cc_vpn_up(const struct desk_server *server)
+{
+	if (server->cc_vpn_want >= 0) {
+		return server->cc_vpn_want != 0;
+	}
+	for (int i = 0; i < server->cc_nvpn; i++) {
+		if (server->cc_vpns[i].active || server->cc_vpns[i].busy) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /* how far over lever k is now, and whether it has come to rest */
 static bool cc_lever_step(struct desk_server *server, int k, double now)
 {
-	double to = (k == 0 ? server->cc_wifi : server->cc_bt) ? 1.0 : 0.0;
+	double to = (k == 0 ? server->cc_wifi : k == 1 ? server->cc_bt : cc_vpn_up(server)) ? 1.0
+		: 0.0;
 	if (!server->cc_lever_moving[k] || server->cc_lever_to[k] != to) {
 		if (!server->cc_lever_moving[k] && fabs(server->cc_lever[k] - to) < 1e-6) {
 			return false;
@@ -11253,6 +11317,26 @@ static void cab_fill(struct desk_server *server)
 		} else {
 			snprintf(c->foot, sizeof c->foot, "%s", TR("asking NetworkManager"));
 		}
+	} else if (c->which == DESK_CAB_VPN) {
+		/* rr/console2: the VPN profiles, by name: pressed, one comes up or goes down */
+		c->radio = true;
+		c->present = server->cc_nm_present;
+		snprintf(c->foot, sizeof c->foot, "%s", server->cc_vpn_said[0] ? server->cc_vpn_said
+			: TR("Right-click or 設 for the profiles in full"));
+		for (int i = 0; i < server->cc_nvpn && c->n < DESK_CAB_ROWS; i++) {
+			const struct nm_vpn *v = &server->cc_vpns[i];
+			struct desk_cab_row *r = &c->row[c->n];
+			memset(r, 0, sizeof *r);
+			snprintf(server->cab_path[c->n], sizeof server->cab_path[c->n], "%s", v->uuid);
+			snprintf(r->name, sizeof r->name, "%s", v->id);
+			r->bars = -1;
+			r->battery = -1;
+			r->on = v->active;
+			r->busy = v->busy;
+			snprintf(r->note, sizeof r->note, "%s", v->busy ? TR("on its way")
+				: v->wireguard ? "WireGuard" : TR("VPN"));
+			c->n++;
+		}
 	} else if (c->which == DESK_CAB_BT) {
 		static struct bz_state st;
 		c->radio = server->cc_bt != 0;
@@ -11324,13 +11408,56 @@ static void cab_fill(struct desk_server *server)
 static void paint_console(struct desk_server *server);
 
 /* netman.c or bluez.c has a new picture */
+/* rr/console2: what NetworkManager last said of the VPN profiles, copied in; true if the tag
+ * (or the VPN drawer) would show something else now */
+static bool cc_vpn_take(struct desk_server *server)
+{
+	static struct nm_state st;
+	if (!netman_snapshot(&st)) {
+		return false;
+	}
+	bool was_up = cc_vpn_up(server);
+	bool changed = st.nvpn != server->cc_nvpn
+		|| memcmp(st.vpn, server->cc_vpns, sizeof st.vpn[0] * (size_t)st.nvpn) != 0
+		|| strcmp(st.vpn_said, server->cc_vpn_said) != 0;
+	server->cc_nvpn = st.nvpn;
+	server->cc_nm_present = st.present;
+	server->cc_vpn_refused = st.vpn_refused;
+	memcpy(server->cc_vpns, st.vpn, sizeof st.vpn);
+	snprintf(server->cc_vpn_said, sizeof server->cc_vpn_said, "%s", st.vpn_said);
+	if (server->cc_vpn_want >= 0) {
+		/* the wish lasts until NetworkManager agrees, refuses this press (not an old one), or
+		 * it runs out */
+		bool any = false, busy = false;
+		for (int i = 0; i < st.nvpn; i++) {
+			any |= st.vpn[i].active;
+			busy |= st.vpn[i].busy;
+		}
+		if ((!busy && any == (server->cc_vpn_want != 0))
+			|| st.vpn_refused != server->cc_vpn_refused_then
+			|| monotonic_sec() > server->cc_vpn_want_until) {
+			server->cc_vpn_want = -1;
+		}
+	}
+	return changed || was_up != cc_vpn_up(server);
+}
+
 static void cab_changed(void *data)
 {
 	struct desk_server *server = data;
-	if (server->cab.which == DESK_CAB_NONE) {
+	bool vpn = cc_vpn_take(server);
+	if (server->cab.which == DESK_CAB_NONE || (!vpn && server->cab.which == DESK_CAB_VPN)) {
+		if (vpn && console_up(server)) {
+			console_live(server, true);   /* the tag turns now */
+			paint_console(server);
+			server_schedule_frames(server);
+		}
 		return;
 	}
 	cab_fill(server);
+	if (vpn) {
+		console_live(server, true);
+	}
 	if (console_up(server)) {
 		paint_console(server);
 		server_schedule_frames(server);
@@ -11339,7 +11466,7 @@ static void cab_changed(void *data)
 
 static void cab_watch(int which, bool on)
 {
-	if (which == DESK_CAB_WIFI) {
+	if (which == DESK_CAB_WIFI || which == DESK_CAB_VPN) {
 		netman_watch(on);
 	} else if (which == DESK_CAB_BT) {
 		bluez_watch(on);
@@ -11381,7 +11508,7 @@ static void cab_pull(struct desk_server *server, int which)
 		cab_watch(which, true);
 		snd_at(server, DESK_SND_CC_LID_UP_STOP, server->cursor->x, 0.35);
 		wlr_log(WLR_INFO, "console: the %s drawer out", which == DESK_CAB_WIFI ? "Wi-Fi"
-			: "Bluetooth");
+			: which == DESK_CAB_VPN ? "VPN" : "Bluetooth");
 	}
 	server->cab_from = c->out;
 	server->cab_start = monotonic_sec();
@@ -11507,7 +11634,14 @@ static void cab_act(struct desk_server *server, int part, int row)
 			return;
 		}
 		c->focus = row;
-		if (wifi) {
+		if (c->which == DESK_CAB_VPN) {
+			/* rr/console2: up, or down; the wish shows on the tag at once */
+			bool up = !c->row[row].on;
+			netman_vpn_set(server->cab_path[row], up);
+			c->row[row].busy = true;
+			snprintf(c->row[row].note, sizeof c->row[row].note, "%s", TR("on its way"));
+			wlr_log(WLR_INFO, "console: a VPN asked %s from the drawer", up ? "up" : "down");
+		} else if (wifi) {
 			if (c->row[row].on) {
 				snprintf(c->foot, sizeof c->foot, "%s", TR("Joined; 忘 forgets it"));
 			} else {
@@ -11529,6 +11663,10 @@ static void cab_act(struct desk_server *server, int part, int row)
 		}
 		break;
 	case DESK_CAB_HIT_RESCAN:
+		if (c->which == DESK_CAB_VPN) {
+			console_open_settings(server, DESK_CC_VPN);   /* 設 */
+			return;
+		}
 		netman_rescan();
 		c->scanning = true;
 		break;
@@ -11565,7 +11703,8 @@ static bool cab_press(struct desk_server *server, uint32_t button)
 		if (part != DESK_CAB_HIT_NONE) {
 			if (button == BTN_RIGHT) {
 				console_open_settings(server, server->cab.which == DESK_CAB_WIFI
-					? DESK_CC_WIFI : DESK_CC_BT);
+					? DESK_CC_WIFI : server->cab.which == DESK_CAB_VPN ? DESK_CC_VPN
+					: DESK_CC_BT);
 				return true;
 			}
 			if (button != BTN_LEFT || part == DESK_CAB_HIT_BODY || part == DESK_CAB_HIT_SLIP) {
@@ -11812,7 +11951,8 @@ static void cab_paint(struct desk_server *server, unsigned room)
 
 /* desk-ctl do cabinet ...: the drawers driven for the tests, as a hand would drive them.
  *   cabinet click X Y [right]   the pointer there, and a button pressed and let go
- *   cabinet wifi | bt | shut    a drawer pulled out, or put back
+ *   cabinet wifi | bt | vpn | shut    a drawer pulled out, or put back
+ *   cabinet hold-meters on | off      the soroban's readings held still (idle-frames check)
  *   cabinet type TEXT           typed on the slip, as keys would type it
  *   cabinet enter | escape      those two keys */
 static bool cab_ctl(struct desk_server *server, const char *cmd)
@@ -11844,6 +11984,19 @@ static bool cab_ctl(struct desk_server *server, const char *cmd)
 	}
 	if (!strcmp(verb, "wifi") || !strcmp(verb, "bt")) {
 		cab_pull(server, !strcmp(verb, "wifi") ? DESK_CAB_WIFI : DESK_CAB_BT);
+		return true;
+	}
+	if (!strcmp(verb, "hold-meters")) {
+		/* for the idle-frames check: the soroban's readings stay where they are (on) */
+		server->cc_meters_held = !strcmp(rest, "on");
+		server->cc_meters_at = monotonic_sec();
+		return true;
+	}
+	if (!strcmp(verb, "vpn")) {
+		if (server->cc_nvpn <= 0) {
+			return false;   /* (no VPN profile: no drawer for one) */
+		}
+		cab_pull(server, DESK_CAB_VPN);
 		return true;
 	}
 	if (!strcmp(verb, "shut")) {
@@ -11884,7 +12037,7 @@ static void cc_query(struct desk_server *server, FILE *f)
 {
 	static const char *const NAME[DESK_CC_COUNT] = { "wifi", "bt", "vol", "bright", "soroban",
 		"battery", "net", "off", "boot", "out", "key", "screen", "lock", "sleep", "suspend", "air",
-		"save", "night", "display", "mute", "lid" };
+		"save", "night", "display", "mute", "lid", "vpn" };
 	static const char *const MODE[DESK_SCREENS_MODES] = { "extend", "mirror", "this", "other" };
 	int w = server->desk_w, h = server->desk_h;
 	struct desk_console_state st;
@@ -11894,7 +12047,8 @@ static void cc_query(struct desk_server *server, FILE *f)
 		"\"night\":%s,\"night_ok\":%s,\"air\":%s,\"save\":%s,\"save_ok\":%s,\"mode\":\"%s\","
 		"\"key\":%.2f,\"lid\":%.2f,\"locks\":%d,\"sleeps\":%d,\"knot\":%.2f,"
 		"\"beads\":[%d,%d,%d],\"mv\":{\"night\":%.2f,\"mute\":%.2f,\"air\":%.2f,"
-		"\"save\":%.2f}",
+		"\"save\":%.2f},\"vpn\":{\"shown\":%s,\"on\":%s,\"n\":%d,\"tag\":%.2f,"
+		"\"settings\":%d}",
 		console_up(server) && server->cc_t > 0.999 ? "true" : "false",
 		server->cc_wifi ? "true" : "false", server->cc_bt ? "true" : "false",
 		st.lever[0], st.lever[1], server->cc_vol, st.mixer ? "true" : "false",
@@ -11907,7 +12061,9 @@ static void cc_query(struct desk_server *server, FILE *f)
 			? MODE[server->screens_mode] : "?",
 		server->cc_key, server->cc_guard, server->cc_lock_count, server->cc_sleep_count,
 		st.mv[DESK_CC_NET], st.bead_to[0], st.bead_to[1], st.bead_to[2], st.mv[DESK_CC_NIGHT],
-		st.mv[DESK_CC_MUTE], st.mv[DESK_CC_AIR], st.mv[DESK_CC_SAVE]);
+		st.mv[DESK_CC_MUTE], st.mv[DESK_CC_AIR], st.mv[DESK_CC_SAVE],
+		st.vpn_shown ? "true" : "false", cc_vpn_up(server) ? "true" : "false", server->cc_nvpn,
+		st.lever[2], server->cc_settings_opened);
 	/* each control: the point of the hit map nearest the middle of all its points -- found once
 	 * for a size, a room and the lid's place, and kept (a scan of the screen is not for every
 	 * query) */
@@ -11962,8 +12118,8 @@ static void cc_query(struct desk_server *server, FILE *f)
 	fprintf(f, ",\"controls\":{");
 	bool first = true;
 	for (int i = 0; kept && i < DESK_CC_COUNT; i++) {
-		if (server->cc_q_x[i] < 0) {
-			continue;
+		if (server->cc_q_x[i] < 0 || (i == DESK_CC_VPN && !st.vpn_shown)) {
+			continue;   /* (rr/console2: no VPN tag hangs there without a VPN) */
 		}
 		fprintf(f, "%s\"%s\":[%d,%d]", first ? "" : ",", NAME[i], server->cc_q_x[i],
 			server->cc_q_y[i]);
@@ -11989,7 +12145,8 @@ static void cab_query(struct desk_server *server, FILE *f)
 	int w = server->desk_w, h = server->desk_h;
 	fprintf(f, ",\"cabinet\":{\"drawer\":\"%s\",\"out\":%.3f,\"present\":%s,\"radio\":%s,"
 		"\"slip\":%s,\"slip_kind\":\"%s\",\"code\":\"%s\",\"dots\":%d,\"foot\":",
-		c->which == DESK_CAB_WIFI ? "wifi" : c->which == DESK_CAB_BT ? "bt" : "",
+		c->which == DESK_CAB_WIFI ? "wifi" : c->which == DESK_CAB_BT ? "bt"
+			: c->which == DESK_CAB_VPN ? "vpn" : "",
 		c->out, c->present ? "true" : "false", c->radio ? "true" : "false",
 		c->slip ? "true" : "false", c->slip_kind == DESK_CAB_SLIP_SAME ? "same" : "key",
 		c->slip_kind == DESK_CAB_SLIP_SAME ? c->slip_code : "", c->slip_dots);
@@ -12065,8 +12222,10 @@ static void cab_start(struct desk_server *server)
 	bool nm = netman_start(loop, cab_changed, server);
 	bool bz = bluez_start(loop, cab_changed, server);
 	server->cab.focus = -1;
+	server->cc_vpn_want = -1;
 	server->cc_lever[0] = server->cc_wifi ? 1.0 : 0.0;
 	server->cc_lever[1] = server->cc_bt ? 1.0 : 0.0;
+	server->cc_lever[2] = 0.0;
 	/* (the bus sysbus.c really uses: a test's is ignored in a desktop session) */
 	const char *bus = desk_sysbus_address();
 	wlr_log(WLR_INFO, "console: the drawers ask %s and %s, on %s%s",

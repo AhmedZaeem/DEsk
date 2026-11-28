@@ -260,7 +260,7 @@ def urushi(name, coat_rough):
     geo = g.geometry()
     p = coords(g)
     t = g.smooth(g.noise(p, 6.0, detail=2.0), 0.30, 0.70, interp='LINEAR')
-    base = g.mix(t, (0.030, 0.021, 0.017), (0.050, 0.034, 0.026))   # (lit enough to read)
+    base = g.mix(t, (0.062, 0.044, 0.034), (0.100, 0.070, 0.053))   # (rr/console2: twice as light, to read)
     n = g.bump(g.noise(p, 22.0, detail=1.0), 0.04, 0.002)
     g.link(n, b.inputs['Normal'])
     finish(g, b, base, 0.36, geo, 0.55, 0.6)
@@ -284,7 +284,7 @@ def negoro(name):
     shu = g.mix(t, (0.236, 0.034, 0.018), (0.318, 0.052, 0.027))
     # (2026-11-27, the redesign: roiro black over the vermilion, the red
     # coming through where it has worn -- draw.c MID_CC_CHEEK)
-    roiro = g.mix(t, (0.034, 0.024, 0.019), (0.052, 0.036, 0.028))
+    roiro = g.mix(t, (0.054, 0.038, 0.030), (0.083, 0.058, 0.045))   # (rr/console2)
     base = g.mix(thru, roiro, shu)
     rough = g.math('ADD', 0.40, g.math('MULTIPLY', thru, 0.14))
     settle = g.settle(geo, 0.7)
@@ -304,7 +304,7 @@ def iron():
     p = coords(g)
     t = g.smooth(g.noise(p, 18.0, detail=2.0), 0.30, 0.70, interp='LINEAR')
     rust = g.smooth(g.noise(p, 3.1, detail=3.0), 0.55, 0.75)
-    base = g.mix(t, (0.120, 0.114, 0.106), (0.205, 0.196, 0.182))
+    base = g.mix(t, (0.120, 0.115, 0.108), (0.215, 0.205, 0.190))   # (rr/console2)
     base = g.mix(g.math('MULTIPLY', rust, 0.45), base, (0.160, 0.072, 0.034))
     rough = g.math('ADD', g.math('ADD', 0.30, g.math('MULTIPLY', t, 0.12)),
                    g.math('MULTIPLY', rust, 0.30))

@@ -1947,6 +1947,21 @@ else
 	i=0; while ! grep -q 'MOCK ready' "$mlog" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
 	grep -q 'MOCK ready' "$mlog" && pass "rr/console: stand-in NM and BlueZ on a private bus" \
 		|| fail "rr/console: the mock did not start: $(cat /out/mock-netbt.out)"
+	# rr/console2: a VPN profile remembered from before (seen up once: its uuid, kind and name),
+	# and a stand-in for nm-connection-editor, so the "open settings" way can be seen taken
+	vstate="$XDG_STATE_HOME/desk/vpn-profiles"
+	mkdir -p "$XDG_STATE_HOME/desk"
+	# (twice, as a file edited by hand might have it: it is one profile)
+	printf 'dd862e7a-7e57-4000-8000-000000000002\twireguard\tKanazawa Lab\n%s\n' \
+		'dd862e7a-7e57-4000-8000-000000000002	wireguard	Kanazawa Lab' > "$vstate"
+	# and a trap: a stale .part that is a link elsewhere must not be written through
+	rm -f /tmp/rr-vpn-victim; ln -sf /tmp/rr-vpn-victim "$vstate.part"
+	vapps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+	mkdir -p "$vapps"
+	printf '#!/bin/sh\necho "nm-connection-editor $*" >> /out/nmce-stub.log\n' > /tmp/rr-nmce-stub
+	chmod +x /tmp/rr-nmce-stub
+	printf '[Desktop Entry]\nType=Application\nName=Network Connections\nExec=/tmp/rr-nmce-stub\n' \
+		> "$vapps/nm-connection-editor.desktop"
 	DESK_TEST_NO_POWER=1 DESK_PROFILE=1 desk --headless --size 1920x1080 > /out/desk-console.log 2>&1 &
 	desk_pid=$!
 	i=0
@@ -1975,6 +1990,13 @@ else
 		|| fail "rr/console: the console did not come up"
 	settle 3
 	shot 21-console-open-1080
+	# rr/console2: no VPN profile on this NetworkManager (the remembered one is not there): no tag
+	vq() { q | grep -o '"vpn":{[^}]*}'; }
+	vq | grep -q '"shown":false,"on":false,"n":0' && ! q | grep -q '"controls":{[^}]*"vpn":\[' \
+		&& ! desk-ctl do cabinet vpn >/dev/null 2>&1 \
+		&& pass "rr/console2: no VPN profile: no VPN tag on the rail, no VPN drawer" \
+		|| fail "rr/console2: VPN with none: $(vq)"
+
 	desk-ctl do cabinet wifi >/dev/null && pass "rr/console: the Wi-Fi drawer pulls out" \
 		|| fail "rr/console: cabinet wifi refused"
 	settle 2
@@ -2047,7 +2069,8 @@ else
 	# new one (not the name it first looked up), and the drawer must look round again
 	kill "$mock_pid" 2>/dev/null; wait "$mock_pid" 2>/dev/null; settle 1
 	mlog2=/out/mock-netbt-2.log
-	"$mock" "$mlog2" > /out/mock-netbt-2.out 2>&1 &
+	# (rr/console2: this NetworkManager has one VPN profile, up)
+	MOCK_VPNS='Kurosawa Office:vpn:up' "$mock" "$mlog2" > /out/mock-netbt-2.out 2>&1 &
 	mock_pid=$!
 	i=0; while ! grep -q 'MOCK ready' "$mlog2" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
 	settle 2
@@ -2058,6 +2081,71 @@ else
 		&& pass "rr/console: after BlueZ restarts, the drawer looks round and its agent answers the new BlueZ" \
 		|| fail "rr/console: after a BlueZ restart: $(cat "$mlog2")"
 	desk-ctl do cabinet shut >/dev/null; settle 2
+
+	# ---- rr/console2: the VPN tag (隧道), against the stand-in NetworkManager's VPN profiles ----
+	vpt() { q | grep -o '"vpn":\[[0-9]*,[0-9]*\]' | head -n 1 | sed 's/.*\[\(.*\),\(.*\)\]/\1 \2/'; }
+	i=0; while ! vq | grep -q '"shown":true' && [ $i -lt 40 ]; do sleep 0.5; i=$((i + 1)); done
+	vq | grep -q '"shown":true,"on":true,"n":1' && vpt | grep -q '^[0-9]* [0-9]*$' \
+		&& pass "rr/console2: one VPN profile, up: the 隧道 tag hangs on the rail, red side out" \
+		|| fail "rr/console2: VPN tag with one up: $(vq)"
+	grep -q 'Kurosawa Office' "$vstate" && grep -q '^d36a0436-7e57-4000-8000-000000000001	vpn	' "$vstate" \
+		&& pass "rr/console2: a VPN seen up is remembered by uuid, kind and name" \
+		|| fail "rr/console2: remembered: $(cat "$vstate")"
+	[ ! -e /tmp/rr-vpn-victim ] && [ -f "$vstate" ] && [ ! -L "$vstate" ] && [ ! -e "$vstate.part" ] \
+		&& [ "$(stat -c %a "$vstate")" = 600 ] && [ "$(grep -c Kanazawa "$vstate")" -eq 1 ] \
+		&& pass "rr/console2: the profiles file written safely: 0600, not through a linked .part, one line a uuid" \
+		|| fail "rr/console2: vpn-profiles write: $(ls -l "$vstate"* /tmp/rr-vpn-victim 2>&1 | tr '\n' ' ')"
+	shot 29-vpn-tag-1080
+	desk-ctl do "cabinet click $(vpt)" >/dev/null; settle 2
+	grep -q 'NM DeactivateConnection vpn=Kurosawa Office' "$mlog2" && vq | grep -q '"on":false' \
+		&& vq | grep -q '"tag":0.00' && pass "rr/console2: one VPN: the tag turned to the wood takes it down (DeactivateConnection)" \
+		|| fail "rr/console2: VPN down: $(vq) / $(grep 'NM .*vpn=' "$mlog2")"
+	desk-ctl do "cabinet click $(vpt)" >/dev/null; settle 2
+	grep -q 'NM ActivateConnection vpn=Kurosawa Office device=/' "$mlog2" && vq | grep -q '"on":true' \
+		&& pass "rr/console2: and turned back brings it up (ActivateConnection on the saved profile)" \
+		|| fail "rr/console2: VPN up: $(vq) / $(grep 'NM .*vpn=' "$mlog2")"
+	cab | grep -q '"drawer":""' && pass "rr/console2: one VPN: no drawer, the tag is the switch" \
+		|| fail "rr/console2: a drawer came out for one VPN: $(cab | head -c 80)"
+	# two profiles (the remembered WireGuard one now there too): the tag pulls out a drawer of them
+	kill "$mock_pid" 2>/dev/null; wait "$mock_pid" 2>/dev/null; settle 1
+	mlog3=/out/mock-netbt-3.log
+	MOCK_VPNS='Kurosawa Office:vpn,Kanazawa Lab:wireguard' "$mock" "$mlog3" > /out/mock-netbt-3.out 2>&1 &
+	mock_pid=$!
+	i=0; while ! vq | grep -q '"n":2' && [ $i -lt 60 ]; do sleep 0.5; i=$((i + 1)); done
+	vq | grep -q '"shown":true,"on":false,"n":2' \
+		&& pass "rr/console2: two VPN profiles, both down: the tag hangs, bare wood out" \
+		|| fail "rr/console2: two VPNs: $(vq)"
+	desk-ctl do "cabinet click $(vpt)" >/dev/null; settle 2
+	[ "$(cab | grep -o '"name":"[^"]*"' | wc -l)" -eq 2 ] && cab | grep -q '"drawer":"vpn"' \
+		&& row 'Kanazawa Lab' | grep -q '"note":"WireGuard"' && row 'Kurosawa Office' | grep -q '"on":false' \
+		&& pass "rr/console2: two VPNs: the tag pulls out the VPN drawer, both by name" \
+		|| fail "rr/console2: VPN drawer: $(cab | head -c 500)"
+	shot 30-vpn-drawer-1080
+	click "$(rowv 'Kanazawa Lab' x)" "$(rowv 'Kanazawa Lab' y)"; settle 2
+	grep -q 'NM ActivateConnection vpn=Kanazawa Lab' "$mlog3" && row 'Kanazawa Lab' | grep -q '"on":true' \
+		&& vq | grep -q '"on":true' \
+		&& pass "rr/console2: a row pressed brings that VPN up, and the tag turns red" \
+		|| fail "rr/console2: VPN row up: $(row 'Kanazawa Lab') / $(grep 'NM ' "$mlog3" | grep -v GetSettings)"
+	click "$(rowv 'Kanazawa Lab' x)" "$(rowv 'Kanazawa Lab' y)"; settle 2
+	grep -q 'NM DeactivateConnection vpn=Kanazawa Lab' "$mlog3" && vq | grep -q '"on":false' \
+		&& pass "rr/console2: pressed again, it goes down (DeactivateConnection)" \
+		|| fail "rr/console2: VPN row down: $(row 'Kanazawa Lab')"
+	click "$(rowv 'Kurosawa Office' x)" "$(rowv 'Kurosawa Office' y)" right; settle 2
+	grep -q 'console: nm-connection-editor.desktop, for the VPN' /out/desk-console.log \
+		&& vq | grep -q '"settings":1' \
+		&& pass "rr/console2: the right button on the VPN drawer opens nm-connection-editor" \
+		|| fail "rr/console2: VPN settings: $(vq) / $(grep 'console: .*settings\|nothing installed' /out/desk-console.log | tail -n 2)"
+	# (that turned back to the desk: round to the cabinet again for what follows)
+	i=0; while ! q | grep -q '"console":{"up":true' && [ $i -lt 120 ]; do
+		[ $((i % 10)) -eq 0 ] && desk-ctl do console >/dev/null; sleep 0.5; i=$((i + 1)); done
+	settle 2
+	! grep -q 'GetSettings type=vpn\|GetSettings type=wireguard\|GetSecrets' "$mlog" "$mlog2" "$mlog3" \
+		&& pass "rr/console2: no VPN profile's settings or secrets were ever asked for" \
+		|| fail "rr/console2: a VPN's settings were read: $(grep -h 'GetSettings type=v\|GetSettings type=w\|GetSecrets' "$mlog" "$mlog2" "$mlog3")"
+	! grep -q 'Kurosawa Office\|Kanazawa Lab' /out/desk-console.log \
+		&& pass "rr/console2: no VPN's name in the desk's log" || fail "rr/console2: a VPN's name was logged"
+	desk-ctl do cabinet shut >/dev/null; settle 1
+	mlog2=$mlog3   # (the stand-in the rest of the block talks to)
 
 	# ---- the tansu's face (2026-11-27): every control, pressed where the hit map puts it ----
 	# desk-ctl query's "console" has each control's point and state; a press is the cabinet's
@@ -2071,7 +2159,7 @@ else
 	near() { awk -v a="$1" -v b="$2" 'BEGIN { d = a - b; exit !(d < 0.06 && d > -0.06) }'; }
 	saw_log() { grep -q "$1" /out/desk-console.log; }
 	missing=""
-	for c in wifi bt vol bright soroban net key screen lock sleep air save night display mute lid; do
+	for c in wifi bt vol bright soroban net key screen lock sleep air save night display mute lid vpn; do
 		pt "$c" | grep -q '^[0-9]* [0-9]*$' || missing="$missing $c"
 	done
 	[ -z "$missing" ] && pass "rr/console: every control on the tansu's face is on the hit map" \
@@ -2181,16 +2269,20 @@ else
 	[ "$(cv key)" = 0.00 ] && [ "$(cv lid)" = 0.00 ] \
 		&& pass "rr/console: after the suspend the box is put back: key out, lid shut" \
 		|| fail "rr/console: key out: $(cv key) $(cv lid)"
-	# nothing ticks per frame while it stands still: three 2 s windows after it has settled.
-	# Measured: 4 a window (the desk's own once-a-second round, two frames a time); the console
-	# adds none standing still. A soroban slide (a reading held 2 s, then at most 13 frames)
-	# can land in one window and push it well over 6 -- taking the median of the three is what
-	# tolerates that one slide; 6 is the limit for the two quiet windows
-	settle 8
-	fr=$(grep 'profile 2' /out/desk-console.log | tail -n 3 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' \
-		| sort -n | sed -n 2p)
-	[ -n "$fr" ] && [ "$fr" -le 6 ] && pass "rr/console: standing still, $fr frames in 2 s (median of 3)" \
-		|| fail "rr/console: idle frames: $(grep 'profile 2' /out/desk-console.log | tail -n 3 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' | tr '\n' ' ')"
+	# nothing ticks per frame while it stands still. Measured: 4 a window (the desk's own
+	# once-a-second round, two frames a time); the console adds none standing still. With
+	# several suites at once (load ~8) the soroban's CPU row moves -- each slide is up to 13
+	# frames, and two slides spread over two windows read as 19 19 or 10 22 -- and that is the
+	# machine, not a regression. So the soroban's readings are held (desk-ctl cabinet
+	# hold-meters on: nothing else changes) while five 2 s windows are counted, and the median
+	# of the five is held to 6: a console that drew every frame would be 120 in every window
+	desk-ctl do cabinet hold-meters on >/dev/null
+	settle 12
+	fr=$(grep 'profile 2' /out/desk-console.log | tail -n 5 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' \
+		| sort -n | sed -n 3p)
+	[ -n "$fr" ] && [ "$fr" -le 6 ] && pass "rr/console: standing still, $fr frames in 2 s (median of 5, soroban held)" \
+		|| fail "rr/console: idle frames: $(grep 'profile 2' /out/desk-console.log | tail -n 5 | sed -n 's/.*: \([0-9]*\) frames.*/\1/p' | tr '\n' ' ')"
+	desk-ctl do cabinet hold-meters off >/dev/null
 	shot 28-console-after-1080
 	# and last, SLEEP and LOCK, one straight after the other: each locks the desk (SLEEP locks
 	# the door before the screens go dark), and SLEEP's darkness comes a moment after its stamp
@@ -2202,6 +2294,7 @@ else
 
 	kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 	kill "$mock_pid" "$(cat /tmp/rr-mockbus.pid)" 2>/dev/null
+	rm -f "$vapps/nm-connection-editor.desktop" "$vstate" /tmp/rr-nmce-stub
 	grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk-console.log | grep -q '^0$' \
 		&& pass "rr/console: no crash in the log" || fail "rr/console: crash in log"
 fi

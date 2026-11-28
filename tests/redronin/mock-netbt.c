@@ -7,7 +7,12 @@
  *
  * Only as much of either service as the drawers use: four networks, one saved; three devices,
  * one connected with a battery, one paired, one to pair -- which calls back to the agent
- * DEsk registered for the number, as BlueZ does. */
+ * DEsk registered for the number, as BlueZ does.
+ *
+ * rr/console2: VPN profiles, from MOCK_VPNS="Name:vpn|wireguard[:up],..." (none without it),
+ * each a Settings.Connection whose GetSettings and GetSecrets are logged (DEsk must call
+ * neither on a VPN), brought up and down by ActivateConnection / DeactivateConnection, each up
+ * one an active connection on NetworkManager's ActiveConnections. */
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -65,6 +70,17 @@ static char active_ap[64] = "/";
 static uint32_t dev_state = 30;   /* disconnected */
 static bool wifi_enabled = true;
 
+/* rr/console2: the VPN profiles */
+struct vpnp {
+	char id[64], uuid[40], type[16];
+	char path[64], apath[64];
+	bool up;
+	sd_bus_slot *aslot;
+};
+static struct vpnp VPNS[6];
+static int nvpns;
+#define WIFI_ACTIVE NM_PATH "/ActiveConnection/1"
+
 static int ap_prop(sd_bus *b, const char *path, const char *iface, const char *prop,
 	sd_bus_message *reply, void *data, sd_bus_error *err)
 {
@@ -102,6 +118,7 @@ static int conn_settings(sd_bus_message *m, void *data, sd_bus_error *err)
 {
 	(void)err;
 	struct conn *c = data;
+	note("NM GetSettings type=802-11-wireless");
 	sd_bus_message *r = NULL;
 	sd_bus_message_new_method_return(m, &r);
 	sd_bus_message_open_container(r, 'a', "{sa{sv}}");
@@ -145,9 +162,18 @@ static int conn_delete(sd_bus_message *m, void *data, sd_bus_error *err)
 	return sd_bus_reply_method_return(m, "");
 }
 
+static int conn_secrets(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data;
+	(void)err;
+	note("NM GetSecrets");
+	return sd_bus_reply_method_return(m, "a{sa{sv}}", 0);
+}
+
 static const sd_bus_vtable CONN_VT[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_METHOD("GetSettings", "", "a{sa{sv}}", conn_settings, 0),
+	SD_BUS_METHOD("GetSecrets", "s", "a{sa{sv}}", conn_secrets, 0),
 	SD_BUS_METHOD("Delete", "", "", conn_delete, 0),
 	SD_BUS_VTABLE_END
 };
@@ -168,6 +194,137 @@ static struct conn *conn_add(const char *ssid)
 	return NULL;
 }
 
+/* a VPN profile's settings: what DEsk must never ask for. Logged, and refused. */
+static int vpn_settings(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)m;
+	struct vpnp *v = data;
+	note("NM GetSettings type=%s", v->type);
+	return sd_bus_error_set(err, SD_BUS_ERROR_ACCESS_DENIED, "the mock does not say");
+}
+
+static int vpn_secrets(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)m;
+	struct vpnp *v = data;
+	note("NM GetSecrets type=%s", v->type);
+	return sd_bus_error_set(err, SD_BUS_ERROR_ACCESS_DENIED, "the mock does not say");
+}
+
+static const sd_bus_vtable VPN_CONN_VT[] = {
+	SD_BUS_VTABLE_START(0),
+	SD_BUS_METHOD("GetSettings", "", "a{sa{sv}}", vpn_settings, 0),
+	SD_BUS_METHOD("GetSecrets", "s", "a{sa{sv}}", vpn_secrets, 0),
+	SD_BUS_VTABLE_END
+};
+
+/* an active connection's properties: a VPN's, or the Wi-Fi one's (data NULL) */
+static int act_prop(sd_bus *b, const char *path, const char *iface, const char *prop,
+	sd_bus_message *reply, void *data, sd_bus_error *err)
+{
+	(void)b;
+	(void)path;
+	(void)iface;
+	(void)err;
+	struct vpnp *v = data;
+	if (!strcmp(prop, "Id")) {
+		return sd_bus_message_append(reply, "s", v ? v->id : "wifi");
+	}
+	if (!strcmp(prop, "Uuid")) {
+		return sd_bus_message_append(reply, "s", v ? v->uuid
+			: "00000000-0000-4000-8000-000000000001");
+	}
+	if (!strcmp(prop, "Type")) {
+		return sd_bus_message_append(reply, "s", v ? v->type : "802-11-wireless");
+	}
+	if (!strcmp(prop, "Vpn")) {
+		return sd_bus_message_append(reply, "b", v && !strcmp(v->type, "vpn"));
+	}
+	if (!strcmp(prop, "State")) {
+		return sd_bus_message_append(reply, "u", 2u);
+	}
+	return sd_bus_message_append(reply, "o", v ? v->path : SET_PATH "/1");
+}
+
+static const sd_bus_vtable ACT_VT[] = {
+	SD_BUS_VTABLE_START(0),
+	SD_BUS_PROPERTY("Id", "s", act_prop, 0, 0),
+	SD_BUS_PROPERTY("Uuid", "s", act_prop, 0, 0),
+	SD_BUS_PROPERTY("Type", "s", act_prop, 0, 0),
+	SD_BUS_PROPERTY("Vpn", "b", act_prop, 0, 0),
+	SD_BUS_PROPERTY("State", "u", act_prop, 0, 0),
+	SD_BUS_PROPERTY("Connection", "o", act_prop, 0, 0),
+	SD_BUS_VTABLE_END
+};
+
+static void vpn_up(struct vpnp *v, bool up)
+{
+	if (v->up == up) {
+		return;
+	}
+	v->up = up;
+	if (up) {
+		sd_bus_add_object_vtable(bus, &v->aslot, v->apath, NM ".Connection.Active", ACT_VT, v);
+	} else {
+		sd_bus_slot_unref(v->aslot);
+		v->aslot = NULL;
+	}
+	sd_bus_emit_properties_changed(bus, NM_PATH, NM, "ActiveConnections", NULL);
+}
+
+/* MOCK_VPNS="Name:vpn|wireguard[:up],..." */
+static void vpns_from_env(void)
+{
+	const char *e = getenv("MOCK_VPNS");
+	char buf[512];
+	snprintf(buf, sizeof buf, "%s", e ? e : "");
+	char *save = NULL;
+	for (char *tok = strtok_r(buf, ",", &save); tok && nvpns < 6;
+		tok = strtok_r(NULL, ",", &save)) {
+		char *type = strchr(tok, ':');
+		if (!type) {
+			continue;
+		}
+		*type++ = '\0';
+		char *up = strchr(type, ':');
+		if (up) {
+			*up++ = '\0';
+		}
+		struct vpnp *v = &VPNS[nvpns];
+		snprintf(v->id, sizeof v->id, "%s", tok);
+		snprintf(v->type, sizeof v->type, "%s", type);
+		uint32_t h = 2166136261u;
+		for (const char *p = tok; *p; p++) {
+			h = (h ^ (unsigned char)*p) * 16777619u;
+		}
+		snprintf(v->uuid, sizeof v->uuid, "%08x-7e57-4000-8000-%012x", h, nvpns + 1);
+		snprintf(v->path, sizeof v->path, SET_PATH "/%d", 100 + nvpns);
+		snprintf(v->apath, sizeof v->apath, NM_PATH "/ActiveConnection/%d", 100 + nvpns);
+		sd_bus_add_object_vtable(bus, NULL, v->path, NM ".Settings.Connection", VPN_CONN_VT, v);
+		nvpns++;
+		if (up && !strcmp(up, "up")) {
+			vpn_up(v, true);
+		}
+		note("MOCK vpn profile %s type=%s uuid=%s%s", v->id, v->type, v->uuid,
+			v->up ? " up" : "");
+	}
+}
+
+static int by_uuid(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data;
+	const char *u = NULL;
+	if (sd_bus_message_read(m, "s", &u) < 0) {
+		return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "s");
+	}
+	for (int i = 0; i < nvpns; i++) {
+		if (!strcmp(VPNS[i].uuid, u)) {
+			return sd_bus_reply_method_return(m, "o", VPNS[i].path);
+		}
+	}
+	return sd_bus_error_set(err, NM ".Settings.InvalidConnection", "no connection with the UUID");
+}
+
 static int list_conns(sd_bus_message *m, void *data, sd_bus_error *err)
 {
 	(void)data;
@@ -180,6 +337,9 @@ static int list_conns(sd_bus_message *m, void *data, sd_bus_error *err)
 			sd_bus_message_append(r, "o", CONNS[i].path);
 		}
 	}
+	for (int i = 0; i < nvpns; i++) {
+		sd_bus_message_append(r, "o", VPNS[i].path);
+	}
 	sd_bus_message_close_container(r);
 	int ret = sd_bus_send(NULL, r, NULL);
 	sd_bus_message_unref(r);
@@ -189,6 +349,7 @@ static int list_conns(sd_bus_message *m, void *data, sd_bus_error *err)
 static const sd_bus_vtable SET_VT[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_METHOD("ListConnections", "", "ao", list_conns, 0),
+	SD_BUS_METHOD("GetConnectionByUuid", "s", "o", by_uuid, 0),
 	SD_BUS_VTABLE_END
 };
 
@@ -216,6 +377,13 @@ static int activate(sd_bus_message *m, void *data, sd_bus_error *err)
 	const char *c, *d, *ap;
 	if (sd_bus_message_read(m, "ooo", &c, &d, &ap) < 0) {
 		return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "ooo");
+	}
+	for (int i = 0; i < nvpns; i++) {
+		if (!strcmp(VPNS[i].path, c)) {
+			note("NM ActivateConnection vpn=%s device=%s", VPNS[i].id, d);
+			vpn_up(&VPNS[i], true);
+			return sd_bus_reply_method_return(m, "o", VPNS[i].apath);
+		}
 	}
 	for (int i = 0; i < 8; i++) {
 		if (CONNS[i].used && !strcmp(CONNS[i].path, c)) {
@@ -283,21 +451,52 @@ static int add_activate(sd_bus_message *m, void *data, sd_bus_error *err)
 		NM_PATH "/ActiveConnection/1");
 }
 
+static int deactivate(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data;
+	const char *a = NULL;
+	if (sd_bus_message_read(m, "o", &a) < 0) {
+		return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "o");
+	}
+	for (int i = 0; i < nvpns; i++) {
+		if (VPNS[i].up && !strcmp(VPNS[i].apath, a)) {
+			note("NM DeactivateConnection vpn=%s", VPNS[i].id);
+			vpn_up(&VPNS[i], false);
+			return sd_bus_reply_method_return(m, "");
+		}
+	}
+	note("NM DeactivateConnection other=%s", a);
+	return sd_bus_error_set(err, NM ".Error.ConnectionNotActive", "not active");
+}
+
 static int nm_prop(sd_bus *b, const char *path, const char *iface, const char *prop,
 	sd_bus_message *reply, void *data, sd_bus_error *err)
 {
 	(void)b;
 	(void)path;
 	(void)iface;
-	(void)prop;
 	(void)data;
 	(void)err;
+	if (!strcmp(prop, "ActiveConnections")) {
+		int r = sd_bus_message_open_container(reply, 'a', "o");
+		if (dev_state == 100) {
+			sd_bus_message_append(reply, "o", WIFI_ACTIVE);
+		}
+		for (int i = 0; i < nvpns; i++) {
+			if (VPNS[i].up) {
+				sd_bus_message_append(reply, "o", VPNS[i].apath);
+			}
+		}
+		return r < 0 ? r : sd_bus_message_close_container(reply);
+	}
 	return sd_bus_message_append(reply, "b", wifi_enabled);
 }
 
 static const sd_bus_vtable NM_VT[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_PROPERTY("WirelessEnabled", "b", nm_prop, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+	SD_BUS_PROPERTY("ActiveConnections", "ao", nm_prop, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+	SD_BUS_METHOD("DeactivateConnection", "o", "", deactivate, 0),
 	SD_BUS_METHOD("GetDevices", "", "ao", get_devices, 0),
 	SD_BUS_METHOD("ActivateConnection", "ooo", "o", activate, 0),
 	SD_BUS_METHOD("AddAndActivateConnection", "a{sa{sv}}oo", "oo", add_activate, 0),
@@ -314,6 +513,16 @@ static int dev_prop(sd_bus *b, const char *path, const char *iface, const char *
 	(void)err;
 	if (!strcmp(prop, "DeviceType")) {
 		return sd_bus_message_append(reply, "u", 2u);
+	}
+	if (!strcmp(prop, "AvailableConnections")) {
+		/* the saved Wi-Fi profiles: never a VPN's */
+		int r = sd_bus_message_open_container(reply, 'a', "o");
+		for (int i = 0; i < 8 && r >= 0; i++) {
+			if (CONNS[i].used) {
+				r = sd_bus_message_append(reply, "o", CONNS[i].path);
+			}
+		}
+		return r < 0 ? r : sd_bus_message_close_container(reply);
 	}
 	return sd_bus_message_append(reply, "u", dev_state);
 }
@@ -333,6 +542,7 @@ static const sd_bus_vtable DEV_VT[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_PROPERTY("DeviceType", "u", dev_prop, 0, 0),
 	SD_BUS_PROPERTY("State", "u", dev_prop, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+	SD_BUS_PROPERTY("AvailableConnections", "ao", dev_prop, 0, 0),
 	SD_BUS_METHOD("Disconnect", "", "", dev_disconnect, 0),
 	SD_BUS_VTABLE_END
 };
@@ -683,6 +893,8 @@ int main(int argc, char **argv)
 		sd_bus_add_object_vtable(bus, NULL, APS[i].path, NM ".AccessPoint", AP_VT, &APS[i]);
 	}
 	conn_add("Hanami");
+	/* the Wi-Fi one's active connection, for ActiveConnections while it is up */
+	sd_bus_add_object_vtable(bus, NULL, WIFI_ACTIVE, NM ".Connection.Active", ACT_VT, NULL);
 	sd_bus_add_object_vtable(bus, NULL, "/org/bluez", BZ ".AgentManager1", AGM_VT, NULL);
 	sd_bus_add_object_vtable(bus, NULL, HCI, BZ ".Adapter1", ADP_VT, NULL);
 	for (int i = 0; i < NDEVS; i++) {
@@ -703,6 +915,9 @@ int main(int argc, char **argv)
 		fprintf(stderr, "mock-netbt: could not take the names\n");
 		return 1;
 	}
+	vpns_from_env();
+	/* (so a DEsk already running looks again: a NetworkManager come back says so) */
+	sd_bus_emit_properties_changed(bus, NM_PATH, NM, "ActiveConnections", NULL);
 	note("MOCK ready");
 	for (;;) {
 		int r = sd_bus_process(bus, NULL);

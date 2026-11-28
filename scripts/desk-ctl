@@ -106,6 +106,8 @@ Windows
   focus DIR                 the keys to the window left|right|up|down
   move DIR                  move the window left|right|up|down
   cycle [next|prev]         the keys to the next window in the stack
+  focuscurrentorlast        the keys back to the window that had them before
+  bringactivetotop          the window with the keys over the others
   switcher                  the windows spread out to choose from (Alt+Tab)
 
 Tiling
@@ -116,17 +118,39 @@ Tiling
   promote                   make the window the master
   split                     turn the split a quarter
   resize DX DY              the window wider/taller by points
+  pseudo                    keep the tiled window at its own size inside its tile, or not
+  masters +1|-1             one master more, or one fewer (addmaster, removemaster)
+  orientation WHERE         the master left|top|right|bottom|center, or next|prev
+  balance                   even out the tiled windows' shares
+  rotate next|prev          every tiled window one place on
+  swapnext [next|prev]      the window and the next (or the one before) change places
+  snap DIR                  a floating window to a half, a third, two thirds; up opens it out
+  fakefullscreen            tell the program it has the whole screen; it keeps its tile
+  togglespecial             the scratchpad let down over this screen, or drawn up
+  minimize                  put the window by in the scratchpad, out of sight
+  restorelast               and the last put by back where it came from
+  togglegroup               make the tiled window a group (tabs), or undo the group
+  changegroupactive f|b     the next (or previous) window of the group in front
+  moveintogroup DIR         the window into the group that way
+  moveoutofgroup [DIR]      out of its group, into a tile of its own
+  lockgroups lock|unlock|toggle
+                            no window joins any group while locked
+  lockactivegroup lock|unlock|toggle
+                            the same, for the group in front only
 
 Workspaces
   workspace N|next|prev|previous
                             go to workspace N (1-10), or the last one used
   movetoworkspace N         send the window there, and follow it
   movetoworkspacesilent N   send the window there, stay here
+  bringworkspace N          show workspace N on the screen under the pointer, its home now
 
 Screens
   focusscreen DIR           the keys to the screen left|right|up|down
   movetoscreen DIR          send the window to that screen
   pointer X Y               put the pointer at X, Y (layout pixels)
+  button [super+]BTN [down|up|click [N]]
+                            a mouse button left|right|middle where the pointer is (tests)
   cabinet WHAT              the Control Panel's drawers, for tests: wifi|bt|enter|type TEXT|click X Y
 
 Programs

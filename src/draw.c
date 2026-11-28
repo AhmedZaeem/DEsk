@@ -20574,6 +20574,90 @@ static bool held_light_whole_target(cairo_t *cr, int dw, int dh)
 	return whole;
 }
 
+/* ---- rr/glitch: the held book's light, kept, laid through a clip ----
+ * The leaf going over is lit as the book under it is, through the leaf's
+ * own outline; the light was filled a pixel at a time through that clip on
+ * every frame of every turn -- a third of the desk's thread while the All
+ * Apps book was being leafed through (2026-11-28, sampled: 362 of 1120
+ * samples, frames of 50 to 135 ms at 2560x1440). The light on the face
+ * does not change as the leaf turns, only the window of it the leaf's
+ * sprite is: so it is filled once at the scale the sprite is drawn at,
+ * onto clear, and laid through the clip at the sprite's offset -- a whole
+ * number of pixels, or it is filled as before. The shade and the shine are
+ * kept as one: laid over in turn or laid over together, OVER is the same. */
+static void held_face_light_through(cairo_t *cr, const struct turn3 *t, double x, double y,
+	double w, double h, double foot)
+{
+	static _Thread_local struct {
+		cairo_surface_t *s;
+		double xx, yy;
+		int bx, by;
+		struct turn3 t;
+		double r[5];
+	} kept;
+	cairo_matrix_t m;
+	cairo_get_matrix(cr, &m);
+	cairo_surface_t *dst = cairo_get_target(cr);
+	if (m.xy != 0.0 || m.yx != 0.0 || m.xx <= 0.0 || m.yy <= 0.0
+		|| fabs(m.x0 - round(m.x0)) > 1e-6 || fabs(m.y0 - round(m.y0)) > 1e-6
+		|| cairo_surface_get_type(dst) != CAIRO_SURFACE_TYPE_IMAGE
+		|| cairo_get_operator(cr) != CAIRO_OPERATOR_OVER) {
+		held_face_light(cr, t, x, y, w, h, foot);
+		return;
+	}
+	double dxo = 0.0, dyo = 0.0;
+	cairo_surface_get_device_offset(dst, &dxo, &dyo);
+	if (dxo != 0.0 || dyo != 0.0) {
+		held_face_light(cr, t, x, y, w, h, foot);
+		return;
+	}
+	double r[5] = { x, y, w, h, foot };
+	if (!kept.s || kept.xx != m.xx || kept.yy != m.yy || memcmp(&kept.t, t, sizeof *t) != 0
+		|| memcmp(kept.r, r, sizeof r) != 0) {
+		if (kept.s) {
+			cairo_surface_destroy(kept.s);
+			kept.s = NULL;
+		}
+		/* the face's quad at the scale, from the origin: what it covers */
+		double qx0 = 1e30, qy0 = 1e30, qx1 = -1e30, qy1 = -1e30;
+		const double cx[4] = { x, x + w, x + w, x }, cy[4] = { y, y, y + h, y + h };
+		for (int i = 0; i < 4; i++) {
+			double px, py;
+			turn3_point(t, cx[i], cy[i], &px, &py, NULL);
+			qx0 = fmin(qx0, px * m.xx);
+			qy0 = fmin(qy0, py * m.yy);
+			qx1 = fmax(qx1, px * m.xx);
+			qy1 = fmax(qy1, py * m.yy);
+		}
+		int bx = (int)floor(qx0) - 2, by = (int)floor(qy0) - 2;
+		int bw = (int)ceil(qx1) + 2 - bx, bh = (int)ceil(qy1) + 2 - by;
+		if (bw < 1 || bh < 1 || (long)bw * bh > 16L << 20) {
+			held_face_light(cr, t, x, y, w, h, foot);
+			return;
+		}
+		cairo_surface_t *ls = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, bw, bh);
+		cairo_t *lc = cairo_create(ls);
+		cairo_translate(lc, -bx, -by);
+		cairo_scale(lc, m.xx, m.yy);
+		held_face_light(lc, t, x, y, w, h, foot);
+		cairo_destroy(lc);
+		cairo_surface_flush(ls);
+		kept.s = ls;
+		kept.xx = m.xx;
+		kept.yy = m.yy;
+		kept.bx = bx;
+		kept.by = by;
+		kept.t = *t;
+		memcpy(kept.r, r, sizeof r);
+	}
+	cairo_save(cr);
+	cairo_identity_matrix(cr);
+	cairo_set_source_surface(cr, kept.s, kept.bx + round(m.x0), kept.by + round(m.y0));
+	cairo_paint(cr);
+	cairo_restore(cr);
+}
+/* ---- end rr/glitch ---- */
+
 static void held_face_light_kept(cairo_t *cr, const struct turn3 *t, double x, double y,
 	double w, double h, double foot)
 {
@@ -24792,7 +24876,7 @@ void desk_draw_book_leaf(cairo_t *cr, int w, int h, const struct desk_book_look 
 	}
 	cairo_close_path(cr);
 	cairo_clip(cr);
-	held_face_light(cr, &t, g.bx, g.by, g.bw, g.bh, 0.06);
+	held_face_light_through(cr, &t, g.bx, g.by, g.bw, g.bh, 0.06);   /* rr/glitch */
 	cairo_restore(cr);
 	g_light = lamp_was;
 }

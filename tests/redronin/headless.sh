@@ -702,6 +702,7 @@ graphics = low
 ui_style = redronin
 bind_defaults = redronin
 workspaces_per_screen = yes
+heading_double_click = maximize
 MEOF
 cat > "$m_cfg/desk/displays.conf" <<'MEOF'
 
@@ -817,15 +818,14 @@ for scr in "A $pA $pB HEADLESS-1 1" "B $pB $pC HEADLESS-2 2" "C $pC $pA HEADLESS
 	kill $fpid 2>/dev/null; wait $fpid 2>/dev/null; sleep 1
 done
 
-# 4. on the whole screen of B, its stack taken to A (B to another stack,
-# then stack 2 asked for on A): it covers A, and back from the whole screen
+# 4. on the whole screen of B, its stack taken to A (bringworkspace 2 on A): it covers A, and back from the whole screen
 # it is on A, in stack 2, where it was on B -- not back on B
 md pointer $pB; sleep 0.3; mtc mgone; mup mgone; sleep 2
 gpid=$!
 md pointer $(( $(fld "$(mj mgone)" x) + 40 )) $(( $(fld "$(mj mgone)" y) + 40 )); sleep 0.3; md float; sleep 1.5
 s=$(mj mgone); gx=$(( $(fld "$s" x) - 1280 )); gy=$(( $(fld "$s" y) - 180 )); gw=$(fld "$s" w); gh=$(fld "$s" h)
 kill -HUP $gpid; sleep 2
-mgo "$pB" 6; mgo "$pA" 2
+md pointer $pA; sleep 0.3; md bringworkspace 2; sleep 1.5
 s=$(mj mgone)
 [ "$(fld "$s" fullscreen)" = true ] && on mgone HEADLESS-1 && [ "$(mbox mgone)" = "0,0,1280,720" ] \
 	&& pass "on the whole screen, its stack taken to A: it covers A" || fail "fullscreen stack to A: $s"
@@ -838,7 +838,7 @@ on mgone HEADLESS-1 && [ "$(fld "$s" workspace)" = 2 ] && [ "$(fld "$s" fullscre
 	|| fail "back from the whole screen after the stack moved: $s (was ${gw}x$gh at $gx,$gy on B)"
 # opened out, then its stack taken back to B: all of B, and closed up there
 kill -ALRM $gpid; sleep 2
-mgo "$pA" 7; mgo "$pB" 2
+md pointer $pB; sleep 0.3; md bringworkspace 2; sleep 1.5
 s=$(mj mgone)
 [ "$(fld "$s" maximized)" = true ] && on mgone HEADLESS-2 && [ "$(fld "$s" w)" = 960 ] && [ "$(fld "$s" h)" = 540 ] \
 	&& pass "opened out, its stack taken to B: all of B" || fail "maximized stack to B: $s"
@@ -848,6 +848,159 @@ on mgone HEADLESS-2 && [ "$(fld "$s" workspace)" = 2 ] && [ "$(fld "$s" maximize
 	&& [ "$(fld "$s" w)" = "$gw" ] \
 	&& pass "closed up again on B, its stack's screen ($(mbox mgone))" || fail "unmaximize after the stack moved: $s"
 kill $gpid 2>/dev/null; wait $gpid 2>/dev/null
+
+# 5. a click on a heading, or a drag on the same screen, changes no sheet's
+# stack: not one let down from the scratchpad (it stays in the scratchpad),
+# not a tiled one, not a loose one
+mhead() { s=$(mj "$1"); echo "$(( $(fld "$s" x) + $(fld "$s" w) / 2 )) $(( $(fld "$s" y) + 20 ))"; }
+mmid() { s=$(mj "$1"); echo "$(( $(fld "$s" x) + $(fld "$s" w) / 2 )) $(( $(fld "$s" y) + $(fld "$s" h) / 2 ))"; }
+md pointer $pB; sleep 0.3; mtc msp ssd; mup msp; sleep 2; sppid=$!
+md pointer $(mmid msp); sleep 0.3; md movetoworkspace special; sleep 1.5
+md pointer $pB; sleep 0.3; md togglespecial; sleep 2
+s0=$(mj msp); b0=$(mbox msp)
+md pointer $(mhead msp); sleep 0.3; md button left click; sleep 2
+s=$(mj msp)
+[ "$(fld "$s0" workspace)" = 11 ] && [ "$(fld "$s" workspace)" = 11 ] && [ "$(fld "$s" hidden)" = false ] \
+	&& [ "$(mbox msp)" = "$b0" ] && [ "$(fld "$s" tiled)" = "$(fld "$s0" tiled)" ] \
+	&& pass "a click on a scratchpad sheet's heading: still in the scratchpad, where it was ($b0)" \
+	|| fail "click on a scratchpad heading: [$s0] -> [$s]"
+mdrag msp 60 40
+s=$(mj msp)
+[ "$(fld "$s" workspace)" = 11 ] && [ "$(fld "$s" hidden)" = false ] \
+	&& pass "dragged about in the scratchpad: still in it" || fail "drag in the scratchpad: $s"
+md togglespecial; sleep 2
+kill $sppid 2>/dev/null; wait $sppid 2>/dev/null; sleep 1
+md pointer $pC; sleep 0.3; mtc mstay ssd; mup mstay; sleep 2; stpid=$!
+s0=$(mj mstay); b0=$(mbox mstay)
+md pointer $(mhead mstay); sleep 0.3; md button left click; sleep 2
+s=$(mj mstay)
+[ "$(fld "$s0" tiled)" = true ] && [ "$(fld "$s" tiled)" = true ] && [ "$(fld "$s" workspace)" = 3 ] \
+	&& [ "$(mbox mstay)" = "$b0" ] && pass "a click on a tiled sheet's heading: its stack and tile kept" \
+	|| fail "click on a tiled heading: [$s0] -> [$s]"
+md pointer $(mmid mstay); sleep 0.3; md float; sleep 1.5
+mdrag mstay 100 50
+s=$(mj mstay)
+on mstay HEADLESS-3 && [ "$(fld "$s" workspace)" = 3 ] && [ "$(fld "$s" floating)" = true ] \
+	&& [ "$(fld "$s" tiled)" = false ] && pass "a loose sheet dragged on its own screen: its stack, still loose" \
+	|| fail "drag on the same screen: $s"
+kill $stpid 2>/dev/null; wait $stpid 2>/dev/null; sleep 1
+
+# 6. opened out by a double click, and its stack taken to another screen
+# while it is still opening out: opened out on the screen it has come to
+md pointer $pB; sleep 0.3; mtc mua ssd; mup mua; sleep 2; uapid=$!
+md pointer $(mmid mua); sleep 0.3; md float; sleep 1.5
+md pointer $(mhead mua); sleep 0.3; md button left click 2
+md pointer $pA; md bringworkspace 2; sleep 3
+s=$(mj mua)
+[ "$(fld "$s" maximized)" = true ] && on mua HEADLESS-1 && [ "$(fld "$s" w)" = 1280 ] && [ "$(fld "$s" workspace)" = 2 ] \
+	&& pass "taken to A while opening out: opened out on A" || fail "stack moved mid-unfold: $s"
+md pointer $pA; sleep 0.3; md maximize; sleep 2
+kill $uapid 2>/dev/null; wait $uapid 2>/dev/null; sleep 1
+
+# 7. a loose sheet bigger than the screen its stack is taken to, on the
+# whole screen meanwhile: back from it, it fits that screen
+md pointer $pA; sleep 0.3; mtc mbig; mup mbig; sleep 2; bgpid=$!
+bws=$(mscr HEADLESS-1)
+md pointer $(mmid mbig); sleep 0.3; md float; sleep 1.5
+md resize 600 300; sleep 2
+s=$(mj mbig); bw=$(fld "$s" w); bh=$(fld "$s" h)
+[ "$bw" -gt 960 ] || [ "$bh" -gt 540 ] || fail "mbig not bigger than B: $s"
+kill -HUP $bgpid; sleep 2
+md pointer $pB; sleep 0.3; md bringworkspace "$bws"; sleep 1.5
+kill -HUP $bgpid; sleep 2
+s=$(mj mbig); x=$(fld "$s" x); y=$(fld "$s" y); w=$(fld "$s" w); h=$(fld "$s" h)
+on mbig HEADLESS-2 && [ "$(fld "$s" workspace)" = "$bws" ] && [ "$x" -ge 1280 ] && [ "$y" -ge 180 ] \
+	&& [ $((x + w)) -le 2240 ] && [ $((y + h)) -le 720 ] \
+	&& pass "bigger than B, back from the whole screen there: made to fit B ($x,$y ${w}x$h, was ${bw}x$bh)" \
+	|| fail "too big for B: $s (was ${bw}x$bh)"
+kill $bgpid 2>/dev/null; wait $bgpid 2>/dev/null
+
+# 8. a tiled sheet leaves the tiling only when asked: not by a click with
+# a hand's jitter on its heading or its edge, not by the program asking to
+# be moved, pulled to a size or opened out; a plain drag of its heading puts
+# it back in the tiling (over another: the two change places); and why it
+# leaves is said in the log
+mgo "$pC" 3
+md pointer $pC; sleep 0.3; mtc mt1 ssd; mup mt1; mtc mt2 ssd; mup mt2; sleep 3; t2pid=$!
+t1pid=$(pgrep -f "rr-tile-client mt1" | head -n 1)
+tiled2() { [ "$(fld "$(mj mt1)" tiled)" = true ] && [ "$(fld "$(mj mt2)" tiled)" = true ]; }
+tiled2 || fail "mt1, mt2 not tiled on C: $(mj mt1) $(mj mt2)"
+b1=$(mbox mt1); b2=$(mbox mt2)
+jit() { md pointer $1 $2; sleep 0.2; md button left down; md pointer $(($1 + 3)) $(($2 + 2)); sleep 0.1
+	md pointer $(($1 + 1)) $(($2 + 3)); md button left up; sleep 1.5; }
+jit $(mhead mt1)
+tiled2 && [ "$(mbox mt1)" = "$b1" ] && pass "a click with 3 px of jitter on a tiled heading: still tiled" \
+	|| fail "jitter on a heading: $(mj mt1)"
+s=$(mj mt1); jit $(( $(fld "$s" x) + $(fld "$s" w) - 2 )) $(( $(fld "$s" y) + $(fld "$s" h) / 2 ))
+tiled2 && [ "$(mbox mt1)" = "$b1" ] && pass "a click with 3 px of jitter on a tiled sheet's edge: still tiled" \
+	|| fail "jitter on an edge: $(mj mt1)"
+kill -TTOU $t1pid; sleep 0.5; md pointer $(( $(fld "$s" x) + 40 )) $(( $(fld "$s" y) + 40 )); sleep 0.5
+md button left click; sleep 1.5
+tiled2 && [ "$(mbox mt1)" = "$b1" ] && pass "the program asks to be pulled to a size: still tiled, its tile's size" \
+	|| fail "client resize request: $(mj mt1)"
+kill -TTIN $t1pid; sleep 0.5; md button left click; sleep 1.5
+tiled2 && [ "$(mbox mt1)" = "$b1" ] && pass "the program asks to be moved, and is let go: still tiled" \
+	|| fail "client move request: $(mj mt1)"
+kill -ALRM $t1pid; sleep 2; sm=$(mj mt1); kill -ALRM $t1pid; sleep 2
+[ "$(fld "$sm" tiled)" = true ] && [ "$(fld "$sm" maximized)" = false ] && tiled2 && [ "$(mbox mt1)" = "$b1" ] \
+	&& pass "the program asks to be opened out, then closed up: still tiled" \
+	|| fail "client maximize on a tiled sheet: [$sm] then [$(mj mt1)]"
+# a plain drag of the heading, let go on the bare desk: back in its tile
+h=$(mhead mt1); hx=${h% *}; hy=${h#* }
+md pointer $hx $hy; sleep 0.2; md button left down
+for k in 1 2 3 4 5 6; do md pointer $((hx + k * 15)) $((hy + k * 10)); sleep 0.05; done
+md button left up; sleep 2
+tiled2 && [ "$(mbox mt1)" = "$b1" ] && pass "a tiled sheet dragged by its heading and let go: back in its tile" \
+	|| fail "plain heading drag: $(mj mt1)"
+# ... and let go over the other: the two change places
+h=$(mhead mt1); hx=${h% *}; hy=${h#* }; m=$(mmid mt2); tx=${m% *}; ty=${m#* }
+md pointer $hx $hy; sleep 0.2; md button left down
+for k in 1 2 3 4 5 6 7 8; do md pointer $((hx + k * (tx - hx) / 8)) $((hy + k * (ty - hy) / 8)); sleep 0.05; done
+md button left up; sleep 2
+tiled2 && [ "$(mbox mt1)" = "$b2" ] && [ "$(mbox mt2)" = "$b1" ] \
+	&& pass "dragged by its heading over the other tiled sheet: they change places" \
+	|| fail "plain heading drop on another: $(mbox mt1) $(mbox mt2) (were $b1 $b2)"
+md pointer $(mmid mt1); sleep 0.3; md float; sleep 1.5
+grep -q 'mt1 leaves the tiling: floated' /out/desk3.log \
+	&& pass "floated on purpose: the log says why ($(grep -o 'mt1 leaves the tiling: [a-z ()]*' /out/desk3.log | tail -n 1))" \
+	|| fail "no reason logged for the float"
+kill $t1pid $t2pid 2>/dev/null; wait $t2pid 2>/dev/null
+
+# 9. a stack's home screen: Super+N shows a stack with sheets in it on the
+# screen it lives on, not on the one the pointer is on; an empty one opens
+# where you are; bringworkspace takes one here, and makes it at home here;
+# its home unplugged, it opens where you are
+mfront() { mq | grep -o '{"title":"[a-z0-9]*"[^}]*"focused":true' | sed 's/{"title":"\([a-z0-9]*\)".*/\1/'; }
+mgo "$pA" 4
+md pointer $pA; sleep 0.3; mtc mh4; mup mh4; sleep 2; h4pid=$!
+mgo "$pA" 8
+a0=$(mscr HEADLESS-1); c0=$(mscr HEADLESS-3)
+[ "$(fld "$(mj mh4)" hidden)" = true ] || fail "stack 4 not put out of sight: $(mj mh4)"
+mgo "$pC" 4
+[ "$(mscr HEADLESS-1)" = 4 ] && [ "$(mscr HEADLESS-3)" = "$c0" ] && on mh4 HEADLESS-1 \
+	&& [ "$(fld "$(mj mh4)" hidden)" = false ] && [ "$(mfront)" = mh4 ] \
+	&& pass "workspace 4 from C: shown on A, its home (C still shows $c0), the keys on A" \
+	|| fail "home screen: A $(mscr HEADLESS-1) C $(mscr HEADLESS-3) (was $a0 / $c0), front [$(mfront)], $(mj mh4)"
+mgo "$pC" 7
+[ "$(mscr HEADLESS-3)" = 7 ] && [ "$(mscr HEADLESS-1)" = 4 ] \
+	&& pass "an empty stack (7) from C: opens on C" || fail "empty stack 7: $(mq | grep -o '"screens":[^]]*]')"
+md pointer $pC; sleep 0.3; md bringworkspace 4; sleep 2
+[ "$(mscr HEADLESS-3)" = 4 ] && on mh4 HEADLESS-3 && [ "$(mfront)" = mh4 ] \
+	&& pass "bringworkspace 4 on C: stack 4 here, with the keys" \
+	|| fail "bringworkspace: $(mq | grep -o '"screens":[^]]*]') $(mj mh4)"
+mgo "$pC" 9; mgo "$pA" 4
+[ "$(mscr HEADLESS-3)" = 4 ] && on mh4 HEADLESS-3 \
+	&& pass "... and at home on C now: workspace 4 from A shows it on C" \
+	|| fail "home after bringworkspace: $(mq | grep -o '"screens":[^]]*]') $(mj mh4)"
+mgo "$pC" 9
+# (desk --ctl unplug: a headless screen only, for this)
+XDG_RUNTIME_DIR="$m_rt" WAYLAND_DISPLAY="$m_wd" desk --ctl unplug HEADLESS-3 >/dev/null 2>&1; sleep 3
+mq | grep -q '"name":"HEADLESS-3"' && fail "HEADLESS-3 not unplugged"
+mgo "$pA" 4
+[ "$(mscr HEADLESS-1)" = 4 ] && on mh4 HEADLESS-1 && [ "$(fld "$(mj mh4)" hidden)" = false ] \
+	&& pass "its home screen unplugged: workspace 4 opens where you are (A)" \
+	|| fail "home unplugged: $(mq | grep -o '"screens":[^]]*]') $(mj mh4)"
+kill $h4pid 2>/dev/null; wait $h4pid 2>/dev/null
 
 kill "$m_pid" 2>/dev/null; wait "$m_pid" 2>/dev/null
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk3.log | grep -q '^0$' \

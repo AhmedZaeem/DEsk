@@ -176,6 +176,8 @@ enum tile_act {
 	TILE_ACT_RESTORE_LAST,   /* and the last put by back where it came from */
 	TILE_ACT_SWAP_NEXT,      /* arg +1 / -1: the sheet in front and the next (or the one
 	                          * before) in the order change places (layoutmsg swapnext) */
+	TILE_ACT_BRING_WS,       /* arg a stack: shown on the screen the pointer is on, and made
+	                          * at home there (focusworkspaceoncurrentmonitor) */
 	TILE_ACT_COUNT,
 };
 

@@ -19,6 +19,18 @@ With `workspaces_per_screen = yes` (the default) each screen shows a stack
 of its own; with `no`, stacks are global and changing stack changes every
 screen together.
 
+Each stack with sheets in it has a **home screen**: the one it was last
+shown on (or the one `workspace_screen` gives it). `workspace N` (Super+N)
+shows a hidden stack with sheets in it on its home screen, in place of what
+that screen showed, and takes the keys and the pointer there; it never
+brings it to the screen you are on. An empty stack opens on the screen you
+are on, and is at home there. `bringworkspace N` (Super+Ctrl+N; Hyprland's
+`focusworkspaceoncurrentmonitor` too) takes stack N to the screen you are
+on -- from the screen showing it, which is given yours in its place -- and
+makes it at home there. With its home screen unplugged, a stack opens on
+the screen you are on, and goes home again once that screen is back (by
+its connector's name).
+
 A sheet's stack changes only when you move it: sent to a stack
 (`movetoworkspace`), moved to a screen (`movetoscreen`), or dragged onto
 another screen, where it joins the stack that screen shows. A stack brought
@@ -67,7 +79,7 @@ These stay out of the tiling and float:
 - folded, fullscreen and opened-out (maximised) sheets;
 - sheets you float yourself.
 
-A program that asks for its own window maximised (kitty does, when the size it remembers is too big) is tiled instead; the maximise key still opens a sheet out. A tiled sheet floats if you drag it away or pull one of its edges. A plain click on its heading leaves it tiled. In `monocle`, focus left/up and right/down go through the sheets in order. A window that asks for attention (a link opening in the browser) takes the desk to its stack.
+A program that asks for its own window maximised (kitty does, when the size it remembers is too big) is tiled instead; the maximise key still opens a sheet out. A tiled sheet floats only when you ask: `float`, a Super drag let go away from the other sheets, or one of its edges really pulled (more than 12 pixels; a click on an edge, or a hand's jitter, leaves it tiled). Dragged by its heading (the desk's, or the program's own), it goes back into the tiling where you let it go -- over another tiled sheet, the two change places -- unless you lay it at an edge. A program asking to be moved, pulled to a size or opened out does not take a tiled sheet out of the tiling, and an X11 program asking for another size is kept to its tile. Whenever a sheet leaves the tiling the log says why ("... leaves the tiling: floated (float)"). In `monocle`, focus left/up and right/down go through the sheets in order. A window that asks for attention (a link opening in the browser) takes the desk to its stack.
 `tiling off` puts every sheet back where it was before tiling took it.
 
 ## A double click on a heading
@@ -286,7 +298,8 @@ yours always win. The set matches `~/.config/hypr/ronin-binds.lua`:
 | Super+Shift+Return | promote to master |
 | Super+Shift+V, Super+W, Super+V | float / tile this sheet; tiling on / off; next layout |
 | Super+minus / equal, Super+Shift+minus / equal | master ratio −/+ 0.05, gaps −/+ 2 pt |
-| Super+1…0, Super+Shift+1…0, Super+Alt+1…0 | go to a stack; send a sheet there and follow; send it there and stay |
+| Super+1…0, Super+Shift+1…0, Super+Alt+1…0 | go to a stack (on its home screen); send a sheet there and follow; send it there and stay |
+| Super+Ctrl+1…0 | bring a stack to the screen you are on (`bringworkspace N`), its home now |
 | Super+grave, Super+Ctrl+H / L | the previous stack; the stack before / after |
 | Super+Tab, Super+Shift+Tab | next / previous sheet in tiling order |
 | Super+P, Super+Alt+C, Super+M | pin to every stack, centre, fold |
@@ -319,7 +332,7 @@ and Super+Ctrl+H and L still go between stacks.
 `layout master|dwindle|columns|monocle|next`, `ratio +0.05|0.6`,
 `gap +2|8`, `focus left|right|up|down`, `move left|right|up|down`,
 `cycle next|prev`, `workspace 1-10|next|prev|previous|special`,
-`movetoworkspace N|special`, `movetoworkspacesilent N|special`, `terminal`, `browser`,
+`movetoworkspace N|special`, `movetoworkspacesilent N|special`, `bringworkspace N`, `terminal`, `browser`,
 `files`, `editor`, `drawer`, `shelf`, `console`, `post`, `lock`,
 `logout`, `snip`, `clipboard`, `switcher`, `reload`, `pseudo`,
 `togglespecial`, `togglegroup`, `changegroupactive f|b`,

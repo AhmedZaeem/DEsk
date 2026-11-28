@@ -440,8 +440,9 @@ bool live_net_read(struct live_net *net)
 				&err, &reply, "s", was[k].uuid) >= 0 && sd_bus_message_read(reply, "o", &o) >= 0
 			&& o) {
 			snprintf(conn_of[k], sizeof conn_of[k], "%s", o);
-		} else if (err.name && strstr(err.name, "InvalidConnection")) {
-			gone[ngone++] = was[k].uuid;   /* its profile is no more: forgotten */
+		} else if (err.name && strstr(err.name, "InvalidConnection") && was[k].file[0]) {
+			gone[ngone++] = was[k].uuid;   /* its file known, and no profile by its uuid now: forgotten
+			 * (one known by uuid alone is kept: it may only not be there yet) */
 		}
 		sd_bus_error_free(&err);
 		sd_bus_message_unref(reply);

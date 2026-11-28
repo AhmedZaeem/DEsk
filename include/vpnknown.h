@@ -18,7 +18,9 @@
  * two programs never undo each other; written whole to a new file (O_EXCL, O_NOFOLLOW), synced,
  * renamed over, and the folder synced -- and only into a folder that is a real one of this
  * user's that nobody else may write in. At most VPN_KNOWN_CAP are kept: a new one pushes out the
- * one seen least lately, never one that is up now. */
+ * one seen least lately, never one that is up now. A tunnel whose FILE is known is forgotten once
+ * NetworkManager has no profile by its uuid; one known by uuid alone is kept (its profile may only
+ * not be there yet -- NetworkManager starting, a connection being imported). */
 #ifndef DESK_VPNKNOWN_H
 #define DESK_VPNKNOWN_H
 

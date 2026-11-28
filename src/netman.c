@@ -596,8 +596,9 @@ static void refresh_vpn(void)
 				&err, &reply, "s", was[i].uuid) >= 0 && sd_bus_message_read(reply, "o", &o) >= 0
 			&& o) {
 			snprintf(conn_of[i], sizeof conn_of[i], "%s", o);
-		} else if (err.name && strstr(err.name, "InvalidConnection")) {
-			gone[ngone++] = was[i].uuid;   /* NetworkManager has none by that uuid now */
+		} else if (err.name && strstr(err.name, "InvalidConnection") && was[i].file[0]) {
+			gone[ngone++] = was[i].uuid;   /* its file known, and NetworkManager has no profile by that uuid now:
+			 * forgotten (one known only by uuid may just not be there yet: kept) */
 		}
 		sd_bus_error_free(&err);
 		sd_bus_message_unref(reply);

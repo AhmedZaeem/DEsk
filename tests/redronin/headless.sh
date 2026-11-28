@@ -1566,6 +1566,8 @@ tok "move right A -> B"
 td move left; sleep 1.8
 [ "$(tord HEADLESS-1 | grep -c "$last")" = 1 ] && pass "tile2: move left from B's master: back on A" \
 	|| fail "tile2: move left B->A: A $(tord HEADLESS-1) B $(tord HEADLESS-2)"
+s=$(tj "$last"); [ $(( $(fld "$s" x) + $(fld "$s" w) )) -ge 1260 ] \
+	&& pass "tile2: ... at A's right edge, the side it came in by" || fail "tile2: arrived on A away from its right edge: $s"
 tok "move left B -> A"
 td movetoscreen right; sleep 1.8
 case " $(tord HEADLESS-2) " in *" $last "*) [ "$(fld "$(tj "$last")" workspace)" = 2 ] \
@@ -1575,6 +1577,8 @@ tok "movetoscreen right"
 s=$(tord HEADLESS-2); tfocus "${s##* }"; td move right; sleep 1.8
 case " $(tord HEADLESS-3) " in *" ${s##* } "*) pass "tile2: move right from B's right: onto the turned screen C";;
 	*) fail "tile2: move right B->C: B $(tord HEADLESS-2) C $(tord HEADLESS-3)";; esac
+s2=$(tj "${s##* }"); [ "$(fld "$s2" x)" -le 2260 ] \
+	&& pass "tile2: ... at C's left edge, the side it came in by" || fail "tile2: arrived on C away from its left edge: $s2"
 tok "move right B -> C (turned)"
 td movetoscreen down; sleep 1; tok "movetoscreen down (no screen there)"
 tfocus c3; td movetoworkspace 5; sleep 1.8; tok "movetoworkspace 5"
@@ -1593,6 +1597,18 @@ td float; sleep 1.8
 [ "$(fld "$(tj a1)" tiled)" = true ] && [ "$(fld "$(tj a1)" maximized)" = false ] \
 	&& pass "tile2: float again, opened out: back in the tiling with the one key" || fail "tile2: retile: $(tj a1)"
 tok "float toggled back"
+# 6b. opened out from the tiling by a double click on its heading (not floating): the float
+# key puts it back into its tile in one press, not floating and opened out
+A0=$(tord HEADLESS-1); s=$(tord HEADLESS-1); mx=${s%% *}
+td pointer $(thead "$mx"); sleep 0.3; td button left click 2; sleep 1.8
+[ "$(fld "$(tj "$mx")" maximized)" = true ] || fail "tile2: double click did not open $mx out: $(tj "$mx")"
+td float; sleep 1.8
+s=$(tj "$mx")
+[ "$(fld "$s" tiled)" = true ] && [ "$(fld "$s" maximized)" = false ] && [ "$(fld "$s" floating)" = false ] \
+	&& [ "$(tord HEADLESS-1)" = "$A0" ] \
+	&& pass "tile2: opened out by a double click, the float key: back in its own tile ($A0)" \
+	|| fail "tile2: float key on an opened-out tiled sheet: A $(tord HEADLESS-1) (was $A0) $s"
+tok "opened out, then the float key"
 # 7. sized by the keys: a tiled sheet's Super+Ctrl+arrows size its split, and it stays tiled
 tfocus a1; r0=$(tq | grep -o '"ratio":[0-9.]*' | cut -d: -f2); w0=$(fld "$(tj a1)" w)
 td snap right; sleep 1.5; w1=$(fld "$(tj a1)" w)

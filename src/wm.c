@@ -27738,6 +27738,50 @@ static void tile_seq_after(struct desk_server *server, struct desk_toplevel *v,
 	server->tile_sig = 0;
 }
 
+/* A sheet moved by the keys onto screen wo, beside w (the nearest tiled
+ * sheet that way): just before w in the order, or just after it --
+ * whichever lays it nearer the edge it came in by, as the layout of wo
+ * would have it then (master, dwindle, columns, a screen standing up:
+ * the order alone does not say which side a place is on). */
+static bool tile_takes(struct desk_toplevel *v, struct wlr_output *out);
+
+static bool tile_arrive_before(struct desk_server *server, struct desk_toplevel *v,
+	struct desk_toplevel *w, struct wlr_output *wo, enum tile_dir d)
+{
+	int n = 1, i = 0;
+	struct desk_toplevel *o;
+	wl_list_for_each(o, &server->toplevels, link) {
+		if (o != v && tile_takes(o, wo)) {
+			n++;
+			i += o->tile_seq < w->tile_seq;
+		}
+	}
+	if (n > SWITCHER_MAX || i + 1 >= n) {
+		return d == TILE_RIGHT || d == TILE_DOWN;
+	}
+	struct wlr_box a = max_area(server, wo);
+	int ows = out_ws(server, wo);
+	enum tile_layout lay = ws_layout_of(server, ows);
+	struct tile_shape sh;
+	ws_shape_of(server, ows, server->tile_flip, &sh);
+	double k = desk_px_per_pt(server->desk_w);
+	int gap = (int)lround(server->tile_gap_pt * k);
+	int go = server->conf.tile.smart_gaps && lay == TILE_LAYOUT_MONOCLE ? 0
+		: (int)lround(server->tile_gap_out_pt * k);
+	struct tile_box b[SWITCHER_MAX];
+	tile_arrange_shape(lay, (struct tile_box){ a.x, a.y, a.width, a.height }, n,
+		ws_ratio_of(server, ows), gap, go, &sh, b);
+	/* the middles of the two places, along the way it moved */
+	bool lr = d == TILE_LEFT || d == TILE_RIGHT;
+	double pb = lr ? b[i].x + b[i].w * 0.5 : b[i].y + b[i].h * 0.5;
+	double pa = lr ? b[i + 1].x + b[i + 1].w * 0.5 : b[i + 1].y + b[i + 1].h * 0.5;
+	if (fabs(pb - pa) < 1.0) {
+		return d == TILE_RIGHT || d == TILE_DOWN;
+	}
+	/* came in moving right (or down): by the left (top) edge, the smaller wins */
+	return (d == TILE_RIGHT || d == TILE_DOWN) ? pb < pa : pb > pa;
+}
+
 /* into the stack the screen out shows (a stack a screen), as a sheet carried there joins it */
 static void tile_join_screen_ws(struct desk_server *server, struct desk_toplevel *v,
 	struct wlr_output *out)
@@ -28291,7 +28335,7 @@ static bool tile_move_dir(struct desk_server *server, enum tile_dir d, double st
 				 * up. (It was swapped, the one there sent the other way, and
 				 * the next layout laid both back where they were.) */
 				group_leave(v);
-				if (d == TILE_RIGHT || d == TILE_DOWN) {
+				if (tile_arrive_before(server, v, w, wo, d)) {
 					tile_seq_before(server, v, w);
 				} else {
 					tile_seq_after(server, v, w);
@@ -31427,14 +31471,23 @@ static bool tile_do_act(struct desk_server *server, const struct tile_action *a,
 			view_fold_toggle(v);
 			break;
 		case TILE_ACT_FLOAT:
-			v->floating = !v->floating;
-			/* rr/tile2: back into the tiling in one key, from a half or opened out too */
-			if (!v->floating && server->tiling) {
+		{
+			/* rr/tile2: out of the tiling (floating, laid on a half, or opened
+			 * out -- an opened-out tiled sheet is not floating) the key puts it
+			 * back into the tiling in one press; only a tiled sheet (or any,
+			 * with tiling off) is floated. (Flipping floating first made an
+			 * opened-out sheet floating and opened out: nothing seen, and it
+			 * floated once put back.) */
+			bool back = server->tiling && !v->tiled
+				&& (v->floating || v->maximized || v->half);
+			v->floating = back ? false : !v->floating;
+			if (back) {
 				if (v->maximized && v->sheet.phase == SHEET_IDLE) {
 					view_toggle_max(v);
 				}
 				v->half = 0;
 			}
+		}
 			if (v->floating && v->tiled) {
 				v->tiled = false;
 				if (v->tile_was_set) {

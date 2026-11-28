@@ -157,16 +157,18 @@ it on three screens, one turned):
 
 - `move left|right|up|down` (Super+Shift+arrows or H J K L): a tiled sheet
   changes places with the one that way. With none that way on its screen,
-  it goes to the next screen that way, in beside the nearest sheet there,
-  on the side it came from (moving right it lands left of it, moving left
-  to its right), in the stack that screen shows; the screen it left closes
-  up. A floating sheet goes 40 points that way at once (a held key
+  it goes to the next screen that way, into the tiling beside the nearest
+  sheet there: just before or just after it in the order, whichever place
+  that screen's layout puts nearer the edge it came in by (moving right,
+  the left edge; on a screen standing up, in dwindle or columns alike), in
+  the stack that screen shows; the screen it left closes up. A floating sheet goes 40 points that way at once (a held key
   repeats); `move left 8` (Super+Alt+H J K L, Super+Alt+Shift+arrows) goes
   8, for the last few pixels. Its heading never goes off the screens.
 - `movetoscreen DIR` (Super+Ctrl+Shift+arrows): to the screen that way, the
   newest sheet in its tiling there (or in the middle, floating).
-- `float` (Super+Shift+V): out of the tiling, or back into it -- from a
-  half or opened out too, with the one key.
+- `float` (Super+Shift+V): a tiled sheet out of the tiling; a sheet out of
+  it -- floating, laid on a half, or opened out (a double click on its
+  heading) -- back into its tile, with the one key.
 - `snap DIR` (Super+Ctrl+arrows): a loose sheet snapped to a half, a third,
   opened out or back; a tiled one sized by its split.
 - `resize W H` (Super+minus / equal, with Shift taller / shorter): a
@@ -202,7 +204,10 @@ matches if any of the window's names does: its Wayland app_id (what
 and instance, and the id of the desktop file it was found to be
 (`org.gnome.Nautilus`, say). So `app_id:^kitty-float$` matches
 `kitty --class kitty-float`, which has no desktop file of its own (before
-2026-11-28 only the desktop id was tried, and that rule never matched). Every rule
+2026-11-28 only the desktop id was tried, and that rule never matched).
+A pattern is searched for in each of those names, not matched whole, so
+anchor it: `app_id:steam` also hits a game's `steam_app_1234` and the
+desktop id `com.valvesoftware.Steam`; `app_id:^steam$` hits Steam alone. Every rule
 that matches a window is applied when it comes up, in order, a later one
 winning where they disagree. A rule whose regex does not compile is
 reported in the log and left out.

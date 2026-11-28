@@ -1348,7 +1348,7 @@ static void tray_geo(const struct tile_station *st, struct tray_geo *g)
 		used += gap + sh;
 	}
 	if (niche_w > 0) {
-		used = used < 214 * k ? 214 * k : used;   /* (the incense, its bowl and its words) */
+		used = used < 232 * k ? 232 * k : used;   /* (the incense, its bowl and its words) */
 		g->niche.x = x + w - niche_w;
 		g->niche.y = top;
 		g->niche.w = niche_w;
@@ -1553,7 +1553,7 @@ static void incense_paint(cairo_t *cr, double w, double h, double k, double phas
 	const struct desk_theme *th = desk_theme_now();
 	double cx = w / 2;
 	/* from the foot up: its words, the shelf, the bowl of ash, the holder, the stick, the smoke */
-	double label_h = 36 * k, shelf = 7 * k;
+	double label_h = 44 * k, shelf = 7 * k;
 	double shelf_y = h - label_h - shelf;
 	double bowl_w = fmin(w * 0.82, 74 * k), bowl_h = 24 * k;
 	double ash_y = shelf_y - bowl_h + 5 * k;     /* the ash's surface */

@@ -3,8 +3,8 @@
  * The same way of drawing as the stacks changing (wstrans.c): a shader in
  * the compositor's own GL context, inside a wlroots render pass, into the
  * next buffer of a little swapchain that a scene buffer shows as it is.
- * Drawn only while something moves -- the rain through the open window
- * (thirty times a second), a flash, a drop, the cord swinging -- or once a
+ * Drawn only while something moves -- the rain (or the snow) through the
+ * open window (thirty times a second), a flash, a drop, the cord swinging -- or once a
  * second while a wet spot dries; at rest the last picture simply stays. */
 #define _POSIX_C_SOURCE 200809L
 #include "storm.h"
@@ -30,6 +30,7 @@
 #include "storm_glsl.h"
 
 #define DROPS 12
+#define FLAKES 24      /* snow going past the open window (storm.glsl's u_flakes) */
 #define CORD_X 0.30     /* the cord, across the screen as a share of its width */
 
 /* the light it is drawn in (desk_storm_light): night, shade, lamp, window */
@@ -46,6 +47,12 @@ static const struct desk_storm_light LIGHT_RONIN = {
 struct drop {
 	double at;          /* when it lands */
 	float x, y, seed;
+};
+
+/* a flake going past the open window: across (heights, before its sway),
+ * down, how fast, how big, how bright, and its sway's phase and pace */
+struct flake {
+	double x, y, v, r, a, ph, w;
 };
 
 struct desk_storm {
@@ -74,6 +81,8 @@ struct desk_storm {
 	struct drop drop[DROPS];
 	int ndrops;
 	double next_drop;
+	struct flake flake[FLAKES];
+	bool flakes_set;
 
 	int rain;               /* the loop's handle, while it plays */
 	int thunder;            /* thunder on its way (heard a moment after the flash) */
@@ -113,14 +122,18 @@ static double frand(struct desk_storm *s)
 struct prog {
 	GLint id;
 	GLint pos, size, time, open, flash, night, cord, drops, ndrops, bolt;
-	GLint shade, lamp, win, day, props;
+	GLint shade, lamp, win, day, props, flakes, nflakes;
 };
-static struct prog g_prog;
+/* two: the themes' (any light), and Ronin Night's as it was before there
+ * were themes (storm.glsl's STORM_RONIN), used whenever the light is that
+ * and nothing is going over, so its picture is the same to the bit */
+static struct prog g_prog[2];
 
-static GLuint compile(GLenum type, const char *src)
+static GLuint compile(GLenum type, const char *head, const char *src)
 {
 	GLuint sh = glCreateShader(type);
-	glShaderSource(sh, 1, &src, NULL);
+	const char *srcs[2] = { head, src };
+	glShaderSource(sh, 2, srcs, NULL);
 	glCompileShader(sh);
 	GLint ok = 0;
 	glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
@@ -134,16 +147,16 @@ static GLuint compile(GLenum type, const char *src)
 	return sh;
 }
 
-static struct prog *prog_get(void)
+static struct prog *prog_get(bool ronin)
 {
-	struct prog *p = &g_prog;
+	struct prog *p = &g_prog[ronin ? 1 : 0];
 	if (p->id != 0) {
 		return p->id > 0 ? p : NULL;
 	}
 	p->id = -1;
-	GLuint vs = compile(GL_VERTEX_SHADER,
+	GLuint vs = compile(GL_VERTEX_SHADER, "",
 		"attribute vec2 pos;\nvoid main() { gl_Position = vec4(pos, 0.0, 1.0); }\n");
-	GLuint fs = compile(GL_FRAGMENT_SHADER, STORM_GLSL);
+	GLuint fs = compile(GL_FRAGMENT_SHADER, ronin ? "#define STORM_RONIN 1\n" : "", STORM_GLSL);
 	if (!vs || !fs) {
 		return NULL;
 	}
@@ -176,6 +189,8 @@ static struct prog *prog_get(void)
 	p->win = glGetUniformLocation(id, "u_win");
 	p->day = glGetUniformLocation(id, "u_day");
 	p->props = glGetUniformLocation(id, "u_props");
+	p->flakes = glGetUniformLocation(id, "u_flakes");
+	p->nflakes = glGetUniformLocation(id, "u_nflakes");
 	return p;
 }
 
@@ -253,6 +268,46 @@ void desk_storm_flash(struct desk_storm *s, double now)
 	s->dirty = true;
 }
 
+/* ---- snow past the open window (a theme with snow: Yuki) ----
+ *
+ * Few and slow, in three depths: the far ones small and faint, the near
+ * ones bigger and softer. They fall only while the window is open (the
+ * shader draws them only there, and only then is it drawn every frame);
+ * one gone below the light comes in again at its top, somewhere else. */
+static void flake_new(struct desk_storm *s, struct flake *f, bool anywhere)
+{
+	double a = (double)s->w / s->h;
+	double depth = frand(s);                       /* 0 far .. 1 near */
+	f->x = a * 0.58 - 0.55 + 0.62 * frand(s);      /* (the open half, and a little over) */
+	f->y = anywhere ? 0.70 * frand(s) : -0.02 - 0.05 * frand(s);
+	f->v = 0.035 + 0.06 * depth + 0.01 * frand(s);  /* heights a second */
+	f->r = 0.0028 + 0.0060 * depth * depth;
+	f->a = 0.85 - 0.35 * depth;
+	f->ph = 6.2831853 * frand(s);
+	f->w = 0.5 + 0.6 * frand(s);
+}
+
+static void flakes_step(struct desk_storm *s, double dt)
+{
+	if (s->light.snow <= 0.0f || s->open_t <= 0.0) {
+		s->flakes_set = false;   /* (laid afresh next time) */
+		return;
+	}
+	if (!s->flakes_set) {
+		for (int i = 0; i < FLAKES; i++) {
+			flake_new(s, &s->flake[i], true);
+		}
+		s->flakes_set = true;
+	}
+	for (int i = 0; i < FLAKES; i++) {
+		struct flake *f = &s->flake[i];
+		f->y += f->v * dt;
+		if (f->y > 0.70) {
+			flake_new(s, f, false);
+		}
+	}
+}
+
 /* ---- drops ---- */
 
 static void drops_spawn(struct desk_storm *s, double now)
@@ -294,6 +349,21 @@ static void drops_age(struct desk_storm *s, double now)
 
 /* ---- drawing ---- */
 
+/* the light as it is now, Ronin Night's to the bit, with nothing of a
+ * theme's in it (storm.glsl's STORM_RONIN) */
+static bool light_is_ronin(const struct desk_storm *s)
+{
+	const struct desk_storm_light *r = &LIGHT_RONIN;
+	for (int i = 0; i < 3; i++) {
+		if (s->lv[LV_SHADE + i] != r->shade[i] || s->lv[LV_LAMP + i] != r->lamp[i]
+			|| s->lv[LV_WIN + i] != r->window[i]) {
+			return false;
+		}
+	}
+	return s->lv[LV_WINK] == r->window_k && s->lv[LV_DAY] == 0.0f && s->lv[LV_SNOW] == 0.0f
+		&& s->lv[LV_PETALS] == 0.0f && s->lv[LV_PRESENT] == 1.0f;
+}
+
 static bool draw(struct desk_storm *s, double now)
 {
 	struct prog *p;
@@ -306,7 +376,7 @@ static bool draw(struct desk_storm *s, double now)
 		wlr_buffer_unlock(buf);
 		return false;
 	}
-	p = prog_get();
+	p = prog_get(light_is_ronin(s));
 	if (!p) {
 		s->broken = true;
 	}
@@ -340,6 +410,20 @@ static bool draw(struct desk_storm *s, double now)
 		}
 		glUniform1i(p->ndrops, s->ndrops);
 		glUniform4f(p->bolt, s->bolt_near, s->bolt_across, s->bolt_seed, 0.0f);
+		/* the snow past the open window (none drawn without snow, or shut) */
+		int nf = s->lv[LV_SNOW] > 0.0f && s->open_t > 0.0 && s->flakes_set ? FLAKES : 0;
+		if (nf > 0 && p->flakes >= 0) {
+			GLfloat fv[FLAKES * 4];
+			for (int i = 0; i < nf; i++) {
+				const struct flake *f = &s->flake[i];
+				fv[i * 4 + 0] = (GLfloat)(f->x + 0.010 * sin(f->ph + now * f->w));
+				fv[i * 4 + 1] = (GLfloat)f->y;
+				fv[i * 4 + 2] = (GLfloat)f->r;
+				fv[i * 4 + 3] = (GLfloat)f->a;
+			}
+			glUniform4fv(p->flakes, nf, fv);
+		}
+		glUniform1i(p->nflakes, nf);
 		glBindBuffer(GL_ARRAY_BUFFER, 0);
 		glVertexAttribPointer((GLuint)p->pos, 2, GL_FLOAT, GL_FALSE, 0, tri);
 		glEnableVertexAttribArray((GLuint)p->pos);
@@ -539,6 +623,9 @@ static bool light_step(struct desk_storm *s, double now)
 	}
 	s->dirty = true;
 	s->lv_moving = t < 1.0;
+	if (!s->lv_moving) {
+		memcpy(s->lv, s->lv_to, sizeof s->lv);   /* (there to the bit: the shader knows Ronin Night's) */
+	}
 	return s->lv_moving;
 }
 
@@ -682,6 +769,7 @@ bool desk_storm_tick(struct desk_storm *s, double now, bool paused)
 		s->next_drop = 0.0;
 	}
 	drops_age(s, now);
+	flakes_step(s, dt);
 	bool splashing = false, drying = false;
 	for (int i = 0; i < s->ndrops; i++) {
 		double age = now - s->drop[i].at;
@@ -689,8 +777,9 @@ bool desk_storm_tick(struct desk_storm *s, double now, bool paused)
 		drying = true;
 	}
 
-	/* the rain heard through the open window, faded in and out */
-	double want = !paused && s->open ? s->conf.rain_gain * s->open_t : 0.0;
+	/* the rain heard through the open window, faded in and out (where it
+	 * snows there is none to hear: snow falls without a sound) */
+	double want = !paused && s->open ? s->conf.rain_gain * s->open_t * (1.0 - s->light.snow) : 0.0;
 	s->rain_gain += (want - s->rain_gain) * fmin(dt * 2.5, 1.0);
 	double rt = real_now();
 	if (s->rain && rt - s->rain_set > 0.9) {

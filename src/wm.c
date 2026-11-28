@@ -1486,12 +1486,14 @@ struct desk_server {
 	int relight;
 	double relight_t0, relight_p, relight_ready_at, relight_chosen;
 	/* a theme's wood being traced with the lamp up (theme_wood_in): the old
-	 * room laid over the desk as it was (its two sheets: theme_veil) and
+	 * room laid over the desk as it was (its desk's sheet, and the drawer's
+	 * if it is out: theme_veil) and
 	 * held there, a letter on it if it is traced from nothing, and when the
 	 * new one is in, let go of over DESK_THEME_CHANGE_S (theme_veil_t0 < 0:
-	 * held) */
+	 * held, theme_veil_k of the way gone already: another theme chosen
+	 * while it was going) */
 	bool theme_tracing;
-	double theme_trace_t0, theme_veil_t0;
+	double theme_trace_t0, theme_trace_real0, theme_veil_t0, theme_veil_k;
 	struct wlr_scene_buffer *theme_veil[2];
 	int relight_shown;
 	bool relight_counting;   /* the tracer's count is this trace's (it has been seen low) */
@@ -18682,8 +18684,15 @@ static struct wlr_scene_buffer *theme_veil_of(struct wlr_scene_buffer *was, cair
 static void theme_veil_lay(struct desk_server *server)
 {
 	struct desk_room_sheets sh;
+	if ((server->theme_veil[0] || server->theme_veil[1]) && server->theme_veil_t0 >= 0.0) {
+		/* chosen again while the old room was going: held where it had got
+		 * to, not put back -- that was the room from two themes ago */
+		double t = (monotonic_sec() - server->theme_veil_t0) / DESK_THEME_CHANGE_S;
+		server->theme_veil_k = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
+	}
 	if (!server->theme_veil[0] && !server->theme_veil[1]
 		&& desk_room_sheets(server->desk_w, server->desk_h, &sh)) {
+		server->theme_veil_k = 0.0;
 		server->theme_veil[0] = theme_veil_of(server->wallpaper, sh.background);
 		server->theme_veil[1] = theme_veil_of(server->drawer_sheet, sh.drawer);
 		wlr_log(WLR_INFO, "the room as it was held over the desk (%s, %s) until the new wood is in",
@@ -20895,7 +20904,7 @@ static void relight_tick(struct desk_server *server)
 
 /* A theme's wood, traced with the lamp up: the desk works in the old one
  * meanwhile (as on a first start, with the letter that says so), and the
- * new one comes in under the old as the old is let go (theme_veil_take).
+ * new one comes in under the old as the old is let go (theme_veil_lay, theme_tick).
  * Its room kept from the last time (draw.c keeps one for each wood), that
  * is a second or two; the first time, a minute or so. With a relight under
  * way, that is let finish in the new wood instead. */
@@ -20910,6 +20919,7 @@ static void theme_wood_in(struct desk_server *server)
 	gfx_switch(server);
 	server->theme_tracing = true;
 	server->theme_trace_t0 = monotonic_sec();
+	server->theme_trace_real0 = real_sec();
 	server_schedule_frames(server);
 }
 
@@ -20920,9 +20930,10 @@ static void theme_tick(struct desk_server *server)
 		bool ready = desk_scene_ready(server->desk_w, server->desk_h);
 		if (ready && server->icons_shown) {
 			server->theme_tracing = false;
-			server->theme_veil_t0 = now;   /* (and the old room let go of) */
+			/* (and the old room let go of, from as far as it had gone) */
+			server->theme_veil_t0 = now - server->theme_veil_k * DESK_THEME_CHANGE_S;
 			wlr_log(WLR_INFO, "the desk is made in %s's wood (%.1f s)", desk_theme_now()->name,
-				now - server->theme_trace_t0);
+				real_sec() - server->theme_trace_real0);
 		}
 		first_letter_tick(server, 1.0);
 	}
@@ -24072,8 +24083,8 @@ static void storm_tick(struct desk_server *server)
 	theme_storm_light(&sl);
 	desk_storm_light(server->storm, &sl);
 	desk_storm_present(server->storm, wanted);
-	if (!wanted) {
-		sc.lightning = false;
+	if (!wanted || desk_theme_now()->snow) {
+		sc.lightning = false;   /* (a snow night is a still one: no storm in it) */
 	}
 	desk_storm_configure(server->storm, &sc);
 	bool paused = locked(server) || screen_all_dark(server);

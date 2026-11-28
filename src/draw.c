@@ -3036,6 +3036,17 @@ struct wood {
 	7.2, 2.7, { 0.208, 0.156, 0.112 }, 1.0 }
 static const struct wood WOOD_WALNUT = WOOD_WALNUT_INIT;
 
+/* How clean a wood is kept, 0 .. 1, by how pale it is: what years of use
+ * leave in a dark wood -- knocks with dirt driven into them, grime where
+ * the cloth never reached, the rings of cups, the dark line of each seam --
+ * is grime on a pale one (hinoki, maple), which is scrubbed, as a dojo's
+ * floor is. Walnut, oak and the lacquers are 0: as they always were.
+ * (room.glsl's wood_clean is the same.) */
+static double wood_clean(vec3 light)
+{
+	return smoothstepf(0.40, 0.55, 0.2126 * light.x + 0.7152 * light.y + 0.0722 * light.z);
+}
+
 /* Timber, in three dimensions. Rings are the distance from a pith running
  * down the length of the board, so the figure opens into cathedrals where
  * the saw cut across the growth and closes into stripes where it did not --
@@ -3085,10 +3096,12 @@ static void timber_at(const struct wood *wd, vec3 q, double u, double v, struct 
 	double pore = pow(room_noise(u * 130.0, v * 6.5), 4.0);
 	m->albedo = vmul(m->albedo, 1.0 - pore * wd->pore);
 
+	double clean = wood_clean(wd->light);
 	if (plank > 0.0) {
+		/* (on a pale wood, a fine line, not a dark groove) */
 		double seam = fabs(bu - plank * 0.5);
-		seam = smoothstepf(plank * 0.5, plank * 0.5 - 0.055, seam);
-		m->albedo = vmul(m->albedo, 1.0 - seam * 0.55);
+		seam = smoothstepf(plank * 0.5, plank * 0.5 - 0.055 * (1.0 - 0.5 * clean), seam);
+		m->albedo = vmul(m->albedo, 1.0 - seam * 0.55 * (1.0 - 0.7 * clean));
 	}
 
 	m->rough = 0.26 + g * 0.13 + pore * 0.22;
@@ -3127,7 +3140,7 @@ static void timber_at(const struct wood *wd, vec3 q, double u, double v, struct 
 
 	/* Knocks: through the finish and into the timber, so they are darker
 	 * than the surface, not lighter. */
-	double nick = nick_at(u, v, 1.5, 3.0) * clampf(0.30 + touch, 0.0, 1.0);
+	double nick = nick_at(u, v, 1.5, 3.0) * clampf(0.30 + touch, 0.0, 1.0) * (1.0 - clean);
 
 	/* Varnish. It was even once. Where a sleeve has been going back and
 	 * forth since, it is thin, and where the scratches are it is cut. */
@@ -3140,7 +3153,7 @@ static void timber_at(const struct wood *wd, vec3 q, double u, double v, struct 
 	 * the timber under it has never been polished. A knock goes the other
 	 * way, because it is dirt driven into open grain. */
 	m->albedo = vmix(m->albedo, vmul(vadd(m->albedo, v3(0.055, 0.044, 0.034)), 1.55),
-		sc * 0.62);
+		sc * 0.62 * (1.0 - 0.6 * clean));
 	m->albedo = vmix(m->albedo, vmul(m->albedo, 0.40), nick * 0.85);
 	m->rough = clampf(m->rough + nick * 0.30, 0.05, 1.0);
 	m->coat = clampf(m->coat * (1.0 - nick * 0.80), 0.0, 1.0);
@@ -3151,7 +3164,7 @@ static void timber_at(const struct wood *wd, vec3 q, double u, double v, struct 
 	/* Grime. Not dust -- dust settles and this is rubbed in: the grey that
 	 * collects wherever a cloth has never quite reached, which is the
 	 * opposite of where the hand goes. */
-	double grime = (1.0 - touch) * use * 0.55
+	double grime = (1.0 - touch) * use * 0.55 * (1.0 - clean)
 		* clampf(room_fbm2(q.x * 0.34 + 11.0, q.z * 0.34 + 2.0) * 1.5 - 0.30, 0.0, 1.0);
 	m->albedo = vmix(m->albedo, v3(0.062, 0.050, 0.042), grime * 0.26);
 	m->rough = clampf(m->rough + grime * 0.16, 0.05, 1.0);
@@ -3327,12 +3340,24 @@ static void desk_wood_at(vec3 q, double u, double v, struct mtl *m, double plank
 	m->albedo = stained(m->albedo, atomic_load_explicit(&g_stain_bake, memory_order_relaxed));
 }
 
+/* wood_clean for the desk's own wood, as desk_wood_at has it */
+static double desk_wood_clean(void)
+{
+	if (g_desk_as_made) {
+		return wood_clean(WOOD_WALNUT.light);
+	}
+	return wood_clean(DESK_WOODS[atomic_load_explicit(&g_wood_bake, memory_order_relaxed)].light);
+}
+
 /* Somebody has been putting a cup down on this desk for years and not
  * always on a mat. What is left is a ring, because the edge of the puddle
  * is what dried last and darkest -- and it is never a whole ring, because
  * it got wiped at while it was still wet. */
-static void desk_stains(vec3 w, struct mtl *m)
+static void desk_stains(vec3 w, struct mtl *m, double clean)
 {
+	if (clean >= 1.0) {
+		return;   /* a pale wood, kept clean (wood_clean) */
+	}
 	static const struct { double x, z, r, a; } RING[3] = {
 		{ -2.10,  3.40, 1.30, 1.00 },
 		{  5.70,  0.90, 1.14, 0.72 },
@@ -3346,17 +3371,17 @@ static void desk_stains(vec3 w, struct mtl *m)
 		double a = atan2(dz, dx);
 		double keep = smoothstepf(0.28, 0.64,
 			room_fbm2(cos(a) * 1.7 + i * 7.3, sin(a) * 1.7 + i * 2.9));
-		double ring = edge * keep * RING[i].a;
+		double ring = edge * keep * RING[i].a * (1.0 - clean);
 		m->albedo = vmix(m->albedo, vmul(m->albedo, 0.58), ring * 0.60);
 		m->albedo = vmix(m->albedo, vmul(m->albedo, 1.12),
-			inside * keep * RING[i].a * 0.14);
+			inside * keep * RING[i].a * 0.14 * (1.0 - clean));
 		m->rough = clampf(m->rough + ring * 0.26, 0.05, 1.0);
 		m->coat = clampf(m->coat * (1.0 - ring * 0.60), 0.0, 1.0);
 	}
 	/* and one spill nobody got to in time */
 	double sx = (w.x - 8.60) / 2.30, sz = (w.z + 4.10) / 1.70;
 	double sd = sqrt(sx * sx + sz * sz) * (0.75 + room_fbm2(w.x * 0.8 + 3.0, w.z * 0.8) * 0.6);
-	double spill = smoothstepf(1.05, 0.45, sd);
+	double spill = smoothstepf(1.05, 0.45, sd) * (1.0 - clean);
 	m->albedo = vmix(m->albedo, vmul(m->albedo, 0.68), spill * 0.40);
 	m->coat = clampf(m->coat * (1.0 - spill * 0.50), 0.0, 1.0);
 	m->rough = clampf(m->rough + spill * 0.14, 0.05, 1.0);
@@ -3605,7 +3630,7 @@ static void icon_material(int kind, int id, vec3 p, struct mtl *m)
 	case MID_DESK_TOP:
 		/* the top is made of boards running front to back */
 		desk_wood_at(w, w.x, w.z, m, 5.4, 1.00);
-		desk_stains(w, m);
+		desk_stains(w, m, desk_wood_clean());
 		break;
 	case MID_DESK_BODY:
 		/* the ends and the back rail: knees and shoes, not hands */
@@ -7543,7 +7568,7 @@ static vec3 desk_albedo_at(vec3 p, vec3 n, int mid, bool as_made)
 		} else {
 			desk_wood_at(p, p.x, p.z, &m, 5.4, 1.00);
 		}
-		desk_stains(p, &m);
+		desk_stains(p, &m, as_made ? 0.0 : desk_wood_clean());
 		break;
 	case MID_DRAWER_FACE:
 		if (as_made) {
@@ -12858,6 +12883,13 @@ static const struct desk_rgb TH_GLOW0 = { 1.0, 0.62, 0.20 };
 static void th_as(struct desk_rgb now, struct desk_rgb was, double r, double g, double b,
 	double out[3])
 {
+	if (now.r == was.r && now.g == was.g && now.b == was.b) {
+		/* (r * w / w is not always r: Ronin Night's colours to the bit) */
+		out[0] = clampf(r, 0.0, 1.0);
+		out[1] = clampf(g, 0.0, 1.0);
+		out[2] = clampf(b, 0.0, 1.0);
+		return;
+	}
 	out[0] = clampf(r * now.r / fmax(was.r, 1e-3), 0.0, 1.0);
 	out[1] = clampf(g * now.g / fmax(was.g, 1e-3), 0.0, 1.0);
 	out[2] = clampf(b * now.b / fmax(was.b, 1e-3), 0.0, 1.0);
@@ -12886,6 +12918,25 @@ static void th_accent(double r, double g, double b, double out[3])
 static void th_glow(double r, double g, double b, double out[3])
 {
 	th_as(desk_theme_now()->glow, TH_GLOW0, r, g, b, out);
+}
+
+/* A deep, unlit shade of the ember (an LED's socket, say). Scaled channel by
+ * channel as th_glow does, a deep red stays reddish however grey the theme's
+ * glow is; so in a theme whose glow has next to no colour (Sumi's white LED)
+ * it is the glow itself, as dark as that shade. */
+static void th_glow_deep(double r, double g, double b, double out[3])
+{
+	struct desk_rgb c = desk_theme_now()->glow;
+	double hi = fmax(c.r, fmax(c.g, c.b)), lo = fmin(c.r, fmin(c.g, c.b));
+	if (hi - lo >= 0.15) {
+		th_glow(r, g, b, out);
+		return;
+	}
+	double y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+	double yc = fmax(0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b, 1e-3);
+	out[0] = clampf(c.r * y / yc, 0.0, 1.0);
+	out[1] = clampf(c.g * y / yc, 0.0, 1.0);
+	out[2] = clampf(c.b * y / yc, 0.0, 1.0);
 }
 
 /* One tile of paper for each paper there has been (a theme changed back
@@ -44053,6 +44104,8 @@ struct lk_rig {
 	vec3 sky_hi, sky_lo;       /* reflected: the sky overhead and at the horizon */
 	vec3 gnd_hi, gnd_lo;       /* and the street, near and far below */
 	double wet, snow;
+	double moon_key;           /* 0 .. 1: the moon is what the door is seen by (a snow
+	                            * night with its lamps turned low): it throws shadows */
 	vec3 haze;                 /* the haze, in linear light, and how thick, a metre */
 	double haze_k;
 	double exposure;
@@ -44230,6 +44283,19 @@ static void lk_rig_for(const struct desk_door_mood *m0, struct lk_rig *r)
 	}
 	double moon = 0.35 + 0.65 * clampf(m->moon, 0.0, 1.0);
 	r->moon_col = vmul(LK_MOON_COL, moon * (1.0 - day) * (1.0 - cloud_of(wx)));
+	/* a clear night after snow with the lamps turned low (Yuki): the moon,
+	 * off the snow, is the light the door is seen by -- cold, blue, from the
+	 * left, throwing shadows -- and the lamps are a glow in it: the porch
+	 * lamp overhead down further than the lantern, which is turned to the
+	 * theme's lamps and no more, and the room's light through the pane
+	 * a little less warm on the door */
+	double moonlit = snow_lying && !dull && lamps < 1.0 ? (1.0 - day) * (1.0 - lamps) : 0.0;
+	if (moonlit > 0.0) {
+		r->moon_col = vmul(r->moon_col, 1.0 + 5.0 * moonlit);
+		r->moon_key = moonlit;
+		r->porch *= 1.0 - moonlit;
+		r->glass *= 1.0 - 0.35 * moonlit;
+	}
 	/* the light all round: the night, the blue of the evening, the day --
 	 * a grey one, under cloud; darker for rain, lighter off snow */
 	vec3 day_hi = v3(0.36, 0.44, 0.60), day_lo = v3(0.22, 0.19, 0.15);
@@ -46169,7 +46235,18 @@ static vec3 lk_shade(const struct lk_scene *sc, vec3 p, vec3 v, const struct lk_
 		double nol = vdot(n, l);
 		if (nol > 0.0 && vdot(h->n, l) > -0.05) {
 			double sh = lk_in_doorway(p) ? lk_tunnel(p, l, 1e3, 1e3 * 0.012) : 1.0;
+			if (sc->rig.moon_key > 0.0 && sh > 0.002) {
+				/* the key light: its shadows, soft (a moon's disc, and the snow's glow) */
+				sh = lk_shadow(sc, p, h->n, l, 60.0, 60.0 * 0.02, 2, h);
+			}
 			col = vadd(col, vmul3(vmul(diff, 1.0 / M_PI), vmul(sc->rig.moon_col, nol * sh)));
+			if (sc->rig.moon_key > 0.0 && m->coat > 0.0 && sh > 0.002) {
+				/* and its sheen on the lacquer */
+				vec3 hv = vnorm(vadd(v, l));
+				double fw = pow(1.0 - fmax(vdot(v, hv), 0.0), 5.0);
+				double cs = lk_ggx(n, v, l, 0.10, 0.02) * (0.04 + 0.96 * fw) * m->coat;
+				col = vadd(col, vmul(sc->rig.moon_col, nol * sh * cs));
+			}
 		}
 	}
 	/* the room's light, out through the doorway once it is open */
@@ -46702,6 +46779,21 @@ static void lk_weather_on(const struct lk_scene *sc, const struct lk_hit *h, vec
 		/* on the wall, only the very lip of each course */
 		double ny = h->id == LK_WALL_ID ? (m->n.y - 0.22) * 4.0 : h->n.y;
 		double up = smoothstepf(0.40, 0.80, ny);
+		/* the lantern's roof is above the eye: what is seen of the snow on
+		 * it is its edge, a rounded white lip along the top of the cap and
+		 * its finial, a little uneven */
+		if (h->id == LK_IRON && fabs(h->n.y) < 0.5) {
+			for (int b = 1; b <= 2; b++) {
+				const vec3 lo = LK_LANTERN[b].lo, hi = LK_LANTERN[b].hi;
+				if (p.y >= lo.y - 1e-4 && p.y <= hi.y + 1e-4 && p.x >= lo.x - 1e-3
+					&& p.x <= hi.x + 1e-3 && p.z >= lo.z - 1e-3 && p.z <= hi.z + 1e-3) {
+					double lump = room_noise(p.x * 90.0 + p.z * 70.0, 3.0 + b);
+					double depth = (b == 1 ? 0.016 : 0.010) * (0.55 + 0.7 * lump)
+						* smoothstepf(0.25, 0.75, g->snow);
+					up = fmax(up, smoothstepf(hi.y - depth - 0.002, hi.y - depth + 0.002, p.y));
+				}
+			}
+		}
 		if (up > 0.0) {
 			double drift = room_noise(p.x * 23.0 + p.z * 11.0, p.z * 23.0 + p.y * 9.0);
 			double cover = up * smoothstepf(0.15, 0.45, g->snow * (0.55 + 0.6 * drift));
@@ -50536,7 +50628,9 @@ static void lk_slot(cairo_t *cr, const struct lk_scene *sc, const struct lk_cam 
 			a = 1.0;
 		}
 		cairo_arc(cr, x, 0, r, 0, 2 * M_PI);
-		cairo_set_source_rgba(cr, 0.45, 0.16, 0.06, 0.22 * fade);
+		double sock[3];
+		th_glow_deep(0.45, 0.16, 0.06, sock);   /* (Sumi's: a warm grey, not red) */
+		cairo_set_source_rgba(cr, sock[0], sock[1], sock[2], 0.22 * fade);
 		cairo_fill(cr);
 		if (a > 0.01) {
 			a *= fade;
@@ -50743,7 +50837,7 @@ bool desk_lock_fx_wanted(const struct desk_door_mood *m0)
 		m = &mm;
 	}
 	return m && m->set && (m->weather == DESK_WX_RAIN || m->weather == DESK_WX_SNOW
-		|| m->weather == DESK_WX_STORM
+		|| m->weather == DESK_WX_STORM || desk_theme_now()->lock_snow
 		|| (m->decor & (DESK_DECOR_XMAS | DESK_DECOR_NEWYEAR | DESK_DECOR_BIRTHDAY
 			| DESK_DECOR_HALLOWEEN)));
 }
@@ -51257,6 +51351,9 @@ void desk_draw_lock_fx(cairo_t *cr, int w, int h, const struct desk_lock_look *l
 		lkfx_rain(cr, w, h, t, m->weather == DESK_WX_STORM ? 1.0 : heavy, a, night);
 	} else if (m->weather == DESK_WX_SNOW) {
 		lkfx_snow(cr, w, h, t, heavy, a);
+	} else if (desk_theme_now()->lock_snow && !(m->weather == DESK_WX_FOG)) {
+		/* after the snow (Yuki): a few flakes still coming down, slowly */
+		lkfx_snow(cr, w, h, t * 0.7, 0.0, a * 0.55);
 	}
 	if (m->weather == DESK_WX_STORM) {
 		double f = lkfx_flash(t);

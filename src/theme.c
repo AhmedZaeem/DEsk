@@ -641,37 +641,65 @@ bool desk_theme_load(const char *name, struct desk_theme *t, char *why, size_t w
 
 /* ---- the one drawn in ---- */
 
-/* Swapped whole: a reader holds a slot for one drawing, and the next
- * theme goes into another, so nothing it reads changes under it. Themes
- * change seconds apart at the quickest. */
-#define SLOTS 4
-static struct desk_theme g_slot[SLOTS];
-static _Atomic int g_cur = -1;
+/* Each theme drawn in is a copy of its own that is never changed, nor let
+ * go of, once it is set: a reader that holds desk_theme_now() for as long
+ * as it likes -- a sheet being drawn on another thread, a trace -- never
+ * sees one half copied over by the next. (Slots handed round in turn could
+ * be written over under a reader slow enough.) A theme set again that is
+ * the same as one kept already is that one, so going back and forth between
+ * themes keeps no more than one copy of each. */
+static const struct desk_theme *_Atomic g_now;
+static struct desk_theme **g_kept;
+static size_t g_nkept;
 static _Atomic unsigned g_gen = 1;
 static _Atomic bool g_explicit;
 static pthread_mutex_t g_set_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+static struct desk_theme g_first;
 
 static void first(void)
 {
-	desk_theme_defaults(&g_slot[0]);
-	atomic_store(&g_cur, 0);
+	desk_theme_defaults(&g_first);
+	atomic_store(&g_now, &g_first);
 }
 
 const struct desk_theme *desk_theme_now(void)
 {
 	pthread_once(&g_once, first);
-	return &g_slot[atomic_load(&g_cur)];
+	return atomic_load(&g_now);
 }
 
 void desk_theme_set(const struct desk_theme *t)
 {
 	pthread_once(&g_once, first);
 	pthread_mutex_lock(&g_set_lock);
-	int next = (atomic_load(&g_cur) + 1) % SLOTS;
-	g_slot[next] = *t;
-	atomic_store(&g_cur, next);
-	atomic_fetch_add(&g_gen, 1u);
+	const struct desk_theme *use = NULL;
+	if (memcmp(&g_first, t, sizeof *t) == 0) {
+		use = &g_first;
+	}
+	for (size_t i = 0; !use && i < g_nkept; i++) {
+		if (memcmp(g_kept[i], t, sizeof *t) == 0) {
+			use = g_kept[i];
+		}
+	}
+	if (!use) {
+		struct desk_theme *c = malloc(sizeof *c);
+		struct desk_theme **k = realloc(g_kept, (g_nkept + 1) * sizeof *k);
+		if (k) {
+			g_kept = k;
+		}
+		if (c && k) {
+			memcpy(c, t, sizeof *c);
+			g_kept[g_nkept++] = c;
+			use = c;
+		} else {
+			free(c);   /* (out of memory: the theme stays as it was) */
+		}
+	}
+	if (use) {
+		atomic_store(&g_now, use);
+		atomic_fetch_add(&g_gen, 1u);
+	}
 	pthread_mutex_unlock(&g_set_lock);
 }
 

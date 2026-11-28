@@ -1435,6 +1435,12 @@ struct mtl {
 	float edge;
 };
 
+/* draw.c's wood_clean: a pale wood is kept clean of what use leaves in a dark one */
+float wood_clean(vec3 light)
+{
+	return smoothstepf(0.40, 0.55, 0.2126 * light.x + 0.7152 * light.y + 0.0722 * light.z);
+}
+
 void walnut_at(vec3 q, float u, float v, inout mtl m, float plank, float use, bool desk)
 {
 	/* walnut, or the desk's own timber */
@@ -1480,10 +1486,18 @@ void walnut_at(vec3 q, float u, float v, inout mtl m, float plank, float use, bo
 	float pore = spow(room_noise(u * 130.0, v * 6.5), 4.0);
 	m.albedo *= 1.0 - pore * w_grain.z;
 
+	/* (each change for a clean wood only where there is one: a dark wood's
+	 * sums are the very ones they were, so its picture is the same to the bit) */
+	float clean = wood_clean(w_light);
 	if (plank > 0.0) {
 		float seam = abs(bu - plank * 0.5);
-		seam = smoothstepf(plank * 0.5, plank * 0.5 - 0.055, seam);
-		m.albedo *= 1.0 - seam * 0.55;
+		if (clean > 0.0) {
+			seam = smoothstepf(plank * 0.5, plank * 0.5 - 0.055 * (1.0 - 0.5 * clean), seam);
+			m.albedo *= 1.0 - seam * 0.55 * (1.0 - 0.7 * clean);
+		} else {
+			seam = smoothstepf(plank * 0.5, plank * 0.5 - 0.055, seam);
+			m.albedo *= 1.0 - seam * 0.55;
+		}
 	}
 
 	m.rough = 0.26 + g * 0.13 + pore * 0.22;
@@ -1510,13 +1524,20 @@ void walnut_at(vec3 q, float u, float v, inout mtl m, float plank, float use, bo
 	sc = clampf(sc * (0.35 + touch * 1.35), 0.0, 1.0);
 
 	float nick = nick_at(u, v, 1.5, 3.0) * clampf(0.30 + touch, 0.0, 1.0);
+	if (clean > 0.0) {
+		nick *= 1.0 - clean;
+	}
 
 	float worn = clampf(touch * 1.05 + sc * 0.90, 0.0, 1.0);
 	m.coat = clampf(m.coat - 0.42 * worn, 0.04, 1.0);
 	m.coat_rough = clampf(m.coat_rough + worn * 0.30 + sc * 0.14, 0.02, 1.0);
 	m.rough = clampf(m.rough + worn * 0.18 + sc * 0.20, 0.05, 1.0);
 
-	m.albedo = mix(m.albedo, (m.albedo + vec3(0.055, 0.044, 0.034)) * 1.55, sc * 0.62);
+	if (clean > 0.0) {
+		m.albedo = mix(m.albedo, (m.albedo + vec3(0.055, 0.044, 0.034)) * 1.55, sc * 0.62 * (1.0 - 0.6 * clean));
+	} else {
+		m.albedo = mix(m.albedo, (m.albedo + vec3(0.055, 0.044, 0.034)) * 1.55, sc * 0.62);
+	}
 	m.albedo = mix(m.albedo, m.albedo * 0.40, nick * 0.85);
 	m.rough = clampf(m.rough + nick * 0.30, 0.05, 1.0);
 	m.coat = clampf(m.coat * (1.0 - nick * 0.80), 0.0, 1.0);
@@ -1525,6 +1546,9 @@ void walnut_at(vec3 q, float u, float v, inout mtl m, float plank, float use, bo
 
 	float grime = (1.0 - touch) * use * 0.55
 		* clampf(room_fbm2(q.x * 0.34 + 11.0, q.z * 0.34 + 2.0) * 1.5 - 0.30, 0.0, 1.0);
+	if (clean > 0.0) {
+		grime *= 1.0 - clean;
+	}
 	m.albedo = mix(m.albedo, vec3(0.062, 0.050, 0.042), grime * 0.26);
 	m.rough = clampf(m.rough + grime * 0.16, 0.05, 1.0);
 }
@@ -1548,7 +1572,7 @@ vec3 stained(vec3 a)
 	return a;
 }
 
-void desk_stains(vec3 w, inout mtl m)
+void desk_stains(vec3 w, inout mtl m, float clean)
 {
 	const vec4 RING[3] = vec4[3](
 		vec4(-2.10, 3.40, 1.30, 1.00),
@@ -1563,14 +1587,22 @@ void desk_stains(vec3 w, inout mtl m)
 		float keep = smoothstepf(0.28, 0.64,
 			room_fbm2(cos(a) * 1.7 + float(i) * 7.3, sin(a) * 1.7 + float(i) * 2.9));
 		float ring = edge * keep * RING[i].w;
+		float in_k = inside * keep * RING[i].w * 0.14;
+		if (clean > 0.0) {
+			ring *= 1.0 - clean;
+			in_k *= 1.0 - clean;
+		}
 		m.albedo = mix(m.albedo, m.albedo * 0.58, ring * 0.60);
-		m.albedo = mix(m.albedo, m.albedo * 1.12, inside * keep * RING[i].w * 0.14);
+		m.albedo = mix(m.albedo, m.albedo * 1.12, in_k);
 		m.rough = clampf(m.rough + ring * 0.26, 0.05, 1.0);
 		m.coat = clampf(m.coat * (1.0 - ring * 0.60), 0.0, 1.0);
 	}
 	float sx = (w.x - 8.60) / 2.30, sz = (w.z + 4.10) / 1.70;
 	float sd = sqrt(sx * sx + sz * sz) * (0.75 + room_fbm2(w.x * 0.8 + 3.0, w.z * 0.8) * 0.6);
 	float spill = smoothstepf(1.05, 0.45, sd);
+	if (clean > 0.0) {
+		spill *= 1.0 - clean;
+	}
 	m.albedo = mix(m.albedo, m.albedo * 0.68, spill * 0.40);
 	m.coat = clampf(m.coat * (1.0 - spill * 0.50), 0.0, 1.0);
 	m.rough = clampf(m.rough + spill * 0.14, 0.05, 1.0);
@@ -2130,7 +2162,7 @@ mtl icon_material(int id, vec3 pw)
 			m.albedo *= 0.78;
 			m.rough = clampf(m.rough + 0.22, 0.2, 1.0);
 		} else if (id == MID_DESK_TOP) {
-			desk_stains(w, m);
+			desk_stains(w, m, wood_clean(u_wood_light));
 		} else if (id == MID_DESK_BODY) {
 			m.albedo *= 0.72;
 			m.coat *= 0.55;

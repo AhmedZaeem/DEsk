@@ -12,7 +12,7 @@ DEsk comes with six:
 | Ronin Night 浪人の夜 | `ronin-night` | The desk as Red Ronin made it: black urushi worn through to vermilion, indigo felt, moonlight through the shoji, a storm somewhere out there. |
 | Dojo Morning 道場の朝 | `dojo-morning` | The same room after the night: bare pale hinoki, the low sun laying the lattice across it. |
 | Sakura 桜 | `sakura` | Spring dusk: cherry wood, a pink light through the shoji, a few petals blown in on the desk. |
-| Yuki 雪 | `yuki` | Winter night: cold moonlight, brighter for the snow, snow lying on the lattice and the sill. |
+| Yuki 雪 | `yuki` | Winter night: cold moonlight, brighter for the snow, snow lying white on the lattice and the sill, and falling past the window when it is open. No thunder, no rain to hear. |
 | Sumi 墨 | `sumi` | Ink on washi and nothing else: greys of sumi, a grey felt, the door drained of colour; one vermilion seal. |
 | DEsk Classic | `desk-classic` | The original DEsk: walnut, lamplight, cream paper, no storm. |
 
@@ -48,9 +48,10 @@ petals or the snow coming or going with it, all on the one curve. The sheets are
 the new paper and inks as it begins.
 
 A theme in another wood has the room traced again in it. The room as it was is held over the
-desk meanwhile (both its sheets, the desk's and the drawer's), so nothing stands in for the new
-one on the screen and the desk works as before; when the new room is there the old is let go of
-over it in the same 1.2 seconds, on the same curve. Each wood's room is kept on disk
+desk meanwhile (the desk's sheet, and the drawer's too if the drawer is out), so nothing stands
+in for the new one on the screen and the desk works as before; when the new room is there the
+old is let go of over it in the same 1.2 seconds, on the same curve. Another theme chosen while
+it is going holds it where it had got to, and it goes on from there when that one's room is in. Each wood's room is kept on disk
 (`~/.cache/desk`, a few MB each), so a theme gone back to is read back in a second or two and
 nothing is said about it. The first time in a wood takes about five seconds on a GPU and
 minutes without one, and only then does a letter on the desk say so (the first start's letter).
@@ -59,7 +60,8 @@ A theme in the same wood (Ronin Night and Yuki) traces nothing.
 Shell Settings follows the theme too: its paper and its sticky-note tabs are drawn in the theme
 it shows on its *THEME* row, as soon as shell.conf says so.
 
-Nothing about a theme makes a sound.
+Nothing about a theme makes a sound; snow (Yuki) only takes one away, the rain through the open
+window.
 
 ## A theme of your own
 
@@ -109,7 +111,8 @@ window = 1.0 0.90 0.74      # the light through the shoji
 window_strength = 2.2       # 1 is Ronin Night's moon, up to 4
 day = yes           # that light by day too, not only at night (the sun)
 petals = no         # a few sakura petals on the desk
-snow = no           # snow on the lattice and the sill
+snow = no           # snow on the lattice and the sill, falling past the open window
+                    # (instead of the rain: none heard, and no lightning)
 storm = yes         # no: no storm, no shoji and no cord at all
 
 [Lock]
@@ -117,6 +120,8 @@ sun = morning       # real (as it is outside), morning, noon, dusk or night
 weather = clear     # real, clear, clouds, overcast, fog, rain, snow or storm
 saturation = 1.0    # 1 as traced, 0 grey (Sumi's door)
 lamps = 1           # the porch lamp and the lantern: 1 as their sensor has them, 0 out
+                    # (below 1 with snow lying under a clear night sky, the moon is the
+                    # light the door is seen by, and the porch lamp is down further)
 moon = real         # real, or 0 (new) to 1 (full)
 snow = no           # snow lying at the door whatever the sky (Yuki: a clear night after it)
 greeter_light = #F2C46B   # the login's slot: its lit letters,

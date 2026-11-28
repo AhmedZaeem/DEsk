@@ -653,7 +653,13 @@ void desk_storm_configure(struct desk_storm *s, const struct desk_storm_conf *co
 	if (!s || !conf) {
 		return;
 	}
-	if (memcmp(&s->conf, conf, sizeof *conf) != 0) {
+	/* field by field: the struct has padding after its bools, and one built
+	 * on the stack each frame has whatever was there in it -- compared whole,
+	 * it differed every frame, and the overlay was drawn again every frame
+	 * and the next lightning chosen afresh (so never came) */
+	const struct desk_storm_conf *c = &s->conf;
+	if (c->lightning != conf->lightning || c->night != conf->night
+		|| c->rain_gain != conf->rain_gain || c->test != conf->test) {
 		s->conf = *conf;
 		s->next_flash = 0.0;   /* chosen again */
 		s->dirty = true;

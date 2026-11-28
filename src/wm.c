@@ -899,6 +899,7 @@ struct desk_server {
 	int snd_slide[2], slide_of;
 	double slide_v, slide_x, slide_y, slide_at;
 	struct wl_event_source *slide_timer;
+	struct wl_event_source *lock_fx_timer;   /* the door's few flakes: their next picture */
 	/* the drawer on a finger, or let go of by one (drawer_snd_*): the same, its runs out or in,
 	 * how far out it was last (pixels) and which way it was going */
 	int snd_drun[2], drun_of;
@@ -24070,7 +24071,7 @@ static void storm_tick(struct desk_server *server)
 		return;
 	}
 	const char *test = getenv("DESK_STORM_TEST");
-	struct desk_storm_conf sc = {
+	struct desk_storm_conf sc = {   /* (compared field by field: desk_storm_configure) */
 		.lightning = server->conf.storm,
 		.night = server->conf.night_dark / 100.0,
 		.rain_gain = server->conf.rain_volume / 100.0,
@@ -26100,6 +26101,12 @@ static void lock_key(struct desk_server *server, struct xkb_state *xkb, uint32_t
 }
 
 /* Once a frame while something about the door is moving. */
+static int lock_fx_timer_cb(void *data)
+{
+	server_schedule_frames(data);
+	return 0;
+}
+
 static void lock_tick(struct desk_server *server)
 {
 	if (!locked(server)) {
@@ -26177,11 +26184,23 @@ static void lock_tick(struct desk_server *server)
 		struct desk_lock_look lk;
 		lock_look(server, &lk);
 		if (desk_lock_fx_wanted(&lk.mood) && !gfx_flat()) {
-			if (real_sec() - server->lock_fx_at >= lock_fx_period(server)) {
+			double period = lock_fx_period(server);
+			bool calm = desk_lock_fx_calm(&lk.mood);
+			if (calm) {
+				period = fmax(period, 1.0 / 15.0);   /* (a few slow flakes) */
+			}
+			if (real_sec() - server->lock_fx_at >= period) {
 				double op = server->lock_node ? server->lock_node->opacity : 1.0;
 				paint_lock_fx(server, &lk, op);
 			}
-			server_schedule_frames(server);
+			if (calm && server->lock_fx_timer) {
+				/* not a frame every refresh for them: the next when it is due */
+				double wait = server->lock_fx_at + period - real_sec();
+				wl_event_source_timer_update(server->lock_fx_timer,
+					wait > 0.001 ? (int)ceil(wait * 1000.0) : 1);
+			} else {
+				server_schedule_frames(server);
+			}
 		}
 	}
 }
@@ -39317,6 +39336,7 @@ int main(int argc, char **argv)
 	desk_occasion_init(loop, occasion_changed_cb, &server);
 	server.cc_timer = wl_event_loop_add_timer(loop, console_live_cb, &server);
 	server.slide_timer = wl_event_loop_add_timer(loop, slide_timer_cb, &server);
+	server.lock_fx_timer = wl_event_loop_add_timer(loop, lock_fx_timer_cb, &server);
 	server.slide_of = -1;
 	server.drun_timer = wl_event_loop_add_timer(loop, drun_timer_cb, &server);
 	server.drun_of = -1;

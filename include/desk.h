@@ -1316,6 +1316,8 @@ bool desk_lock_filmed(int w, int h, const struct desk_lock_look *look);
  * any of it for a mood. */
 void desk_draw_lock_fx(cairo_t *cr, int w, int h, const struct desk_lock_look *look);
 bool desk_lock_fx_wanted(const struct desk_door_mood *m);
+/* and only a theme's few flakes after snow (Yuki): drawn at half the rate */
+bool desk_lock_fx_calm(const struct desk_door_mood *m);
 /* let go of the kept pictures of the door (a new size, or unlocked) */
 void desk_lock_forget(void);
 /* whether x, y (in a w x h screen) is on the key, standing at the door */

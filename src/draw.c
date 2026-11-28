@@ -3029,22 +3029,23 @@ struct wood {
 	double late;         /* how narrow the latewood band is */
 	vec3 faded;          /* what the sun leaves of it */
 	double dust;         /* how much the dust that settles on it shows: on black, less */
+	double clean;        /* 0 .. 1: kept clean (wood_clean); left out, 0: as it always was */
 };
 
 #define WOOD_WALNUT_INIT { { 0.234, 0.114, 0.049 }, { 0.052, 0.021, 0.009 }, \
 	{ 0.80, 0.44, 0.82, 0.38 }, { 0.14, 0.11, 0.07 }, 46.0, 7.0, { 0.265, 0.190, 0.124 }, 0.30, \
-	7.2, 2.7, { 0.208, 0.156, 0.112 }, 1.0 }
+	7.2, 2.7, { 0.208, 0.156, 0.112 }, 1.0, 0.0 }
 static const struct wood WOOD_WALNUT = WOOD_WALNUT_INIT;
 
-/* How clean a wood is kept, 0 .. 1, by how pale it is: what years of use
- * leave in a dark wood -- knocks with dirt driven into them, grime where
+/* How clean a wood is kept, 0 .. 1 (struct wood's clean): what years of
+ * use leave in a dark desk -- knocks with dirt driven into them, grime where
  * the cloth never reached, the rings of cups, the dark line of each seam --
- * is grime on a pale one (hinoki, maple), which is scrubbed, as a dojo's
- * floor is. Walnut, oak and the lacquers are 0: as they always were.
- * (room.glsl's wood_clean is the same.) */
-static double wood_clean(vec3 light)
+ * is grime on a dojo's pale hinoki, which is scrubbed, as a dojo's floor
+ * is. Only hinoki says so; every other wood is as it always was (room.glsl
+ * has it as u_wood_clean). */
+static double wood_clean(const struct wood *wd)
 {
-	return smoothstepf(0.40, 0.55, 0.2126 * light.x + 0.7152 * light.y + 0.0722 * light.z);
+	return wd->clean;
 }
 
 /* Timber, in three dimensions. Rings are the distance from a pith running
@@ -3096,7 +3097,7 @@ static void timber_at(const struct wood *wd, vec3 q, double u, double v, struct 
 	double pore = pow(room_noise(u * 130.0, v * 6.5), 4.0);
 	m->albedo = vmul(m->albedo, 1.0 - pore * wd->pore);
 
-	double clean = wood_clean(wd->light);
+	double clean = wood_clean(wd);
 	if (plank > 0.0) {
 		/* (on a pale wood, a fine line, not a dark groove) */
 		double seam = fabs(bu - plank * 0.5);
@@ -3212,7 +3213,7 @@ static const struct wood DESK_WOODS[DESK_WOOD_COUNT] = {
 	 * the sun leaves it warmer (themes: Dojo Morning) */
 	[DESK_WOOD_HINOKI] = { { 0.70, 0.56, 0.35 }, { 0.61, 0.47, 0.28 }, { 0.92, 0.16, 0.92, 0.16 },
 		{ 0.015, 0.013, 0.009 }, 60.0, 12.0, { 0.74, 0.60, 0.40 }, 0.0, 11.0, 3.8,
-		{ 0.72, 0.57, 0.37 }, 0.40 },
+		{ 0.72, 0.57, 0.37 }, 0.40, 1.0 },
 };
 
 static _Atomic int g_desk_wood = DESK_WOOD_WALNUT, g_desk_stain = DESK_STAIN_NATURAL;
@@ -3344,9 +3345,9 @@ static void desk_wood_at(vec3 q, double u, double v, struct mtl *m, double plank
 static double desk_wood_clean(void)
 {
 	if (g_desk_as_made) {
-		return wood_clean(WOOD_WALNUT.light);
+		return wood_clean(&WOOD_WALNUT);
 	}
-	return wood_clean(DESK_WOODS[atomic_load_explicit(&g_wood_bake, memory_order_relaxed)].light);
+	return wood_clean(&DESK_WOODS[atomic_load_explicit(&g_wood_bake, memory_order_relaxed)]);
 }
 
 /* Somebody has been putting a cup down on this desk for years and not
@@ -5837,6 +5838,8 @@ static void room_gpu_uniforms_one(struct desk_gpu *g, const struct room_ctx *ctx
 	desk_gpu_set(g, "u_wood_grain", grain, 4);
 	float late[2] = { (float)wd->late, (float)wd->dust };
 	desk_gpu_set(g, "u_wood_late", late, 2);
+	float clean = (float)wood_clean(wd);
+	desk_gpu_set(g, "u_wood_clean", &clean, 1);
 	desk_gpu_set_int(g, "u_stain", stain);
 }
 
@@ -50840,6 +50843,22 @@ bool desk_lock_fx_wanted(const struct desk_door_mood *m0)
 		|| m->weather == DESK_WX_STORM || desk_theme_now()->lock_snow
 		|| (m->decor & (DESK_DECOR_XMAS | DESK_DECOR_NEWYEAR | DESK_DECOR_BIRTHDAY
 			| DESK_DECOR_HALLOWEEN)));
+}
+
+/* Only the few flakes after the snow a theme has lying at the door (Yuki):
+ * slow enough to be drawn half as often as rain (lock_fx_period). */
+bool desk_lock_fx_calm(const struct desk_door_mood *m0)
+{
+	struct desk_door_mood mm;
+	const struct desk_door_mood *m = m0;
+	if (m0 && m0->set) {
+		lk_theme_mood(m0, &mm);
+		m = &mm;
+	}
+	return m && m->set && desk_theme_now()->lock_snow && m->weather != DESK_WX_RAIN
+		&& m->weather != DESK_WX_SNOW && m->weather != DESK_WX_STORM
+		&& !(m->decor & (DESK_DECOR_XMAS | DESK_DECOR_NEWYEAR | DESK_DECOR_BIRTHDAY
+			| DESK_DECOR_HALLOWEEN));
 }
 
 static double lkfx_hash(int i, int salt)

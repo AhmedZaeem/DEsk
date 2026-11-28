@@ -35,6 +35,7 @@ uniform vec3 u_wood_light, u_wood_dark, u_wood_fleck, u_wood_sap, u_wood_faded;
 uniform vec4 u_wood_tone;    /* light's least and span, dark's */
 uniform vec4 u_wood_grain;   /* the rays' width and power, the pores, the rings' rate */
 uniform vec2 u_wood_late;    /* the latewood band's power; how much dust shows on it */
+uniform float u_wood_clean;  /* draw.c's wood_clean: hinoki's 1, kept clean; others 0 */
 uniform int u_stain;
 
 const float M_PI = 3.14159265358979323846;
@@ -1435,12 +1436,6 @@ struct mtl {
 	float edge;
 };
 
-/* draw.c's wood_clean: a pale wood is kept clean of what use leaves in a dark one */
-float wood_clean(vec3 light)
-{
-	return smoothstepf(0.40, 0.55, 0.2126 * light.x + 0.7152 * light.y + 0.0722 * light.z);
-}
-
 void walnut_at(vec3 q, float u, float v, inout mtl m, float plank, float use, bool desk)
 {
 	/* walnut, or the desk's own timber */
@@ -1488,7 +1483,7 @@ void walnut_at(vec3 q, float u, float v, inout mtl m, float plank, float use, bo
 
 	/* (each change for a clean wood only where there is one: a dark wood's
 	 * sums are the very ones they were, so its picture is the same to the bit) */
-	float clean = wood_clean(w_light);
+	float clean = desk ? u_wood_clean : 0.0;
 	if (plank > 0.0) {
 		float seam = abs(bu - plank * 0.5);
 		if (clean > 0.0) {
@@ -2162,7 +2157,7 @@ mtl icon_material(int id, vec3 pw)
 			m.albedo *= 0.78;
 			m.rough = clampf(m.rough + 0.22, 0.2, 1.0);
 		} else if (id == MID_DESK_TOP) {
-			desk_stains(w, m, wood_clean(u_wood_light));
+			desk_stains(w, m, u_wood_clean);
 		} else if (id == MID_DESK_BODY) {
 			m.albedo *= 0.72;
 			m.coat *= 0.55;

@@ -647,7 +647,10 @@ bool desk_theme_load(const char *name, struct desk_theme *t, char *why, size_t w
  * sees one half copied over by the next. (Slots handed round in turn could
  * be written over under a reader slow enough.) A theme set again that is
  * the same as one kept already is that one, so going back and forth between
- * themes keeps no more than one copy of each. */
+ * themes keeps no more than one copy of each. What that costs: a struct
+ * desk_theme (some 720 bytes) for each distinct theme drawn in since the
+ * desk started -- a theme's file edited by hand makes a new one each time
+ * it is read changed -- and none of them is ever freed. */
 static const struct desk_theme *_Atomic g_now;
 static struct desk_theme **g_kept;
 static size_t g_nkept;

@@ -9,6 +9,7 @@
  * Where there is no libsystemd to build against, the same request goes out
  * through systemctl, which does the same thing the long way round. */
 
+#include "testenv.h"
 #include "power.h"
 #include "sysbus.h"
 #include "panel.h"
@@ -321,7 +322,7 @@ bool desk_backlight_set(double v)
 	v = v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
 	double low = fmax(1.0, ceil(max * 0.01));
 	uint32_t raw = (uint32_t)fmax(low, lround(v * max));
-	const char *test = getenv("DESK_SYSFS");
+	const char *test = desk_test_env("DESK_SYSFS");
 #ifdef DESK_HAVE_POST
 	/* a tree of our own is ours to write; the real one is the seat's */
 	if (!(test && *test) && backlight_logind(name, raw)) {

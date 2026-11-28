@@ -24,6 +24,7 @@
 #include "sound.h"
 #include "tile.h"
 #include "theme.h"   /* lessons_ink moves with the theme */
+#include "testenv.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -2848,7 +2849,7 @@ static void menkyo_name(char *out, size_t n)
 		asked = true;
 		char login[128], name[256];
 		desk_lock_user(login, sizeof login, name, sizeof name);
-		const char *given = getenv("DESK_LOCK_NAME");
+		const char *given = desk_test_env("DESK_LOCK_NAME");
 		if ((given && *given) || (name[0] && strcmp(name, login))) {
 			snprintf(kept, sizeof kept, "%s", name);
 		}

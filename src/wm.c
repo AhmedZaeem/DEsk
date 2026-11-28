@@ -57,6 +57,7 @@
 #include "tools.h"   /* Red Ronin: the study's system tools */
 #include "prof-sample.h"   /* rr/shelf-perf */
 #include "lessons.h"   /* Red Ronin: the dojo's lessons */
+#include "testenv.h"   /* test hooks a session ignores */
 #include "xdg-dialog-v1-protocol.h"   /* rr/dialogs */
 #include <wlr/types/wlr_layer_shell_v1.h>
 /* What a letter is, bus or no bus: without one the box is simply empty. */
@@ -33076,7 +33077,7 @@ static void unlock_cb(void *data)
  * goes by screen_off alone. */
 static bool idle_on_mains(void)
 {
-	const char *test = getenv("DESK_IDLE_TEST_MAINS");
+	const char *test = desk_test_env("DESK_IDLE_TEST_MAINS");   /* (never a session's) */
 	if (test && *test) {
 		return atoi(test) != 0;
 	}
@@ -33090,7 +33091,7 @@ static bool idle_on_mains(void)
  * plug going in or out sets the timer again (clock_tick). */
 static int idle_ms(const struct desk_server *server)
 {
-	const char *test = getenv("DESK_IDLE_TEST_S");
+	const char *test = desk_test_env("DESK_IDLE_TEST_S");
 	int min = server->conf.screen_off;
 	if (server->conf.screen_off_plugged >= 0 && idle_on_mains()) {
 		min = server->conf.screen_off_plugged;
@@ -46497,6 +46498,7 @@ int main(int argc, char **argv)
 {
 	/* rr/console: a desktop session's system bus is the machine's own (sysbus.h) */
 	desk_sysbus_harden();
+	desk_test_env_say();   /* (and the test hooks a session ignores, named: testenv.h) */
 	/* desk-ctl's end of the control socket: no compositor at all */
 	if (argc >= 2 && !strcmp(argv[1], "--ctl")) {
 		return ctl_client(argc - 2, argv + 2);

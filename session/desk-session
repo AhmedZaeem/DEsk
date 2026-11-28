@@ -102,6 +102,14 @@ for v in DESK_SYSTEM_BUS_ADDRESS DESK_TEST_NO_POWER DBUS_SYSTEM_BUS_ADDRESS; do
 		unset "$v"
 	fi
 done
+# (nor the hooks that fake the power, the idle or the lock: a stray DESK_IDLE_TEST_MAINS=1
+# kept the sleep block on the battery -- the desk ignores these too: testenv.h, sysbus.c, lock.c)
+for v in DESK_POWER_DRY DESK_IDLE_TEST_MAINS DESK_IDLE_TEST_S DESK_SYSFS DESK_LOCK_NAME DESK_LOCK_PAM_DIR; do
+	if [ -n "$(printenv "$v" 2>/dev/null)" ]; then
+		echo "desk-session: $v is for tests only, not a session; unset" >&2
+		unset "$v"
+	fi
+done
 export DESK_SESSION=1
 
 # Qt's programs. DEsk's standard set is GTK's classic programs, so a Qt

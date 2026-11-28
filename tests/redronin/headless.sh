@@ -1621,6 +1621,25 @@ for t in 3 8; do
 	rm -rf "$XDG_CACHE_HOME"
 done
 XDG_CACHE_HOME=/tmp/desk-cache
+# ---- a desktop session ignores the test hooks for power, idle and the lock (testenv.h):
+# a stray DESK_IDLE_TEST_MAINS=1 would hold the sleep block on the battery ----
+mkdir -p /tmp/fake-sys
+DESK_SESSION=1 DESK_IDLE_TEST_MAINS=1 DESK_IDLE_TEST_S=2 DESK_SYSFS=/tmp/fake-sys DESK_LOCK_NAME=nobody \
+	desk --headless --size 1280x800 > /out/desk-hooks.log 2>&1 &
+hk=$!
+sleep 6; kill "$hk" 2>/dev/null; wait "$hk" 2>/dev/null
+miss=""
+for v in DESK_IDLE_TEST_MAINS DESK_IDLE_TEST_S DESK_SYSFS DESK_LOCK_NAME; do
+	grep -q "WARNING: $v is set in a desktop session" /out/desk-hooks.log || miss="$miss $v"
+done
+[ -z "$miss" ] && ! grep -q "sleep block\|sleep blocked" /out/desk-hooks.log \
+	&& pass "a desktop session ignores the power, idle and lock test hooks, and says so" \
+	|| fail "session test hooks: not warned:${miss:- none}; $(grep -i 'sleep block' /out/desk-hooks.log | head -1)"
+ds=$(dirname "$0")/../../session/desk-session
+for v in DESK_POWER_DRY DESK_IDLE_TEST_MAINS DESK_IDLE_TEST_S DESK_SYSFS DESK_LOCK_NAME DESK_LOCK_PAM_DIR; do
+	grep -q "^for v in .*\b$v\b" "$ds" || miss="$miss $v"
+done
+[ -z "$miss" ] && pass "desk-session unsets them before the desk starts" || fail "desk-session keeps:$miss"
 # ---- Red Ronin sound: the chimes and the rain's options, on a desk of their
 # own with a session bus for the post box (sound-post.sh) ----
 if command -v dbus-run-session >/dev/null 2>&1 && command -v busctl >/dev/null 2>&1; then

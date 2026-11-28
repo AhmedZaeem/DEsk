@@ -6,6 +6,7 @@
  * instrument with nothing behind it says so.
  * ================================================================ */
 
+#include "testenv.h"
 #include "panel.h"
 
 #include <dirent.h>
@@ -609,7 +610,7 @@ void desk_meters_read(struct desk_meters *out)
 
 static const char *sys_root(void)
 {
-	const char *r = getenv("DESK_SYSFS");
+	const char *r = desk_test_env("DESK_SYSFS");   /* (never a session's: testenv.h) */
 	return r && *r ? r : "/sys";
 }
 

@@ -57,9 +57,16 @@ Your own kitty.conf is never written. It goes in the middle, so its font, size, 
 keys win over the desk's look, and the theme's colours win over its colours. To keep your own
 colours, set `terminal_theme = no`.
 
+"Your own" is the file kitty itself would read: `$KITTY_CONFIG_DIRECTORY/kitty.conf`, else
+`~/.config/kitty/kitty.conf`, else the first `$XDG_CONFIG_DIRS/kitty/kitty.conf` (such as
+`/etc/xdg/kitty/kitty.conf`). kitty reads no file of its own once it is given `--config`, so
+`desk-terminal` looks for that file and puts it in the middle itself.
+
 When the theme changes, the desk sends SIGUSR1 to each kitty of yours whose command line names
 the desk's kitty.conf, and kitty reads its config files again. A kitty started some other way,
-for example plain `kitty` from a shell, is never signalled.
+for example plain `kitty` from a shell, is never signalled. A recent kitty also reloads by
+itself when a config file changes (`auto_reload_config`, on by default). The signal is still
+sent, for an older kitty and for `auto_reload_config -1`. Reloading twice changes nothing.
 
 Without kitty, `desk-terminal` starts foot, alacritty or xterm, as they are.
 
@@ -90,8 +97,9 @@ foreground at 7:1 or more. On lacquer the normal colours are about 6:1 and the b
 about 8.6:1. On paper they are about 4.9:1 and 7:1. Sumi keeps its greys of ink, and its only
 strong colour is the seal's vermilion.
 
-The colour that is the background's own (`color0` on lacquer, `color15` on paper) is for
-backgrounds and is not held to text contrast. Every other one is.
+The colour that is the background's own (`color0` on lacquer, `color15` on paper) is mostly a
+background, but programs print text in it too, so it is held to 3:1. Every other colour is held
+to 4.5:1.
 
 A theme of your own may leave any key out, or the whole section. What is missing is made from
 its palette. Whatever the file says, the desk adjusts any colour that would read below those

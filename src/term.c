@@ -304,10 +304,10 @@ void desk_term_colours(const struct desk_theme *t, struct desk_term_colours *o)
 	for (int i = 0; i < 16; i++) {
 		/* the colour that is the background's own (black on lacquer, white on paper) is
 		 * for backgrounds, not text */
-		if ((dk && i == 0) || (!dk && i == 15)) {
-			continue;
-		}
-		o->ansi[i] = readable(o->ansi[i], bg, fg, 4.5);
+		/* the colour that is the background's own (black on lacquer, white on paper) is
+		 * mostly a background, but text is printed in it too: 3:1, the rest 4.5:1 */
+		bool own = (dk && i == 0) || (!dk && i == 15);
+		o->ansi[i] = readable(o->ansi[i], bg, fg, own ? 3.0 : 4.5);
 	}
 	o->url = readable(o->url, bg, fg, 4.5);
 	o->cursor = readable(o->cursor, bg, fg, 3.0);
@@ -349,21 +349,29 @@ void desk_term_fonts(char *mono, size_t mn, char *cjk, size_t cn)
 		"Noto Sans Mono CJK JP", "Noto Sans CJK JP", "Source Han Mono", "Sarasa Mono J",
 		"IPAGothic", "Noto Sans Mono CJK SC", NULL,
 	};
-	FcInit();
-	snprintf(mono, mn, "monospace");
-	for (const char *const *m = monos; *m; m++) {
-		if (installed(*m)) {
-			snprintf(mono, mn, "%s", *m);
-			break;
+	/* asked of fontconfig once a run, not at every reading of shell.conf (a font installed
+	 * since is taken at the next start) */
+	static char got_mono[128], got_cjk[128];
+	static bool asked;
+	if (!asked) {
+		FcInit();
+		snprintf(got_mono, sizeof got_mono, "monospace");
+		for (const char *const *m = monos; *m; m++) {
+			if (installed(*m)) {
+				snprintf(got_mono, sizeof got_mono, "%s", *m);
+				break;
+			}
 		}
-	}
-	cjk[0] = '\0';
-	for (const char *const *c = cjks; *c; c++) {
-		if (installed(*c)) {
-			snprintf(cjk, cn, "%s", *c);
-			break;
+		for (const char *const *c = cjks; *c; c++) {
+			if (installed(*c)) {
+				snprintf(got_cjk, sizeof got_cjk, "%s", *c);
+				break;
+			}
 		}
+		asked = true;
 	}
+	snprintf(mono, mn, "%s", got_mono);
+	snprintf(cjk, cn, "%s", got_cjk);
 }
 
 /* ---- kitty's files ---- */

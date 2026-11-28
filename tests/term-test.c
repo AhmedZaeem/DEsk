@@ -152,12 +152,10 @@ int main(void)
 		CHECK(fg >= 7.0, "%s: the foreground at %.2f:1", id, fg);
 		double worst = 99;
 		for (int k = 0; k < 16; k++) {
-			if ((c.dark && k == 0) || (!c.dark && k == 15)) {
-				continue;   /* (the background's own colour) */
-			}
+			bool own = (c.dark && k == 0) || (!c.dark && k == 15);   /* (the background's own) */
 			double r = desk_term_contrast(c.ansi[k], c.background);
-			worst = fmin(worst, r);
-			CHECK(r >= 4.5, "%s: color%d at %.2f:1", id, k, r);
+			worst = own ? worst : fmin(worst, r);
+			CHECK(r >= (own ? 3.0 : 4.5), "%s: color%d at %.2f:1", id, k, r);
 		}
 		/* six hues, each its own, normal and bright */
 		for (int a = 1; a < 7; a++) {
@@ -206,8 +204,9 @@ int main(void)
 	struct desk_term_colours c;
 	desk_term_colours(&t, &c);
 	CHECK(desk_term_contrast(c.foreground, c.background) >= 7.0, "a theme's own: the foreground");
-	for (int k = 0; k < 15; k++) {
-		CHECK(desk_term_contrast(c.ansi[k], c.background) >= 4.5, "a theme's own: color%d", k);
+	for (int k = 0; k < 16; k++) {
+		CHECK(desk_term_contrast(c.ansi[k], c.background) >= (k == 15 ? 3.0 : 4.5),
+			"a theme's own: color%d", k);
 	}
 
 	char rm[200];

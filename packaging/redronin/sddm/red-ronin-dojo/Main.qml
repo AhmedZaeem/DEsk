@@ -69,6 +69,8 @@ Rectangle {
     //                  without moving (as X does when a window maps)
     //   testFocus=N@MS  screen N's window is given focus (as SDDM activates
     //                  its primary window, late)
+    //   testFocusDelay=MS  the window with the keys takes the focus back MS
+    //                  ms after it is asked (a slow window system)
     readonly property bool testMode: Qt.application.arguments.indexOf("--test-mode") >= 0
     function testArg(name, fallback) {
         if (!testMode) return fallback
@@ -176,6 +178,17 @@ Rectangle {
         if (holder === "") { config.dojoActive = holder = startName() }
         if (holder === me) { pw.forceActiveFocus(); return }
         if (screenOf(holder) === null) { takeOver("focus"); return }
+        // (no ping-pong: three asks within 2 s, from any window, and the
+        // keys stay with the window that has the focus)
+        var now = Date.now()
+        if (now - Number(config.dojoAskSince || 0) > 2000) { config.dojoAskSince = now; config.dojoAskN = 0 }
+        config.dojoAskN = Number(config.dojoAskN || 0) + 1
+        if (config.dojoAskN > 3) {
+            console.log("dojo: focus asked for too often; the keys stay with " + me + ", which has it")
+            focusFix.stop()
+            takeOver("focus")
+            return
+        }
         console.log("dojo: " + me + " has focus without the keys; handing it to " + holder)
         config.dojoFocusAsk = Number(config.dojoFocusAsk || 0) + 1
         focusFix.restart()
@@ -187,7 +200,9 @@ Rectangle {
     readonly property int focusAsk: Number(config.dojoFocusAsk || 0)
     // (each a moment later, never inside another window's change: a write
     // to config made while this window is still handling one is lost to it)
-    onFocusAskChanged: if (isActive && !leaving) Qt.callLater(askFocus)
+    onFocusAskChanged: if (isActive && !leaving) askTimer.restart()
+    // (test mode: testFocusDelay=MS, a window system slow to move the focus)
+    Timer { id: askTimer; interval: Math.max(0, Number(root.testArg("focusDelay", 0))); onTriggered: if (root.isActive && !root.leaving) root.askFocus() }
     onFakeFocusedChanged: Qt.callLater(focusCheck)
     Connections {
         target: root.Window.window
@@ -974,6 +989,8 @@ Rectangle {
                     root.pointerAt(10, 10)
                     root.pointerAt(10, 10)
                 } else if (st.kind === "focus") {
+                    // (focus given again, as a FocusIn each time)
+                    if (String(config.dojoFakeFocus || "") === root.me) Qt.callLater(root.focusCheck)
                     config.dojoFakeFocus = root.me
                 } else {
                     root.pointerAt(10, 10); root.pointerAt(40, 30)

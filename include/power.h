@@ -14,9 +14,9 @@ enum desk_power {
 };
 
 /* Ask logind. Returns false if it would not, or could not be reached --
- * the caller is then holding a dark screen and had better say so. With
- * DESK_POWER_DRY in the environment (a desk being tried out) it is only
- * said, in the log, and done by nobody. */
+ * the caller is then holding a dark screen and had better say so. A desk
+ * being tried (DESK_POWER_DRY, or DESK_TEST_NO_POWER without a test bus;
+ * see desk_sysbus_power_dry) only says it, in the log, and nobody does it. */
 bool desk_power_request(enum desk_power what);
 
 /* Power saving, as the power-profiles daemon has it: 1 its power-saver

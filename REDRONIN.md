@@ -110,8 +110,13 @@ every GPU and setup.
   preference or stylesheet put pale text on the paper theme's cream (`tests/redronin/gtk_contrast.py`).
 
 ### Small things
-- **Super+Escape** opens a power menu (`desk-power-menu`) instead of logging out at once.
+- **Super+Escape** opens the power tray instead of logging out at once. Log out,
+  restart and power off take a second press, which stamps a hanko on the choice.
   Super+Shift+Escape still logs out.
+- **The system tools** (the power tray, the snip, the recording seal, the volume,
+  brightness and layout slip, the switcher's name slips, the key scroll on Super+/,
+  the launcher's dress and `desk-ctl help`) share one look and one way of coming
+  and going. [docs/redronin/TOOLS.md](docs/redronin/TOOLS.md) describes it.
 - **The login screen's session list** shows the session you chose. *Why:* the old theme always
   said "Hyprland".
 - **`desk-session`** reads `~/.config/desk/environment`, and a mistake in that file can't stop

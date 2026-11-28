@@ -27,16 +27,23 @@
 
 static const char *const POWER_VERB[] = { "PowerOff", "Reboot", "Suspend" };
 
-
+/* A desk being tried asks for nothing real. The one gate for this is
+ * desk_sysbus_power_dry() (sysbus.c, shared with the console's bus): the
+ * variable that made it dry, or NULL -- in which case what is asked for
+ * goes to the test bus if there is one, else to the machine. */
+static const char *power_dry_why(void)
+{
+	return desk_sysbus_power_dry();
+}
 
 /* a desk being tried: what it would ask for, said */
 static bool power_dry(enum desk_power what)
 {
-	const char *dry = getenv("DESK_POWER_DRY");
-	if (!dry || !*dry) {
+	const char *why = power_dry_why();
+	if (!why) {
 		return false;
 	}
-	fprintf(stderr, "power: would ask logind to %s (DESK_POWER_DRY)\n", POWER_VERB[what]);
+	fprintf(stderr, "power: would ask logind to %s (%s)\n", POWER_VERB[what], why);
 	return true;
 }
 
@@ -103,12 +110,12 @@ int desk_power_saver(void)
 /* (a desk being tried says what it would have set the profile to, and sets nothing) */
 static bool power_dry_profile(bool on)
 {
-	const char *dry = getenv("DESK_POWER_DRY");
-	if (!dry || !*dry) {
+	const char *why = power_dry_why();
+	if (!why) {
 		return false;
 	}
-	fprintf(stderr, "power: would set the power profile to %s (DESK_POWER_DRY)\n",
-		on ? "power-saver" : "balanced");
+	fprintf(stderr, "power: would set the power profile to %s (%s)\n",
+		on ? "power-saver" : "balanced", why);
 	return true;
 }
 

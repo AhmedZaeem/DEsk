@@ -60,6 +60,31 @@ bool desk_sysbus_no_power(void)
 	return v && *v && strcmp(v, "0") && !in_desktop();
 }
 
+/* The one power gate (rr/integrate: rr/tools' power_dry_why and rr/console's bus gate, made one).
+ * DESK_POWER_DRY: always dry -- but never in a desktop session, where it is a stray test
+ * variable and is ignored, and said so once. DESK_TEST_NO_POWER (outside a desktop session):
+ * the power goes to the test bus's stand-in logind if there is a test bus, and is dry if not,
+ * so a desk under test can never reach the machine's own. */
+const char *desk_sysbus_power_dry(void)
+{
+	static bool said;
+	const char *dry = getenv("DESK_POWER_DRY");
+	if (dry && *dry && strcmp(dry, "0")) {
+		if (!in_desktop()) {
+			return "DESK_POWER_DRY";
+		}
+		if (!said) {
+			said = true;
+			fprintf(stderr, "desk: WARNING: DESK_POWER_DRY is set in a desktop session; it is "
+				"for tests only and is IGNORED -- the power menu really asks logind\n");
+		}
+	}
+	if (desk_sysbus_no_power() && !desk_sysbus_test_address()) {
+		return "DESK_TEST_NO_POWER";
+	}
+	return NULL;
+}
+
 #ifdef DESK_HAVE_POST
 static int open_at(struct sd_bus **out, const char *addr)
 {

@@ -6,7 +6,12 @@
 # there; the picture put on the clipboard (wl-copy), and a letter in the
 # post box saying where it went (notify-send). Print, Ctrl+Print and
 # Alt+Print in DEsk run this.
+#
+# DESK_SCREENSHOT_REPORT=1 (Red Ronin's snip, which says so on its own
+# slip): no letter, but one line on stdout for the desk to read --
+# "saved<TAB>copied|kept<TAB>FILE", or "failed<TAB>nogrim|nodir|grim".
 set -u
+report=${DESK_SCREENSHOT_REPORT:-0}
 geom=""
 from=""
 if [ "${1:-}" = --geometry ] && [ -n "${2:-}" ]; then
@@ -19,27 +24,36 @@ ja*) title="スクリーンショット"; saved="保存しました"; nogrim="gr
 *) title="Screenshot"; saved="Saved"; nogrim="grim is not installed, so nothing could be taken" ;;
 esac
 tell() {
+	[ "$report" = 1 ] && return 0
 	command -v notify-send >/dev/null 2>&1 && notify-send -a "$title" "$@"
+}
+failed() {
+	[ "$report" = 1 ] && printf 'failed\t%s\n' "$1"
+	exit 1
 }
 if [ -z "$from" ] && ! command -v grim >/dev/null 2>&1; then
 	tell "$title" "$nogrim"
-	exit 1
+	failed nogrim
 fi
 dir=$(xdg-user-dir PICTURES 2>/dev/null || true)
 if [ -z "$dir" ] || [ "$dir" = "$HOME" ]; then
 	dir="$HOME/Pictures"
 fi
 dir="$dir/Screenshots"
-mkdir -p "$dir" || exit 1
+mkdir -p "$dir" || failed nodir
 file="$dir/$(date '+%Y-%m-%d %H.%M.%S').png"
 if [ -n "$from" ]; then
-	mv -f -- "$from" "$file" || exit 1
+	mv -f -- "$from" "$file" || failed nodir
 elif [ -n "$geom" ]; then
-	grim -g "$geom" "$file" || exit 1
+	grim -g "$geom" "$file" || failed grim
 else
-	grim "$file" || exit 1
+	grim "$file" || failed grim
 fi
+copied=kept
 if command -v wl-copy >/dev/null 2>&1; then
-	wl-copy --type image/png < "$file" &
+	# (its stdout not the caller's: it stays to serve the clipboard)
+	wl-copy --type image/png < "$file" >/dev/null &
+	copied=copied
 fi
+[ "$report" = 1 ] && printf 'saved\t%s\t%s\n' "$copied" "$file"
 tell -i "$file" "$title" "$saved: $file"

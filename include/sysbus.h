@@ -38,6 +38,11 @@ const char *desk_sysbus_test_address(void);
 /* Whether what asks for power must not reach the machine's own bus (DESK_TEST_NO_POWER). */
 bool desk_sysbus_no_power(void);
 
+/* The one gate for power (power.c): the variable that makes a power request dry -- said in the
+ * log and not asked -- or NULL. DESK_POWER_DRY outside a desktop session (inside one it is
+ * ignored, with a warning); DESK_TEST_NO_POWER when there is no test bus to send it to. */
+const char *desk_sysbus_power_dry(void);
+
 /* The bus: the test bus if there is one, else the system bus -- for power (power true) not
  * even that under DESK_TEST_NO_POWER. 0, or < 0 as sd_bus_open_system. */
 int desk_sysbus_connect(struct sd_bus **out, bool power);

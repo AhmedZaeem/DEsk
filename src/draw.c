@@ -10409,7 +10409,9 @@ static void room_build_now(int cw, int ch, int hq, int wcw, int wch, int whq, in
 		}
 	}
 	if (rr && !room_stopping()) {
-		double took[DESK_VIEW_COUNT];
+		/* (zeroed: with no films -- film_div 0, as on pixman -- none is
+		 * timed, and the log line below must not divide by it) */
+		double took[DESK_VIEW_COUNT] = { 0 };
 		double t0 = room_now();
 		bool whole = room_render_films(rr, hq, tq, took);
 		static const char *const WHOSE[DESK_VIEW_COUNT] = { "the bookcase's",
@@ -10423,7 +10425,7 @@ static void room_build_now(int cw, int ch, int hq, int wcw, int wch, int whq, in
 				at += n > 0 ? (size_t)n : 0;
 			}
 		}
-		if (each[0] || !whole) {
+		if (rr->film_div > 0 && (each[0] || !whole)) {
 			room_log("the films of the moves, %dx%d a frame: %s%s; in all %.1f s",
 				rr->w / rr->film_div, rr->h / rr->film_div, each[0] ? each : "none",
 				whole ? "" : room_stopping() ? " (stopped part way: the session is ending)"

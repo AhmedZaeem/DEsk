@@ -10,6 +10,8 @@ fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 
 export XDG_RUNTIME_DIR=/tmp/xdg XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/desk-cache
 export WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland LANG=C.UTF-8
+# never the machine's power: every request only a line in the log (src/power.c)
+export DESK_TEST_NO_POWER=1
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/desk" "$XDG_CACHE_HOME" /out
 chmod 700 "$XDG_RUNTIME_DIR"
 cat > "$XDG_CONFIG_HOME/desk/shell.conf" <<'EOF'
@@ -158,6 +160,75 @@ pw=$(echo "$line" | sed 's/.*"w":\([0-9]*\).*/\1/'); ph=$(echo "$line" | sed 's/
 desk-ctl do pointer $((px + pw / 2)) $((py + ph / 2)) >/dev/null; settle
 q | grep -q "\"title\":\"$t\"[^}]*\"focused\":true" && pass "the keys follow the pointer (to $t)" \
 	|| fail "focus did not follow the pointer to $t"
+
+# ==== Red Ronin: the study's tools (docs/redronin/TOOLS.md) ==============
+st() { desk-ctl tool state; }
+gone() { i=0; while ! st | grep -q '"open":"none"' && [ $i -lt 20 ]; do sleep 0.2; i=$((i + 1)); done; }
+desk-ctl do power >/dev/null; settle 1
+st | grep -q '"open":"power"' && pass "the power tray opens (do power)" || fail "power tray: $(st)"
+for k in Right Right Right Return; do desk-ctl tool key $k >/dev/null; done; settle 1
+st | grep -q '"armed":"reboot","stamped":""' && pass "restart waits for a second press" \
+	|| fail "restart not armed: $(st)"
+shot 20-power-armed
+desk-ctl tool key Escape >/dev/null; gone
+st | grep -q '"open":"none"' && pass "Escape puts the tray away, nothing done" || fail "after Escape: $(st)"
+desk-ctl tool keys >/dev/null; settle 1
+rows=$(st | sed -n 's/.*"rows":\([0-9]*\).*/\1/p')
+st | grep -q '"open":"keys"' && [ "${rows:-0}" -ge 20 ] && st | grep -q '"groups":\["Windows","Tiling","Workspaces"' \
+	&& pass "the key scroll lists $rows binds, grouped" || fail "key scroll: $(st)"
+desk-ctl tool type workspace >/dev/null; settle 1
+m=$(st | sed -n 's/.*"matching":\([0-9]*\).*/\1/p')
+[ "${m:-0}" -gt 0 ] && [ "$m" -lt "$rows" ] && pass "typing finds the binds asked for ($m of $rows)" \
+	|| fail "search matched ${m:-?} of $rows"
+shot 21-keys
+desk-ctl tool key Escape >/dev/null; desk-ctl tool key Escape >/dev/null; gone
+st | grep -q '"open":"none"' && pass "Escape clears the search, then rolls the scroll up" || fail "keys left: $(st)"
+desk-ctl tool switcher >/dev/null; settle 1
+n=$(st | sed -n 's/.*"switcher":\([0-9]*\).*/\1/p')
+[ "${n:-0}" -ge 2 ] && pass "the switcher spreads $n windows" || fail "switcher: $(st)"
+shot 22-switcher
+desk-ctl tool close >/dev/null; settle 1
+desk-ctl tool osd volume +1 >/dev/null
+st | grep -q '"osd":true' && pass "a volume key brings the quiet slip" || fail "no slip: $(st)"
+shot 23-osd
+sleep 2.5
+st | grep -q '"osd":false' && pass "the slip goes by itself" || fail "slip stayed: $(st)"
+desk-ctl do snip >/dev/null; settle 1
+st | grep -q '"open":"snip","closing":false,"style":"redronin","mode":"region"' && pass "the snip opens on its washi frame" \
+	|| fail "snip: $(st)"
+# the slip after Take says what desk-screenshot did, not what it was asked
+desk-ctl do snip >/dev/null; settle 1; desk-ctl tool key s >/dev/null; settle 1; desk-ctl tool key Return >/dev/null
+i=0; while ! st | grep -q '"notice":"[A-Z]' && [ $i -lt 30 ]; do sleep 0.2; i=$((i + 1)); done
+if command -v grim >/dev/null 2>&1; then want='"notice":"Saved to ~/'; else want='"notice":"Nothing was taken: grim is not installed"'; fi
+st | grep -q "$want" && pass "the snip's slip reports what was taken ($(st | grep -o '"notice":"[^"]*"'))" \
+	|| fail "snip result: $(st)"
+desk-ctl tool taken "$(printf 'failed\tgrim')" >/dev/null
+st | grep -q '"notice":"Nothing was taken: the screen could not be read"' && pass "a failed picture is said to have failed" \
+	|| fail "failed snip: $(st)"
+# the power tray armed by its letter
+desk-ctl tool power >/dev/null; settle 1; desk-ctl tool key r >/dev/null; settle 1
+st | grep -q '"armed":"reboot"' && pass "R arms restart" || fail "R: $(st)"
+desk-ctl tool key Escape >/dev/null; gone
+if desk-ctl tool record >/dev/null 2>&1 && settle 1 && st | grep -q '"recording":true'; then
+	st | grep -q '"rec_seal":true' && pass "the seal is lit while recording" || fail "recording without the seal: $(st)"
+	shot 24-recording
+	# the seal is for the screen, not the film: where it sat, in the film's pixels
+	at=$(st | sed -n 's/.*"rec_seal_at":\[\([0-9,]*\)\],"rec_box":\[\([0-9,-]*\)\].*/\1,\2/p')
+	settle 1
+	desk-ctl tool record stop >/dev/null; settle 2
+	st | grep -q '"rec_seal":false' && pass "the seal goes when it stops" || fail "seal stayed: $(st)"
+	film=$(ls -t "$(xdg-user-dir VIDEOS 2>/dev/null || echo "$HOME/Videos")"/Screencasts/*.mp4 "$HOME"/Videos/Screencasts/*.mp4 2>/dev/null | head -n 1)
+	if [ -n "$film" ] && [ -n "$at" ]; then
+		set -- $(echo "$at" | tr , ' ')
+		out=$(sh /work/tests/redronin/film-clean.sh "$film" $(($1 - $5)) $(($2 - $6)) "$3" "$4") \
+			&& pass "the seal is not in the film ($out)" || fail "the seal was recorded: $out"
+	else
+		fail "no film to look at (film='$film' seal='$at')"
+	fi
+else
+	echo "NOTE: the screen cannot be recorded here (no ffmpeg/desk-record): the seal is not checked"
+fi
+# ==== (the study's tools end here) =====================================
 
 kill "$desk_pid" 2>/dev/null; wait "$desk_pid" 2>/dev/null
 [ ! -e "$ctl" ] && pass "socket removed at exit" || fail "socket left behind"
@@ -471,5 +542,9 @@ fi
 unset DESK_SYSTEM_BUS_ADDRESS   # (integration: the next blocks start desks of their own)
 # ---- end rr/console ----
 
+# the study's tools again in 2D graphics, where the motion clock runs fast:
+# the arming and the slips' holds are reading time (tools-2d.sh)
+sh /work/tests/redronin/tools-2d.sh /out
+fails=$((fails + $?))
 echo "== $fails failed"
 exit "$fails"

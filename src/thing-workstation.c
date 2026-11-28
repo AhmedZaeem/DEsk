@@ -22,6 +22,7 @@
 #include "apps.h"
 #include "fonts.h"
 #include "tanzaku.h"
+#include "term.h"
 #include "theme.h"
 #include "workstation.h"
 
@@ -196,20 +197,10 @@ static const char *home_dir(void)
 	return h && h[0] ? h : "/";
 }
 
+/* rr/term's word for it */
 static bool terminal_like(const struct desk_toplevel *v)
 {
-	static const char *const IDS[] = { "foot", "footclient", "kitty", "alacritty",
-		"org.wezfurlong.wezterm", "wezterm", "xterm", "uxterm", "org.kde.konsole", "konsole",
-		"org.gnome.terminal", "gnome-terminal-server", "org.gnome.console", "kgx",
-		"xfce4-terminal", "com.mitchellh.ghostty", "ghostty", "tilix", "com.gexperts.tilix",
-		"terminator", "mate-terminal", "lxterminal", "st", "urxvt", "rio" };
-	const char *id = view_program_id(v);
-	for (size_t i = 0; id && i < sizeof IDS / sizeof IDS[0]; i++) {
-		if (!strcasecmp(id, IDS[i])) {
-			return true;
-		}
-	}
-	return false;
+	return desk_term_is_terminal(view_program_id(v));
 }
 
 int desk_station_rank(const struct desk_toplevel *view)

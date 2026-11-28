@@ -102,7 +102,7 @@ endforeach
 
 draw_sources = ['src/testenv.c', 'src/draw.c', 'src/book-press.c', 'src/apps.c', 'src/panel.c', 'src/agenda.c', 'src/fonts.c', 'src/i18n.c',
   'src/memo.c', 'src/user.c', 'src/calc.c', 'src/calcart.c', 'src/keyboardart.c', 'src/notebook.c', 'src/nbink.c', 'src/phone.c',
-  'src/looks.c', 'src/lookfile.c', 'src/clipart.c', 'src/theme.c']
+  'src/looks.c', 'src/lookfile.c', 'src/clipart.c', 'src/theme.c', 'src/term.c']
 draw_deps = [cairo, pangocairo, fontconfig, math, threads]
 # The room is a distance field marched once per pixel, which is what
 # graphics hardware is for. Without EGL we simply do not build that path
@@ -258,7 +258,7 @@ executable('desk-preview',
   install: true,
 )
 
-wm_sources = proto_headers + ['src/wm.c', 'src/touch.c', 'src/things.c', 'src/thing-phone.c', 'src/thing-notebook.c', 'src/thing-calc.c', 'src/thing-keyboard.c', 'src/thing-mat.c', 'src/thing-clipboard.c', 'src/clips.c', 'src/handwriting.c', 'src/power.c', 'src/session.c', 'src/lock.c', 'src/orient.c',
+wm_sources = proto_headers + ['src/wm.c', 'src/touch.c', 'src/things.c', 'src/thing-phone.c', 'src/thing-notebook.c', 'src/thing-calc.c', 'src/thing-keyboard.c', 'src/thing-mat.c', 'src/thing-clipboard.c', 'src/thing-terminal.c', 'src/clips.c', 'src/handwriting.c', 'src/power.c', 'src/session.c', 'src/lock.c', 'src/orient.c',
   'src/camera.c', 'src/occasion.c', 'src/cards.c', 'src/rec.c', 'src/tile.c',
   # Red Ronin: the study's system tools, drawn (src/tools.c, docs/redronin/TOOLS.md)
   'src/tools.c',
@@ -516,6 +516,7 @@ install_data('session/pam/desk', install_dir: '/etc/pam.d')
 install_data('scripts/desk-session-helper', 'scripts/desk-screenshot', 'scripts/desk-record',
   'scripts/desk-ctl', 'scripts/desk-power-menu',
   'scripts/desk-report', 'scripts/desk-screen-chooser',
+  'scripts/desk-terminal',   # rr/term
   install_dir: get_option('bindir'),
   install_mode: 'rwxr-xr-x',
 )
@@ -641,6 +642,14 @@ test('tools-help', find_program('sh'), args: [files('tests/tools-help.sh'), meso
 # and every theme reads, a name it does not know is Ronin Night, and a broken
 # file is read as far as it makes sense (tests/theme-test.c)
 test('theme', executable('theme-test', ['tests/theme-test.c'],
+  include_directories: include_directories('include'),
+  link_with: draw_lib,
+  dependencies: draw_deps,
+  install: false,
+), env: ['DESK_THEMES_SRC=' + meson.project_source_root() / 'themes' / 'desk'])
+# rr/term: kitty's files for every theme, of good syntax, and every terminal colour
+# readable on its background (tests/term-test.c)
+test('term', executable('term-test', ['tests/term-test.c'],
   include_directories: include_directories('include'),
   link_with: draw_lib,
   dependencies: draw_deps,

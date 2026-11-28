@@ -151,6 +151,10 @@ else; nobody's own `fuzzel.ini` is touched):
   (Red Ronin's shell.conf does).
 - `theme.env`: `DESK_THEME`, `DESK_THEME_GTK`, `DESK_THEME_DARK`, `DESK_THEME_NIGHT` and the
   palette as `#rrggbb`, for a shell to source.
+- `kitty.conf` and `kitty-look.conf`: the theme's terminal (its `[Terminal]` section: lacquer or
+  paper, sixteen colours each readable on it) and the desk's font and padding, for
+  `desk-terminal` to give kitty around your own kitty.conf; kittys started so are told when the
+  theme changes. `terminal_theme = no` in shell.conf turns it off. [TERMINAL.md](TERMINAL.md).
 
 The programs the desk starts have `DESK_THEME` and `DESK_THEME_GTK` in their environment.
 

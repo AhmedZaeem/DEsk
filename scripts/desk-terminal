@@ -1,0 +1,46 @@
+#!/bin/sh
+# desk-terminal [kitty's own words ...] -- a terminal in the desk's theme (rr/term).
+#
+# kitty, given three config files in turn, each over the one before:
+#   1. the desk's look (font, padding, cursor, tab bar):   $DESK_KITTY_CONF's kitty-look.conf
+#   2. your own kitty.conf, if you have one:               anything you set there wins over 1
+#   3. the theme's colours:                                $DESK_KITTY_CONF itself
+# Nothing of yours is written or changed. When the theme changes the desk writes
+# 1 and 3 again and tells these kittys (SIGUSR1: kitty reads its config again).
+# terminal_theme = no in shell.conf leaves DESK_KITTY_CONF unset: plain kitty.
+#
+# Without kitty: foot, alacritty or xterm, as they are (--class NAME becomes foot's
+# --app-id; -e and what follows is the command).
+set -u
+if command -v kitty >/dev/null 2>&1; then
+	conf=${DESK_KITTY_CONF:-}
+	if [ -n "$conf" ] && [ -r "$conf" ]; then
+		look=${conf%/*}/kitty-look.conf
+		own=${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}/kitty.conf
+		if [ -r "$own" ]; then
+			exec kitty --config "$look" --config "$own" --config "$conf" "$@"
+		fi
+		exec kitty --config "$look" --config "$conf" "$@"
+	fi
+	exec kitty "$@"
+fi
+id='' cmd=''
+while [ $# -gt 0 ]; do
+	case $1 in
+	--class|--app-id) id=${2:-}; shift 2 || shift ;;
+	--class=*) id=${1#--class=}; shift ;;
+	-e) shift; cmd=yes; break ;;
+	*) shift ;;
+	esac
+done
+for t in foot alacritty xterm; do
+	command -v "$t" >/dev/null 2>&1 || continue
+	case $t in
+	foot) set -- ${id:+--app-id "$id"} "$@" ;;
+	alacritty) if [ -n "$cmd" ]; then set -- ${id:+--class "$id"} -e "$@"; else set -- ${id:+--class "$id"}; fi ;;
+	xterm) if [ -n "$cmd" ]; then set -- -e "$@"; fi ;;
+	esac
+	exec "$t" "$@"
+done
+echo "desk-terminal: no kitty, foot, alacritty or xterm to start" >&2
+exit 127

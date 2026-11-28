@@ -743,6 +743,11 @@ static int describe(const char *act, char *out, size_t n)
 		snprintf(out, n, "Send to the screen %s", dir_word(a1));
 		return TOOLS_G_SCREENS;
 	}
+	if (!strcmp(verb, "note")) {   /* the tanzaku (docs/TANZAKU.md) */
+		snprintf(out, n, "%s", !strcmp(a1, "undo") ? "The last note thrown away, back"
+			: "A new note (a tanzaku strip)");
+		return TOOLS_G_PROGRAMS;
+	}
 	if (!strcmp(verb, "exec")) {
 		/* the program's own name, without its path or its flags */
 		char prog[96] = "";

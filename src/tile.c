@@ -1563,6 +1563,11 @@ void tile_bind_format(const struct tile_bind *b, char *out, size_t n)
 	case TILE_ACT_EXEC:
 		snprintf(act, sizeof act, "exec %s", a->cmd);
 		break;
+	case TILE_ACT_NOTE:      /* (their words after them: "note undo", "sound furin") */
+	case TILE_ACT_SOUND:
+	case TILE_ACT_CABINET:
+		snprintf(act, sizeof act, "%s%s%s", ACT_NAMES[a->act], a->cmd[0] ? " " : "", a->cmd);
+		break;
 	case TILE_ACT_FOCUS:
 	case TILE_ACT_MOVE:
 	case TILE_ACT_SCREEN:

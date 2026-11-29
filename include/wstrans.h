@@ -48,5 +48,7 @@ void desk_wstrans_end(struct desk_wstrans *t);
 
 /* Its screen is going: end must not touch the scene output any more. */
 void desk_wstrans_lost(struct desk_wstrans *t);
+/* rr/perf2: the swapchains kept between changes let go of */
+void desk_wstrans_forget(void);
 
 #endif

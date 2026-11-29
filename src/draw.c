@@ -20271,13 +20271,16 @@ static void *warp_helper(void *arg)
 		}
 		seen = g_warp.gen;
 		struct warp_job *j = g_warp.job;
+		if (!j) {
+			continue;   /* (rr/perf2: woken too late: that one is done) */
+		}
 		g_warp.joined++;
 		g_warp.busy++;
 		pthread_mutex_unlock(&g_warp.m);
 		warp_take(j);
 		pthread_mutex_lock(&g_warp.m);
 		g_warp.busy--;
-		if (g_warp.joined == g_warp.helpers && g_warp.busy == 0) {
+		if (g_warp.busy == 0) {
 			pthread_cond_broadcast(&g_warp.done);
 		}
 	}
@@ -20316,6 +20319,14 @@ static void warp_pool_start(void)
 	pthread_mutex_unlock(&g_warp.m);
 }
 
+/* rr/perf2: the helpers made from the desk's own thread, at its priority:
+ * made from the press's (book-press.c, nice 5) they took its lower one,
+ * and a warp the desk's thread shared out waited on them */
+void desk_draw_threads_start(void)
+{
+	pthread_once(&g_warp.once, warp_pool_start);
+}
+
 static void warp_run(struct warp_job *j)
 {
 	long px = (long)(j->x_1 - j->x_0) * (j->y_1 - j->y_0);
@@ -20337,12 +20348,16 @@ static void warp_run(struct warp_job *j)
 	pthread_cond_broadcast(&g_warp.go);
 	pthread_mutex_unlock(&g_warp.m);
 	warp_take(j);
-	/* every helper has seen this one before it is let go */
+	/* rr/perf2: done with it once the helpers at work on it are: one not
+	 * yet woken finds no job and goes back to sleep. Waiting for every
+	 * helper to have seen it stood the screen still for as long as the
+	 * slowest took to be given a CPU -- 0.3 s and more on a machine busy
+	 * with a build (2026-11-29) -- with every row long done. */
 	pthread_mutex_lock(&g_warp.m);
-	while (g_warp.joined < g_warp.helpers || g_warp.busy > 0) {
+	g_warp.job = NULL;
+	while (g_warp.busy > 0) {
 		pthread_cond_wait(&g_warp.done, &g_warp.m);
 	}
-	g_warp.job = NULL;
 	pthread_mutex_unlock(&g_warp.m);
 	pthread_mutex_unlock(&g_warp.use);
 }

@@ -2,7 +2,8 @@
  *
  *   rr-x11-dialog-client TITLE
  *
- * One 640x400 window (WM_CLASS rr-x11-client, or $RR_WM_CLASS). SIGUSR1 puts up a 400x160
+ * One 640x400 window (WM_CLASS rr-x11-client, or $RR_WM_CLASS; rr/perf2: $RR_X11_SIZE=WxH
+ * another size, as Android Studio's 2548x1340). SIGUSR1 puts up a 400x160
  * dialog, TITLE + "dlg", transient for it (WM_TRANSIENT_FOR), of type
  * _NET_WM_WINDOW_TYPE_DIALOG and _NET_WM_STATE_MODAL -- as a "save
  * changes?" alert comes up -- and takes it down on the next SIGUSR1, or
@@ -104,7 +105,13 @@ int main(int argc, char **argv)
 	a_type_dialog = atom(c, "_NET_WM_WINDOW_TYPE_DIALOG");
 	a_state = atom(c, "_NET_WM_STATE");
 	a_modal = atom(c, "_NET_WM_STATE_MODAL");
-	xcb_window_t main_w = win_new(0, 0, 640, 400, false, 0xeee6d3), dlg = 0, menu = 0, re = 0;
+	int mw = 640, mh = 400;   /* rr/perf2 */
+	if (getenv("RR_X11_SIZE") && (sscanf(getenv("RR_X11_SIZE"), "%dx%d", &mw, &mh) != 2
+		|| mw < 1 || mh < 1 || mw > 8192 || mh > 8192)) {
+		mw = 640;
+		mh = 400;
+	}
+	xcb_window_t main_w = win_new(0, 0, mw, mh, false, 0xeee6d3), dlg = 0, menu = 0, re = 0;
 	int re_step = 0;   /* 0 none, 1 up modal, 2 down, 3 up not modal (then 2 again) */
 	named(main_w, title);
 	xcb_map_window(c, main_w);

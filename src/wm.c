@@ -2069,6 +2069,7 @@ struct desk_server {
 	/* when the frame's work (output_frame) was last done: once for all
 	 * the screens, not once for each */
 	double ticked_at;
+	double first_framed_at;   /* rr/perf2: the desk's screen's last frame (output_frame) */
 	/* how far the lamp is up for the bare desk beside the desk's screen:
 	 * as it is for the desk at login and in a show (night_paint) */
 	double side_light;
@@ -2333,6 +2334,11 @@ struct pic_size {
 	int w, h;
 	bool hold;
 	struct wlr_buffer *held;
+	/* rr/perf2: the picture kept on the GPU (scene_gpu_swap): the texture,
+	 * as a buffer the scene draws without uploading it, and the picture it
+	 * was last made from, to find what the next one changes */
+	struct wlr_client_buffer *gcb;
+	struct wlr_buffer *gprev;
 };
 
 static void pic_size_destroy(struct wlr_addon *addon)
@@ -2340,6 +2346,12 @@ static void pic_size_destroy(struct wlr_addon *addon)
 	struct pic_size *p = wl_container_of(addon, p, addon);
 	if (p->held) {
 		wlr_buffer_unlock(p->held);
+	}
+	if (p->gcb) {
+		wlr_buffer_unlock(&p->gcb->base);
+	}
+	if (p->gprev) {
+		wlr_buffer_unlock(p->gprev);
 	}
 	wlr_addon_finish(addon);
 	free(p);
@@ -2395,19 +2407,27 @@ static void scene_hold(struct wlr_scene_buffer *b)
 	if (!b || !b->buffer) {
 		return;
 	}
-	pic_size_keep(b, b->buffer);
 	struct wlr_addon *a = wlr_addon_find(&b->node.addons, b, &PIC_SIZE);
+	struct pic_size *gp = a ? wl_container_of(a, gp, addon) : NULL;
+	/* (rr/perf2: kept on the GPU, the picture is the one it was made from) */
+	struct wlr_buffer *pic = wlr_client_buffer_get(b->buffer) ? (gp ? gp->gprev : NULL)
+		: b->buffer;
+	if (!pic) {
+		return;
+	}
+	pic_size_keep(b, pic);
+	a = wlr_addon_find(&b->node.addons, b, &PIC_SIZE);
 	if (a) {
 		struct pic_size *p = wl_container_of(a, p, addon);
 		p->hold = true;
-		pic_hold_swap(p, b->buffer);
+		pic_hold_swap(p, pic);
 	}
 }
 
 /* b's picture, from the scene or held by us (scene_hold); NULL if neither. */
 static struct wlr_buffer *scene_pic_buffer(struct wlr_scene_buffer *b)
 {
-	if (b->buffer) {
+	if (b->buffer && !wlr_client_buffer_get(b->buffer)) {
 		return b->buffer;
 	}
 	struct wlr_addon *a = wlr_addon_find(&b->node.addons, b, &PIC_SIZE);
@@ -2468,11 +2488,148 @@ void scene_source(struct wlr_scene_buffer *b, const struct wlr_fbox *src)
 	wlr_scene_buffer_set_source_box(b, &box);
 }
 
+/* ---- rr/perf2: pictures kept on the GPU ------------------------------
+ *
+ * wlroots makes a texture of a picture handed to the scene, uploading all
+ * of it, and throws it away for the next: a sheet's paper 2548x1340 was
+ * 13 MB up to the GPU when only its heading's ink changed, a leaf of the
+ * book a whole screen of it for every frame of a turn. On a GPU shared
+ * with an emulator each upload waits its turn, and the screen stood still
+ * (2026-11-29). Here b keeps one texture, wrapped as a wlr_client_buffer
+ * that the scene draws without uploading anything, and each new picture
+ * of the same size is compared with the last one: only the rows and
+ * columns that differ go up (glTexSubImage2D), and only they are damaged
+ * on the screens; a picture the same as the last is nothing at all.
+ * DESK_GPU_PICTURES=0 hands every picture to the scene whole, as before. */
+static struct wlr_renderer *g_gpic_renderer;   /* GLES2's, else NULL: off */
+/* (exported by wlroots 0.18, declared only in its private headers) */
+struct wlr_client_buffer *wlr_client_buffer_create(struct wlr_buffer *buffer,
+	struct wlr_renderer *renderer);
+static void prof_gpu_upload(int px);
+
+/* where a and b (the same size, ARGB) differ, as up to a few boxes of rows */
+static void gpic_diff(struct wlr_buffer *a, struct wlr_buffer *b, pixman_region32_t *out)
+{
+	void *da, *db;
+	uint32_t fa, fb;
+	size_t sa, sb;
+	pixman_region32_init(out);
+	if (!wlr_buffer_begin_data_ptr_access(a, WLR_BUFFER_DATA_PTR_ACCESS_READ, &da, &fa, &sa)) {
+		pixman_region32_init_rect(out, 0, 0, b->width, b->height);
+		return;
+	}
+	if (!wlr_buffer_begin_data_ptr_access(b, WLR_BUFFER_DATA_PTR_ACCESS_READ, &db, &fb, &sb)) {
+		wlr_buffer_end_data_ptr_access(a);
+		pixman_region32_init_rect(out, 0, 0, b->width, b->height);
+		return;
+	}
+	int w = b->width, h = b->height;
+	size_t row = (size_t)w * 4;
+	int y0 = -1, x0 = w, x1 = -1, quiet = 0;
+	for (int y = 0; y <= h; y++) {
+		const uint32_t *ra = y < h ? (const uint32_t *)((const char *)da + (size_t)y * sa) : NULL;
+		const uint32_t *rb = y < h ? (const uint32_t *)((const char *)db + (size_t)y * sb) : NULL;
+		bool diff = y < h && memcmp(ra, rb, row) != 0;
+		if (diff) {
+			int l = 0, r = w - 1;
+			while (l < w && ra[l] == rb[l]) {
+				l++;
+			}
+			while (r > l && ra[r] == rb[r]) {
+				r--;
+			}
+			if (y0 < 0) {
+				y0 = y;
+			}
+			x0 = l < x0 ? l : x0;
+			x1 = r > x1 ? r : x1;
+			quiet = 0;
+			continue;
+		}
+		/* a band ends after 32 rows alike, or at the bottom */
+		if (y0 >= 0 && (y == h || ++quiet > 32)) {
+			int yend = y == h ? h - quiet : y - quiet + 1;
+			pixman_region32_union_rect(out, out, x0, y0, (unsigned)(x1 - x0 + 1),
+				(unsigned)(yend - y0));
+			y0 = -1;
+			x0 = w;
+			x1 = -1;
+			quiet = 0;
+		}
+	}
+	wlr_buffer_end_data_ptr_access(b);
+	wlr_buffer_end_data_ptr_access(a);
+}
+
+/* buffer shown on b through the texture b keeps: true if done so, false
+ * to have it handed to the scene as it always was */
+static bool scene_gpu_swap(struct wlr_scene_buffer *b, struct wlr_buffer *buffer)
+{
+	if (!g_gpic_renderer || !buffer || buffer->impl != &cairo_buffer_impl) {
+		return false;
+	}
+	pic_size_keep(b, buffer);
+	struct wlr_addon *ad = wlr_addon_find(&b->node.addons, b, &PIC_SIZE);
+	if (!ad) {
+		return false;
+	}
+	struct pic_size *p = wl_container_of(ad, p, addon);
+	bool same = p->gcb && p->gcb->texture && p->gprev && p->gprev->width == buffer->width
+		&& p->gprev->height == buffer->height
+		&& b->buffer == &p->gcb->base;
+	if (same) {
+		pixman_region32_t dmg;
+		if (p->gprev == buffer) {
+			/* (drawn again into the same picture: what changed is not known) */
+			pixman_region32_init_rect(&dmg, 0, 0, buffer->width, buffer->height);
+		} else {
+			gpic_diff(p->gprev, buffer, &dmg);
+		}
+		bool ok = true;
+		if (pixman_region32_not_empty(&dmg)) {
+			ok = wlr_texture_update_from_buffer(p->gcb->texture, buffer, &dmg);
+			if (ok) {
+				pixman_box32_t *e = pixman_region32_extents(&dmg);
+				prof_gpu_upload((e->x2 - e->x1) * (e->y2 - e->y1));
+				wlr_scene_buffer_set_buffer_with_damage(b, &p->gcb->base, &dmg);
+			}
+		}
+		pixman_region32_fini(&dmg);
+		if (ok) {
+			if (p->gprev != buffer) {
+				wlr_buffer_lock(buffer);
+				wlr_buffer_unlock(p->gprev);
+				p->gprev = buffer;
+			}
+			return true;
+		}
+	}
+	struct wlr_client_buffer *cb = wlr_client_buffer_create(buffer, g_gpic_renderer);
+	if (!cb) {
+		return false;
+	}
+	prof_gpu_upload(buffer->width * buffer->height);
+	wlr_scene_buffer_set_buffer(b, &cb->base);
+	if (p->gcb) {
+		wlr_buffer_unlock(&p->gcb->base);
+	}
+	p->gcb = cb;
+	wlr_buffer_lock(buffer);
+	if (p->gprev) {
+		wlr_buffer_unlock(p->gprev);
+	}
+	p->gprev = buffer;
+	return true;
+}
+/* ---- end rr/perf2 ---- */
+
 /* A new picture for b; the box the last one was shown through is kept
  * inside it until whoever lays b gives it its own. */
 static void scene_swap(struct wlr_scene_buffer *b, struct wlr_buffer *buffer)
 {
-	wlr_scene_buffer_set_buffer(b, buffer);
+	if (!scene_gpu_swap(b, buffer)) {   /* rr/perf2 */
+		wlr_scene_buffer_set_buffer(b, buffer);
+	}
 	pic_size_keep(b, buffer);
 	if (!wlr_fbox_empty(&b->src_box)) {
 		struct wlr_fbox keep = b->src_box;
@@ -2484,7 +2641,13 @@ static void scene_swap(struct wlr_scene_buffer *b, struct wlr_buffer *buffer)
 static struct wlr_scene_buffer *scene_new(struct wlr_scene_tree *parent,
 	struct wlr_buffer *buffer)
 {
-	struct wlr_scene_buffer *b = wlr_scene_buffer_create(parent, buffer);
+	/* (rr/perf2: made empty and given the picture as any other is, to be
+	 * kept on the GPU) */
+	bool gpu = g_gpic_renderer && buffer && buffer->impl == &cairo_buffer_impl;
+	struct wlr_scene_buffer *b = wlr_scene_buffer_create(parent, gpu ? NULL : buffer);
+	if (b && gpu && !scene_gpu_swap(b, buffer)) {
+		wlr_scene_buffer_set_buffer(b, buffer);
+	}
 	if (b) {
 		pic_size_keep(b, buffer);
 	}
@@ -2495,7 +2658,9 @@ void scene_put(struct wlr_scene_buffer **slot, struct wlr_scene_tree *parent,
 	struct desk_buf *buffer, int x, int y, void *data)
 {
 	cairo_surface_flush(buffer->surface);
-	prof_upload(buffer->base.width, buffer->base.height);
+	if (!g_gpic_renderer) {   /* (rr/perf2: else counted as it goes up) */
+		prof_upload(buffer->base.width, buffer->base.height);
+	}
 	if (*slot == NULL) {
 		*slot = scene_new(parent, &buffer->base);
 	} else {
@@ -2546,7 +2711,8 @@ static struct {
  * the frame before and since it was asked for, what the ticks cost and
  * what wlroots rendering it cost (on the wall clock and in this thread's
  * own CPU), what this thread spent between the last frame and this one,
- * the pixels handed to the scene since, and the painters that ran since.
+ * the pixels handed to the scene since, the painters that ran since, and
+ * (rr/perf2) the screen whose frame it was.
  * Kept apart from g_prof, which is cleared at every report. */
 static struct {
 	FILE *f;
@@ -2603,11 +2769,24 @@ static void prof_upload(int w, int h)
 	g_trace.bufs++;
 }
 
+/* rr/perf2: pixels that went up to the GPU, kept there (scene_gpu_swap) */
+static void prof_gpu_upload(int px)
+{
+	if (!g_prof.on) {
+		return;
+	}
+	int what = g_prof.depth > 0 ? g_prof.stack[g_prof.depth - 1] : PROF_OTHER;
+	g_prof.bytes[what] += (double)px * 4.0;
+	g_prof.bufs[what]++;
+	g_trace.bytes += (double)px * 4.0;
+	g_trace.bufs++;
+}
+
 /* a frame's line (DESK_PROFILE_FRAMES): f0, f1, f2 the frame's start, the
  * end of its ticks and the end of its rendering, c0..c2 the thread's CPU
  * time at each, wait how long since it was asked for (or -1) */
 static void trace_frame(double f0, double f1, double f2, double c0, double c1, double c2,
-	double wait)
+	double wait, const char *screen)
 {
 	if (!g_trace.f) {
 		return;
@@ -2624,12 +2803,14 @@ static void trace_frame(double f0, double f1, double f2, double c0, double c1, d
 		}
 		g_trace.ms[i] = 0.0;
 	}
-	fputc('\n', g_trace.f);
+	fprintf(g_trace.f, ",%s\n", screen);   /* rr/perf2: whose frame it was */
 	g_trace.bytes = 0.0;
 	g_trace.bufs = 0;
 	g_trace.last_f0 = f0;
 	g_trace.last_cpu = c2;
 }
+
+static double g_sw_ms;   /* rr/perf2: scanout_wait's, below */
 
 static void prof_report(double now)
 {
@@ -2659,6 +2840,11 @@ static void prof_report(double now)
 			span, g_prof.frames, g_prof.gap_max * 1000.0, g_prof.late,
 			g_prof.frames ? g_prof.frame_ms / g_prof.frames : 0.0, g_prof.frame_max,
 			g_prof.frames ? g_prof.commit_ms / g_prof.frames : 0.0, g_prof.commit_max);
+		if (g_sw_ms > 0.0 && n > 0 && (size_t)n < sizeof line) {
+			n += snprintf(line + n, sizeof line - (size_t)n, " scanout-wait %.1f ms",
+				g_sw_ms);   /* rr/perf2 */
+		}
+		g_sw_ms = 0.0;
 		for (int i = 0; i < PROF_N && n > 0 && (size_t)n < sizeof line; i++) {
 			if (g_prof.calls[i] == 0 && g_prof.bufs[i] == 0) {
 				continue;
@@ -4204,7 +4390,9 @@ static void film_ensure_body(struct desk_server *server, int which,
 	cairo_set_source_surface(buf->cr, strip, 0, 0);
 	cairo_paint(buf->cr);
 	cairo_surface_flush(buf->surface);
-	prof_upload(sw, sh);
+	if (!g_gpic_renderer) {   /* (rr/perf2: else counted as it goes up) */
+		prof_upload(sw, sh);
+	}
 	server->film_frames[which] = frames;
 	server->film_fw[which] = fw;
 	server->film_fh[which] = fh;
@@ -4523,7 +4711,9 @@ static void book_still_put(struct desk_server *server, uint64_t key, bool force,
 		wlr_buffer_drop(&b->base);
 	}
 	cairo_surface_flush(b->surface);
-	prof_upload(b->base.width, b->base.height);
+	if (!g_gpic_renderer) {   /* (rr/perf2: else counted as it goes up) */
+		prof_upload(b->base.width, b->base.height);
+	}
 	if (!sp->node) {
 		sp->node = scene_new(server->sh_layer[SH_BINDER], &b->base);
 	} else {
@@ -9927,6 +10117,96 @@ static void night_set(struct desk_server *server, bool on)
 }
 
 /* The frame, with the screen's gamma table as the night has it: on, the warm ramp; off, none. */
+/* ---- rr/perf2: the frame finished on the GPU before it is put on the screen ----
+ * wlroots 0.18 ends a render pass with a glFlush and hands the buffer to
+ * KMS with no fence; NVIDIA's driver does not make the page flip wait for
+ * the GPU (no implicit sync), so a frame could be scanned out while it was
+ * still being drawn: bands across the screen, flicker "like a CRT"
+ * (2026-11-29, Android Studio and the book, nothing wrong in a recording).
+ * A fence after the pass is waited on before the commit. On by default with
+ * NVIDIA's EGL, off elsewhere; DESK_SCANOUT_WAIT=1 or 0 says otherwise.
+ * With it, programs' own buffers are not scanned out directly either (their
+ * acquire fences are not handed to KMS here): composited, they are drawn
+ * from in the pass the fence follows. */
+static bool g_scanout_wait;
+static EGLDisplay g_sw_dpy = EGL_NO_DISPLAY;
+static EGLContext g_sw_ctx = EGL_NO_CONTEXT;
+static PFNEGLCREATESYNCKHRPROC g_sw_create;
+static PFNEGLCLIENTWAITSYNCKHRPROC g_sw_wait;
+static PFNEGLDESTROYSYNCKHRPROC g_sw_destroy;
+static double g_sw_ms;   /* waited, since the profile's last line */
+
+static void scanout_wait_setup(struct wlr_renderer *renderer)
+{
+#ifdef DESK_HAVE_GPU
+	if (!wlr_renderer_is_gles2(renderer)) {
+		return;
+	}
+	struct wlr_egl *egl = wlr_gles2_renderer_get_egl(renderer);
+	g_sw_dpy = wlr_egl_get_display(egl);
+	g_sw_ctx = wlr_egl_get_context(egl);
+	const char *vendor = eglQueryString(g_sw_dpy, EGL_VENDOR);
+	bool nvidia = vendor && strstr(vendor, "NVIDIA");
+	const char *e = getenv("DESK_SCANOUT_WAIT");
+	g_scanout_wait = e && *e ? strcmp(e, "0") != 0 : nvidia;
+	g_sw_create = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
+	g_sw_wait = (PFNEGLCLIENTWAITSYNCKHRPROC)eglGetProcAddress("eglClientWaitSyncKHR");
+	g_sw_destroy = (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
+	if (g_scanout_wait) {
+		/* (read as the scene is made: wlr_scene_create) */
+		setenv("WLR_SCENE_DISABLE_DIRECT_SCANOUT", "1", 0);
+	}
+	wlr_log(WLR_INFO, "scanout: %s (EGL vendor %s)", g_scanout_wait
+		? "each frame finished on the GPU before the flip, nothing scanned out directly"
+		: "frames flipped as flushed", vendor ? vendor : "?");
+#else
+	(void)renderer;
+#endif
+}
+
+static void scanout_wait(const struct wlr_output_state *st)
+{
+#ifdef DESK_HAVE_GPU
+	if (!g_scanout_wait || !(st->committed & WLR_OUTPUT_STATE_BUFFER) || !st->buffer) {
+		return;
+	}
+	double t0 = real_sec();
+	if (eglGetCurrentContext() != g_sw_ctx) {
+		eglMakeCurrent(g_sw_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g_sw_ctx);
+	}
+	EGLSyncKHR sync = g_sw_create ? g_sw_create(g_sw_dpy, EGL_SYNC_FENCE_KHR, NULL)
+		: EGL_NO_SYNC_KHR;
+	if (sync != EGL_NO_SYNC_KHR) {
+		/* (a tenth of a second at most: a GPU that hangs is not waited on) */
+		g_sw_wait(g_sw_dpy, sync, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, 100000000ull);
+		g_sw_destroy(g_sw_dpy, sync);
+	} else {
+		glFinish();
+	}
+	g_sw_ms += (real_sec() - t0) * 1000.0;
+#else
+	(void)st;
+#endif
+}
+
+/* wlr_scene_output_commit, with the wait (scanout_wait) between the two */
+static bool scene_commit(struct wlr_scene_output *so)
+{
+	if (!so->output->needs_frame && !pixman_region32_not_empty(&so->pending_commit_damage)) {
+		return true;
+	}
+	struct wlr_output_state st;
+	wlr_output_state_init(&st);
+	bool ok = wlr_scene_output_build_state(so, &st, NULL);
+	if (ok) {
+		scanout_wait(&st);
+		ok = wlr_output_commit_state(so->output, &st);
+	}
+	wlr_output_state_finish(&st);
+	return ok;
+}
+/* ---- end rr/perf2 ---- */
+
 static void night_commit(struct desk_output *output, struct wlr_scene_output *so)
 {
 	struct wlr_output *wo = output->wlr_output;
@@ -9952,6 +10232,7 @@ static void night_commit(struct desk_output *output, struct wlr_scene_output *so
 		} else if (n) {
 			wlr_output_state_set_gamma_lut(&st, 0, NULL, NULL, NULL);
 		}
+		scanout_wait(&st);   /* rr/perf2 */
 		if (!wlr_output_commit_state(wo, &st)) {
 			wlr_log(WLR_INFO, "%s: the night's colours would not go on", wo->name);
 		}
@@ -15469,9 +15750,11 @@ static void orient_switched(struct desk_server *server);
 /* Every picture kept of the desk's things let go, to be drawn again: the
  * binders' sheets, and every sprite's key moved on so none matches. */
 
+static void sheet_papers_forget(void);
 static void pictures_forget(struct desk_server *server)
 {
 	desk_binder_forget();
+	sheet_papers_forget();   /* rr/perf2 */
 	book_kept_forget(server);
 	struct desk_sprite *all[] = { &server->cal_sp, &server->agd_sp, &server->agd_mark_sp,
 		&server->pb_sprite, &server->memo_sp };
@@ -15739,7 +16022,89 @@ static void theme_applied(struct desk_server *server, bool first, bool changed)
 /* Once a second: read again if it has changed since it was last read. */
 static void tile_conf_applied(struct desk_server *server, const struct tile_conf *was);
 
+/* rr/perf2: what reading shell.conf again cost, part by part, in the log
+ * (DESK_PROFILE_TICKS=1) when it came to 8 ms or more */
+static bool round_on(void);
+static double g_conf_t;
+static char g_conf_said[400];
+static int g_conf_said_n;
+static void conf_part(const char *what)
+{
+	double now = real_sec();
+	double ms = (now - g_conf_t) * 1000.0;
+	g_conf_t = now;
+	if (ms >= 0.5 && g_conf_said_n < (int)sizeof g_conf_said - 48) {
+		g_conf_said_n += snprintf(g_conf_said + g_conf_said_n,
+			sizeof g_conf_said - (size_t)g_conf_said_n, " %s %.1f;", what, ms);
+	}
+}
+
+static void shell_conf_poll_body(struct desk_server *server);
+
+/* rr/perf2: shell_apply_all draws every thing on the desk again only when
+ * something it is drawn from may have changed. Settings writes shell.conf
+ * for a sound's volume, a key's repeat or a stack's switch as much as for
+ * the mat, and every thing on three screens drawn again stood the screen
+ * still for 50 ms here, half a second on the owner's (2026-11-29). */
+static bool g_conf_look_force = true;
+
+/* a and b alike in everything the desk's things are drawn from: what only
+ * sounds, keys, the pointer, the tiling, timeouts, the stacks' switch, the
+ * frames' choice (view_frame_update decides those itself) is left out;
+ * anything else that differs, or might, is a change */
+static bool conf_look_same(const struct shell_conf *a, const struct shell_conf *b)
+{
+	static struct shell_conf x, y;
+	x = *a;
+	y = *b;
+	struct shell_conf *v[2] = { &x, &y };
+	for (int i = 0; i < 2; i++) {
+		struct shell_conf *c = v[i];
+		c->paper_all = c->throw_closed = c->corner_hover = false;
+		c->drawer_closes = c->take_sheet = c->fold_drawer = false;
+		c->sound = 0.0;
+		c->sound_few = c->letter_sound = false;
+		c->termites = c->termites_windows = c->termites_packets = c->termites_keep = false;
+		c->termites_wait = c->termites_level = 0;
+		c->lights_at_login = c->auto_rotate = false;
+		c->screen_off = c->screen_off_plugged = 0;
+		c->sleep_plugged_never = false;
+		c->ws_switch = c->focus_follows = c->rain_volume = 0;
+		c->storm = false;
+		c->note_sound = c->rain_sound = 0;
+		c->lock_screen_off = false;
+		c->onscreen_keyboard = 0;
+		c->touch_swapped = c->tap_click = c->natural_scroll = c->natural_wheel = false;
+		c->left_handed = false;
+		c->pointer_speed = 0.0;
+		/* (kb_layout and kb_second kept: the clock shows which is on) */
+		memset(c->kb_switch, 0, sizeof c->kb_switch);
+		c->repeat_rate = c->repeat_delay = 0;
+		c->n_apps = 0;
+		memset(c->apps, 0, sizeof c->apps);
+		memset(&c->tile, 0, sizeof c->tile);
+		c->loaded = c->there = false;
+		c->mtime = 0;
+		c->mtime_ns = 0;
+		c->size = 0;
+	}
+	return !memcmp(&x, &y, sizeof x);
+}
+
 static void shell_conf_poll(struct desk_server *server)
+{
+	double t0 = real_sec();
+	g_conf_t = t0;
+	g_conf_said_n = 0;
+	g_conf_said[0] = 0;
+	shell_conf_poll_body(server);
+	double ms = (real_sec() - t0) * 1000.0;
+	if (round_on() && ms >= 8.0) {
+		wlr_log(WLR_INFO, "rr-perf2: shell.conf read again in %.1f ms:%s", ms, g_conf_said);
+	}
+}
+
+static void shell_conf_poll_body(struct desk_server *server)
 {
 	shell_conf_flush();   /* (rr/settings) */
 	char path[512];
@@ -15758,13 +16123,18 @@ static void shell_conf_poll(struct desk_server *server)
 		c->size = st.st_size;
 	}
 	bool first = !c->loaded;
+	static struct shell_conf conf_was;   /* rr/perf2 (conf_look_same) */
+	conf_was = *c;
 	struct tile_conf tile_was_conf = c->tile;
 	enum desk_lang was = desk_lang_get();
 	double night_was = c->night;
 	bool rotate_was = c->auto_rotate;
+	conf_part("flush");
 	shell_conf_load(c);
+	conf_part("load");
 	bool theme_wrote = false;
 	bool theme_changed = theme_conf_over(c, &theme_wrote);   /* (before anything reads the wood) */
+	conf_part("theme over");
 	if (theme_wrote && stat(path, &st) == 0) {
 		/* (shell.conf as the theme wrote it is what was read) */
 		c->mtime = st.st_mtim.tv_sec;
@@ -15783,6 +16153,7 @@ static void shell_conf_poll(struct desk_server *server)
 	}
 	c->loaded = true;
 	tile_conf_applied(server, first ? NULL : &tile_was_conf);
+	conf_part("tiling");
 	idle_rearm(server);
 	desk_sound_set_level(c->sound);
 	desk_sound_set_few(c->sound_few);
@@ -15814,7 +16185,11 @@ static void shell_conf_poll(struct desk_server *server)
 	} else {
 		wlr_log(WLR_INFO, "shell settings read again: paper for all windows %s, %d by name",
 			c->paper_all ? "yes" : "no", c->n_apps);
+		conf_part("before apply");
+		g_conf_look_force = !conf_look_same(&conf_was, c);   /* rr/perf2 */
 		shell_apply_all(server);
+		g_conf_look_force = true;
+		conf_part("apply all");
 	}
 	/* another wood: the room traced again in it, as for another level -- by
 	 * itself, the lamp brought down over the room first and the eyes opened
@@ -15834,9 +16209,12 @@ static void shell_conf_poll(struct desk_server *server)
 			relight_begin(server);
 		}
 	}
+	conf_part("wood, gfx");
 	struct desk_occasion_conf oc = { c->bday_month, c->bday_day, c->celebrations, c->weather };
 	desk_occasion_conf(&oc);
+	conf_part("occasion");
 	theme_applied(server, first, first || theme_changed);
+	conf_part("theme applied");
 	if (!first && locked(server)) {
 		paint_lock(server);
 		server_schedule_frames(server);
@@ -16296,12 +16674,15 @@ static void shell_apply_all(struct desk_server *server)
 	g_bounce = server->conf.bounce;
 	desk_set_clock_12h(server->conf.clock_12h);
 	mat_apply(server, &server->conf, true);
+	conf_part("mat");
 	if (desk_set_binder_ink(server->conf.binder_ink)) {
 		/* the labels typed again: the bookcase's pictures with them */
 		pictures_forget(server);
 		server_schedule_frames(server);
 	}
-	overlay_update(server, true);
+	conf_part("ink");
+	overlay_update(server, g_conf_look_force);   /* rr/perf2: only for a change of look */
+	conf_part("overlays");
 	/* a new size for things: the room is traced again for it, as for a
 	 * new screen */
 	struct wlr_output *out = first_output(server);
@@ -16322,9 +16703,11 @@ static void shell_apply_all(struct desk_server *server)
 			view_frame_update(view);
 		}
 	}
+	conf_part("scale, frames");
 	/* a sheet that has grown a margin may now be over the tray */
 	windows_keep_off_tray(server);
 	input_apply(server);
+	conf_part("tray, input");
 	server_schedule_frames(server);
 }
 
@@ -18839,6 +19222,68 @@ static void dialog_paper_keep(uint64_t key, struct wlr_buffer *buf)
 	g_dlg_paper[at].used = ++g_dlg_paper_use;
 }
 
+/* ---- rr/perf2: every sheet's paper kept, as a dialog's is ----
+ * A window's paper drawn again for a change of focus, or for the same
+ * window opened again (Settings), cost 10-40 ms on the desk's thread for a
+ * big one. The last few are kept by everything they are drawn from, so the
+ * other look, or the same sheet again, is laid instead of drawn; one not
+ * laid for a minute is let go of (sheet_papers_age, once a second). */
+#define SHEET_PAPER_KEPT 6
+static struct { uint64_t key; struct wlr_buffer *buf; double used; } g_sheet_paper[SHEET_PAPER_KEPT];
+
+static struct wlr_buffer *sheet_paper_kept(uint64_t key)
+{
+	key = dialog_paper_look(key);
+	for (int i = 0; i < SHEET_PAPER_KEPT; i++) {
+		if (g_sheet_paper[i].buf && g_sheet_paper[i].key == key) {
+			g_sheet_paper[i].used = monotonic_sec();
+			return g_sheet_paper[i].buf;
+		}
+	}
+	return NULL;
+}
+
+static void sheet_paper_keep(uint64_t key, struct wlr_buffer *buf)
+{
+	key = dialog_paper_look(key);
+	int at = 0;
+	for (int i = 0; i < SHEET_PAPER_KEPT; i++) {
+		if (!g_sheet_paper[i].buf || g_sheet_paper[i].key == key) {
+			at = i;
+			break;
+		}
+		at = g_sheet_paper[i].used < g_sheet_paper[at].used ? i : at;
+	}
+	if (g_sheet_paper[at].buf) {
+		wlr_buffer_unlock(g_sheet_paper[at].buf);
+	}
+	g_sheet_paper[at].key = key;
+	g_sheet_paper[at].buf = wlr_buffer_lock(buf);
+	g_sheet_paper[at].used = monotonic_sec();
+}
+
+static void sheet_papers_age(struct desk_server *server)
+{
+	(void)server;
+	double now = monotonic_sec();
+	for (int i = 0; i < SHEET_PAPER_KEPT; i++) {
+		if (g_sheet_paper[i].buf && now - g_sheet_paper[i].used > 60.0) {
+			wlr_buffer_unlock(g_sheet_paper[i].buf);
+			g_sheet_paper[i].buf = NULL;
+		}
+	}
+}
+static void sheet_papers_forget(void)
+{
+	for (int i = 0; i < SHEET_PAPER_KEPT; i++) {
+		if (g_sheet_paper[i].buf) {
+			wlr_buffer_unlock(g_sheet_paper[i].buf);
+			g_sheet_paper[i].buf = NULL;
+		}
+	}
+}
+/* ---- end rr/perf2 ---- */
+
 /* in the middle of its window, all of it on its window's screen */
 static void dialog_place(struct desk_toplevel *v)
 {
@@ -19025,7 +19470,11 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 	 * moves is, and whole again where it comes to rest */
 	double k = view->sz_glide ? motion_res() : 1.0;
 	uint64_t key = 14695981039346656037ull;
-	int what[11] = { inner_w, inner_h, focused, framed, l, geo.x, geo.y, view->own_shadow,
+	/* rr/perf2: the paper round a program with its own frame is the same
+	 * focused or not (desk_draw_window_mount): no paper drawn again for it
+	 * as the pointer goes from window to window */
+	int focus_key = view->own_frame && !view_thing(view) ? 0 : focused;
+	int what[11] = { inner_w, inner_h, focus_key, framed, l, geo.x, geo.y, view->own_shadow,
 		view->own_frame, view->thing && view->thing->look ? view->thing->look(view) : 0,
 		(int)(k * 1000.0) };
 	key = key_add(key, what, sizeof what);
@@ -19067,9 +19516,14 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 	int pw = (int)ceil(bw * k), ph = (int)ceil(bh * k);
 	/* rr/dialogs: a dialog's paper as it was the last time it was up */
 	uint64_t kept_key = key_add(key_add(key, &pw, sizeof pw), &ph, sizeof ph);
-	struct wlr_buffer *kept = ring ? dialog_paper_kept(kept_key) : NULL;
+	/* rr/perf2: and any sheet's at rest (not one being sized, or gliding) */
+	bool keep_sheet = !ring && !view->sizing && !view->sz_glide && !view_thing(view);
+	struct wlr_buffer *kept = ring ? dialog_paper_kept(kept_key)
+		: keep_sheet ? sheet_paper_kept(kept_key) : NULL;
 	if (kept) {
-		prof_upload(pw, ph);
+		if (!g_gpic_renderer) {   /* (rr/perf2: else counted as it goes up) */
+			prof_upload(pw, ph);
+		}
 		if (!view->chrome) {
 			view->chrome = scene_new(view->scene_tree, kept);
 		} else {
@@ -19108,6 +19562,9 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 		cairo_restore(buffer->cr);
 		cairo_surface_flush(buffer->surface);
 		dialog_paper_keep(kept_key, &buffer->base);
+	} else if (keep_sheet) {
+		cairo_surface_flush(buffer->surface);
+		sheet_paper_keep(kept_key, &buffer->base);   /* rr/perf2 */
 	}
 	desk_paper_age_hold(0, 0);
 	scene_put(&view->chrome, view->scene_tree, buffer, -pad, -pad, view);
@@ -25414,6 +25871,7 @@ static int tick_cb(void *data)
 	tick_chore(server, "the case drawn ahead", case_ahead_ask);   /* rr/shelf-perf */
 	tick_chore(server, "the blank sheets", base_timeouts);
 	tick_chore(server, "the dialogs' papers", dialog_papers_age);   /* rr/dialogs */
+	tick_chore(server, "the sheets' papers", sheet_papers_age);   /* rr/perf2 */
 	tick_chore(server, "the settings", shell_conf_poll);
 	tick_chore(server, "the mat's pictures", mat_papers_poll);
 	tick_chore(server, "the termites", termites_requests);
@@ -28811,6 +29269,30 @@ static int ws_resolve(struct desk_server *server, int n)
  * katana, folded as a byobu, rolled up as an emakimono, or shut behind
  * shoji that open again; the scroll unless it says otherwise, and "cycle"
  * takes each in turn. Nothing at 2D, or where the GPU cannot. */
+#ifdef DESK_HAVE_GPU
+/* rr/perf2: the swapchains kept between changes of stack (wstrans.c) let
+ * go of 20 s after the last change: a screen's worth of them is ~90 MB of
+ * video memory, wanted by whatever else runs on the GPU */
+static struct wl_event_source *g_wst_forget;
+static int wst_forget_cb(void *data)
+{
+	(void)data;
+	desk_wstrans_forget();
+	return 0;
+}
+
+static void wst_forget_later(struct desk_server *server)
+{
+	if (!g_wst_forget) {
+		g_wst_forget = wl_event_loop_add_timer(wl_display_get_event_loop(server->wl_display),
+			wst_forget_cb, NULL);
+	}
+	if (g_wst_forget) {
+		wl_event_source_timer_update(g_wst_forget, 20000);
+	}
+}
+#endif
+
 static void wst_stop(struct desk_server *server, struct wlr_output *only)
 {
 #ifdef DESK_HAVE_GPU
@@ -28823,6 +29305,11 @@ static void wst_stop(struct desk_server *server, struct wlr_output *only)
 			server->wst[i].t = NULL;
 			server->wst[i].out = NULL;
 		}
+	}
+	if (only) {
+		desk_wstrans_forget();   /* rr/perf2: a screen going: none kept for its size */
+	} else {
+		wst_forget_later(server);
 	}
 #else
 	(void)server;
@@ -28883,6 +29370,7 @@ static void wst_tick(struct desk_server *server)
 			desk_wstrans_end(server->wst[i].t);
 			server->wst[i].t = NULL;
 			server->wst[i].out = NULL;
+			wst_forget_later(server);   /* rr/perf2 */
 		}
 	}
 	if (more) {
@@ -37486,6 +37974,7 @@ static void rec_output_commit(struct desk_server *server, struct wlr_scene_outpu
 		if (st.buffer && read) {
 			rec_read(server, st.buffer, now);
 		}
+		scanout_wait(&st);   /* rr/perf2 */
 		wlr_output_commit_state(wo, &st);
 	}
 	wlr_output_state_finish(&st);
@@ -45193,12 +45682,24 @@ static void output_frame(struct wl_listener *listener, void *data)
 	/* What moves is moved once a frame, on the desk's screen's frames --
 	 * or another's, if the desk's has not had one for most of a frame --
 	 * not once for every screen there is. */
+	/* rr/perf2: another screen ticks only when the desk's has had no frame
+	 * for two of them (it is off, or covered), and a frame after the last
+	 * tick ended, not began. Timed from its start, a tick of 25 ms -- a
+	 * window opening, a sheet thrown away -- was due again on each of the
+	 * other two screens' frames as soon as it was done: three ticks a
+	 * frame, and the desk's own screen waiting behind them for 120 ms
+	 * (2026-11-29, three screens). */
 	double tick_now = monotonic_sec();
-	bool tick = output->wlr_output == first_output(output->server)
-		|| tick_now - output->server->ticked_at > 0.012;
+	bool first = output->wlr_output == first_output(output->server);
+	double real_now = real_sec();
+	if (first) {
+		output->server->first_framed_at = real_now;
+	}
+	bool tick = first || (real_now - output->server->first_framed_at > 0.034
+		&& tick_now - output->server->ticked_at > 0.012);
 	if (tick) {
-		output->server->ticked_at = tick_now;
 		output_frame_work(output->server);
+		output->server->ticked_at = monotonic_sec();
 	}
 	double f1 = g_prof.on ? real_sec() : 0.0;
 	double c1 = g_trace.f ? thread_cpu_sec() : 0.0;
@@ -45207,7 +45708,7 @@ static void output_frame(struct wl_listener *listener, void *data)
 	} else if (output->gamma_dirty) {
 		night_commit(output, scene_output);
 	} else {
-		wlr_scene_output_commit(scene_output, NULL);
+		scene_commit(scene_output);   /* rr/perf2: finished before the flip */
 	}
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
@@ -45220,7 +45721,7 @@ static void output_frame(struct wl_listener *listener, void *data)
 	if (g_prof.on) {
 		double f2 = real_sec();
 		trace_frame(f0, f1, f2, c0, c1, g_trace.f ? thread_cpu_sec() : 0.0,
-			g_prof.asked > 0.0 ? f0 - g_prof.asked : -1.0);
+			g_prof.asked > 0.0 ? f0 - g_prof.asked : -1.0, output->wlr_output->name);
 		/* How long a frame took to arrive once it was asked for. Up to a
 		 * refresh is the display's own pace; late is more than one and a
 		 * half of them. A pause between two things happening is not late:
@@ -47466,6 +47967,7 @@ int main(int argc, char **argv)
 		g_prof.on = true;
 	}
 	desk_sample_start();   /* rr/shelf-perf: DESK_PROFILE_SAMPLE */
+	desk_draw_threads_start();   /* rr/perf2: at the desk's own priority */
 	int lock_fd = desk_claim_session();
 	if (lock_fd == -2) {
 		wlr_log(WLR_ERROR, "DEsk is already running. "
@@ -47599,6 +48101,13 @@ int main(int argc, char **argv)
 		wlr_log(WLR_ERROR, "failed to create renderer");
 		return 1;
 	}
+	/* rr/perf2: the desk's pictures kept on the GPU (scene_gpu_swap) */
+	{
+		const char *e = getenv("DESK_GPU_PICTURES");
+		if (wlr_renderer_is_gles2(server.renderer) && !(e && !strcmp(e, "0"))) {
+			g_gpic_renderer = server.renderer;
+		}
+	}
 	/* ---- rr/shelf-perf: the renderer's context left current ----
 	 * wlroots makes its context current for every pass, texture upload and
 	 * texture freed, and puts back what was current before: nothing, so
@@ -47620,6 +48129,7 @@ int main(int argc, char **argv)
 	}
 #endif
 	/* ---- end rr/shelf-perf ---- */
+	scanout_wait_setup(server.renderer);   /* rr/perf2 (before the scene is made) */
 	server.soft_render = wlr_renderer_is_pixman(server.renderer);
 	if (server.soft_render) {
 		wlr_log(WLR_INFO, "the screen is put together on the processor (pixman)");
@@ -48181,6 +48691,13 @@ int main(int argc, char **argv)
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_xcursor_manager_destroy(server.cursor_mgr);
 	wlr_cursor_destroy(server.cursor);
+#ifdef DESK_HAVE_GPU
+	desk_wstrans_forget();   /* rr/perf2: none kept past their allocator */
+	if (g_wst_forget) {
+		wl_event_source_remove(g_wst_forget);
+		g_wst_forget = NULL;
+	}
+#endif
 	wlr_allocator_destroy(server.allocator);
 	wlr_renderer_destroy(server.renderer);
 	wlr_backend_destroy(server.backend);

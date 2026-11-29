@@ -1260,6 +1260,8 @@ enum desk_gfx {
 	DESK_GFX_COUNT,
 };
 void desk_set_gfx(enum desk_gfx g);
+/* rr/perf2: the warp helpers made now, from the desk's thread (draw.c) */
+void desk_draw_threads_start(void);
 enum desk_gfx desk_gfx_level(void);
 /* The desk's clock and the times on letters: 24-hour, or 12 with AM/PM. */
 void desk_set_clock_12h(bool on);

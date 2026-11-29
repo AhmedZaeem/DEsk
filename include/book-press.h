@@ -45,8 +45,8 @@ bool desk_press_has(uint64_t key);
  * as it was asked for); NULL when there is none. Drains the fd. */
 cairo_surface_t *desk_press_take(struct desk_press_still *out);
 /* The still for key, wanted now: printed, it is handed over; being
- * printed, it is waited for; only queued, it is taken off the queue and
- * NULL returned, for the caller to draw it itself. */
+ * printed, it is waited for a few ms at most (rr/perf2); only queued, it is
+ * taken off the queue; NULL, for the caller to draw it itself. */
 cairo_surface_t *desk_press_wait(uint64_t key, struct desk_press_still *out);
 /* Every still asked for before let go -- queued, printed and not taken,
  * and the one being printed when it is done (the screen, the look, the

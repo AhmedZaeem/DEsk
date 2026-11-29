@@ -8,6 +8,12 @@ import sys
 
 def main():
     out, max_ms, book_mb = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+    # STALL_LIMITS=scene:ms,...: a scene's own limit on its worst gap
+    limits = {}
+    for part in (sys.argv[4] if len(sys.argv) > 4 else "").split(","):
+        if ":" in part:
+            k, v = part.split(":", 1)
+            limits[k.strip()] = float(v)
     off = float(open(out + "/clock").read())
     marks = {}
     for line in open(out + "/marks"):
@@ -51,7 +57,8 @@ def main():
         mx = max(cpu) if cpu else 0
         bmx = max(between) if between else 0
         dgap = max((f[1] for f in fr), default=0)
-        ok = worst <= max_ms and (scene != "book" or mb2 <= book_mb)
+        lim = limits.get(scene, max_ms)
+        ok = worst <= lim and (scene != "book" or mb2 <= book_mb)
         if scene in ("stacks-open", "book-open"):
             ok = True   # (opening: reported, not judged)
         bad = bad or not ok

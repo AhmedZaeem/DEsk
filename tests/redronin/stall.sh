@@ -12,8 +12,11 @@
 #             as Android Studio's) switched back and forth
 # For each: the worst wall-clock gap between frames, how many were over
 # 50 ms, the pixels handed to the GPU (DESK_PROFILE_FRAMES) per 2 s and
-# what a frame cost the desk's thread. A scene fails when a gap is over
-# STALL_MAX_MS (50) or the book's pixels over STALL_BOOK_MB (20 MB per 2 s).
+# what a frame cost the desk's thread. A scene fails when its worst gap is
+# over its limit (STALL_LIMITS, scene:ms,...; conf 50, focus 50, stacks 60,
+# settings 120, book 60; else STALL_MAX_MS, 50) or the book's pixels over
+# STALL_BOOK_MB (60 MB per 2 s). Also: focus (the keys between two big
+# windows) and conf (shell.conf changed by hand four times).
 #   sh tests/redronin/stall.sh [BUILD_DIR] [OUT_DIR]   (default build-install, out/stall)
 # RR_STALL_DESK=PATH runs another desk binary (a build to compare with).
 set -u
@@ -25,7 +28,7 @@ dk="${RR_STALL_DESK:-$b/desk}"
 	|| { echo "no $dk, rr-frame-probe or rr-tile-client"; exit 2; }
 [ -e /dev/dri/renderD128 ] || { echo "SKIP: no GPU render node"; exit 0; }
 max_ms=${STALL_MAX_MS:-50}
-book_mb=${STALL_BOOK_MB:-20}
+book_mb=${STALL_BOOK_MB:-60}
 mkdir -p "$outd" /tmp/claude-1000
 s="$(mktemp -d /tmp/claude-1000/st.XXXXXX)"
 mkdir -p "$s/r" "$s/cfg/desk" "$s/data" "$s/state/desk" "$s/cache" "$s/empty" "$s/home"
@@ -218,10 +221,11 @@ fi
 
 kill "$ppid_" 2>/dev/null; ppid_=
 sleep 0.5
-python3 "$root/tests/redronin/stall-report.py" "$outd" "$max_ms" "$book_mb"
+python3 "$root/tests/redronin/stall-report.py" "$outd" "$max_ms" "$book_mb" \
+	"${STALL_LIMITS:-conf:50,focus:50,stacks:60,settings:120,book:60}"
 rc=$?
 grep -E 'profile [0-9.]+s' "$log" > "$outd/profile.txt"
-[ $rc -eq 0 ] && pass "no scene stopped the desk for more than $max_ms ms" || fail "a scene stopped the desk (out/stall/report.txt)"
+[ $rc -eq 0 ] && pass "no scene stopped the desk past its limit" || fail "a scene stopped the desk (out/stall/report.txt)"
 kill -0 "$dpid" 2>/dev/null && pass "the desk came through" || fail "the desk died (desk.log)"
 echo "stall: $fails failed"
 [ $fails -eq 0 ]

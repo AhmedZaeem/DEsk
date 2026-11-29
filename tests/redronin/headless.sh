@@ -2541,5 +2541,26 @@ echo "$st_out" | sed -n 's/^\(PASS\|FAIL\): /\1: settings: /p'
 fails=$((fails + $(echo "$st_out" | grep -c '^FAIL')))
 # ==== (rr/settings) ====
 
+# ==== rr/perf2: does the desk stop? wall-clock gaps between frames ====
+# tests/redronin/stall.sh: three screens on the GPU (2560x1440, 1920x1080 and
+# a 2560x1440 turned), graphics = high, a square on the overlay drawn every
+# frame (rr-frame-probe) and the wall clock between its frames kept while the
+# stacks change, focus goes between a 2548x1340 X window and a terminal,
+# shell.conf changes, Settings opens and closes and the book's leaves turn.
+# Each scene has its limit (STALL_LIMITS); the build before rr/perf2 went
+# over them (shell.conf 69 ms, Settings 155-223 ms, the book 116 MB per 2 s).
+# Only where there is a GPU and a build with the probe: not in the Docker
+# image (pixman).
+pf_build=${RR_BUILD:-/work/build-docker}
+if [ -e /dev/dri/renderD128 ] && [ -x "$pf_build/rr-frame-probe" ] && [ -x "$pf_build/desk" ]; then
+	pf_out=$(sh /work/tests/redronin/stall.sh "$pf_build" /out/stall 2>&1)
+	echo "$pf_out" | sed -n 's/^\(PASS\|FAIL\): /\1: stall: /p'
+	echo "$pf_out" | grep -E '^ *(stacks|focus|book|settings|conf) ' | sed 's/^/     /'
+	fails=$((fails + $(echo "$pf_out" | grep -c '^FAIL')))
+else
+	echo "NOTE: no GPU render node or no rr-frame-probe here: the stall check is the host's (sh tests/redronin/stall.sh)"
+fi
+# ==== (rr/perf2) ====
+
 echo "== $fails failed"
 exit "$fails"

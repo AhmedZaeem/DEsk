@@ -12,6 +12,9 @@
  * on the next. SIGUSR2 goes round one reused dialog, TITLE + "re", as Java
  * reuses a JDialog's window: mapped modal, unmapped (its _NET_WM_STATE taken
  * off, as a withdrawn window's is), mapped again without the atom, unmapped.
+ * SIGHUP asks for the whole screen, or to leave it, as an EWMH client does
+ * (a _NET_WM_STATE client message to the root, _NET_WM_STATE_FULLSCREEN:
+ * Chromium's F11, Android Studio's full screen mode; rr/fsfix).
  * SIGTERM ends it. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -27,7 +30,7 @@
 #include <xcb/xcb_icccm.h>
 
 static int sigpipe[2] = { -1, -1 };
-static volatile sig_atomic_t got_usr1, got_usr2, got_urg, got_term;
+static volatile sig_atomic_t got_usr1, got_usr2, got_urg, got_term, got_hup;
 
 static void on_signal(int sig)
 {
@@ -37,6 +40,8 @@ static void on_signal(int sig)
 		got_usr2 = 1;
 	} else if (sig == SIGURG) {
 		got_urg = 1;
+	} else if (sig == SIGHUP) {
+		got_hup = 1;
 	} else {
 		got_term = 1;
 	}
@@ -95,6 +100,7 @@ int main(int argc, char **argv)
 	sa.sa_handler = on_signal;
 	sigaction(SIGUSR1, &sa, NULL);
 	sigaction(SIGURG, &sa, NULL);
+	sigaction(SIGHUP, &sa, NULL);
 	sigaction(SIGUSR2, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
@@ -105,6 +111,8 @@ int main(int argc, char **argv)
 	a_type_dialog = atom(c, "_NET_WM_WINDOW_TYPE_DIALOG");
 	a_state = atom(c, "_NET_WM_STATE");
 	a_modal = atom(c, "_NET_WM_STATE_MODAL");
+	xcb_atom_t a_full = atom(c, "_NET_WM_STATE_FULLSCREEN");
+	bool full = false;
 	int mw = 640, mh = 400;   /* rr/perf2 */
 	if (getenv("RR_X11_SIZE") && (sscanf(getenv("RR_X11_SIZE"), "%dx%d", &mw, &mh) != 2
 		|| mw < 1 || mh < 1 || mw > 8192 || mh > 8192)) {
@@ -174,6 +182,20 @@ int main(int argc, char **argv)
 				xcb_destroy_window(c, menu);
 				menu = 0;
 			}
+		}
+		if (got_hup) {
+			got_hup = 0;
+			full = !full;
+			xcb_client_message_event_t m = { 0 };
+			m.response_type = XCB_CLIENT_MESSAGE;
+			m.format = 32;
+			m.window = main_w;
+			m.type = a_state;
+			m.data.data32[0] = full ? 1 : 0;   /* _NET_WM_STATE_ADD / _REMOVE */
+			m.data.data32[1] = a_full;
+			m.data.data32[3] = 1;   /* a normal application */
+			xcb_send_event(c, 0, scr->root, XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY
+				| XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT, (const char *)&m);
 		}
 		xcb_flush(c);
 		xcb_generic_event_t *ev;

@@ -15796,8 +15796,7 @@ static bool conf_look_same(const struct shell_conf *a, const struct shell_conf *
 		c->touch_swapped = c->tap_click = c->natural_scroll = c->natural_wheel = false;
 		c->left_handed = false;
 		c->pointer_speed = 0.0;
-		memset(c->kb_layout, 0, sizeof c->kb_layout);
-		memset(c->kb_second, 0, sizeof c->kb_second);
+		/* (kb_layout and kb_second kept: the clock shows which is on) */
 		memset(c->kb_switch, 0, sizeof c->kb_switch);
 		c->repeat_rate = c->repeat_delay = 0;
 		c->n_apps = 0;

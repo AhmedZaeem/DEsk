@@ -161,11 +161,11 @@ fi
 
 # ---- book: the bookcase, the book of every program, its leaves turned ----
 if want book; then
-dd workspace 3; sleep 1.5
+dd workspace 1; sleep 1.5
 mark book-open
 dd shelf; sleep 3
 shot shelf
-sp=${RR_STALL_SPINE:-2100 460}
+sp=${RR_STALL_SPINE:-1987 370}
 dd pointer $sp; sleep 0.3
 dd click; sleep 4
 mark book-open-end

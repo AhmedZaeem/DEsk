@@ -2334,6 +2334,11 @@ struct pic_size {
 	int w, h;
 	bool hold;
 	struct wlr_buffer *held;
+	/* rr/perf2: the picture kept on the GPU (scene_gpu_swap): the texture,
+	 * as a buffer the scene draws without uploading it, and the picture it
+	 * was last made from, to find what the next one changes */
+	struct wlr_client_buffer *gcb;
+	struct wlr_buffer *gprev;
 };
 
 static void pic_size_destroy(struct wlr_addon *addon)
@@ -2341,6 +2346,12 @@ static void pic_size_destroy(struct wlr_addon *addon)
 	struct pic_size *p = wl_container_of(addon, p, addon);
 	if (p->held) {
 		wlr_buffer_unlock(p->held);
+	}
+	if (p->gcb) {
+		wlr_buffer_unlock(&p->gcb->base);
+	}
+	if (p->gprev) {
+		wlr_buffer_unlock(p->gprev);
 	}
 	wlr_addon_finish(addon);
 	free(p);
@@ -2396,19 +2407,27 @@ static void scene_hold(struct wlr_scene_buffer *b)
 	if (!b || !b->buffer) {
 		return;
 	}
-	pic_size_keep(b, b->buffer);
 	struct wlr_addon *a = wlr_addon_find(&b->node.addons, b, &PIC_SIZE);
+	struct pic_size *gp = a ? wl_container_of(a, gp, addon) : NULL;
+	/* (rr/perf2: kept on the GPU, the picture is the one it was made from) */
+	struct wlr_buffer *pic = wlr_client_buffer_get(b->buffer) ? (gp ? gp->gprev : NULL)
+		: b->buffer;
+	if (!pic) {
+		return;
+	}
+	pic_size_keep(b, pic);
+	a = wlr_addon_find(&b->node.addons, b, &PIC_SIZE);
 	if (a) {
 		struct pic_size *p = wl_container_of(a, p, addon);
 		p->hold = true;
-		pic_hold_swap(p, b->buffer);
+		pic_hold_swap(p, pic);
 	}
 }
 
 /* b's picture, from the scene or held by us (scene_hold); NULL if neither. */
 static struct wlr_buffer *scene_pic_buffer(struct wlr_scene_buffer *b)
 {
-	if (b->buffer) {
+	if (b->buffer && !wlr_client_buffer_get(b->buffer)) {
 		return b->buffer;
 	}
 	struct wlr_addon *a = wlr_addon_find(&b->node.addons, b, &PIC_SIZE);
@@ -2469,11 +2488,148 @@ void scene_source(struct wlr_scene_buffer *b, const struct wlr_fbox *src)
 	wlr_scene_buffer_set_source_box(b, &box);
 }
 
+/* ---- rr/perf2: pictures kept on the GPU ------------------------------
+ *
+ * wlroots makes a texture of a picture handed to the scene, uploading all
+ * of it, and throws it away for the next: a sheet's paper 2548x1340 was
+ * 13 MB up to the GPU when only its heading's ink changed, a leaf of the
+ * book a whole screen of it for every frame of a turn. On a GPU shared
+ * with an emulator each upload waits its turn, and the screen stood still
+ * (2026-11-29). Here b keeps one texture, wrapped as a wlr_client_buffer
+ * that the scene draws without uploading anything, and each new picture
+ * of the same size is compared with the last one: only the rows and
+ * columns that differ go up (glTexSubImage2D), and only they are damaged
+ * on the screens; a picture the same as the last is nothing at all.
+ * DESK_GPU_PICTURES=0 hands every picture to the scene whole, as before. */
+static struct wlr_renderer *g_gpic_renderer;   /* GLES2's, else NULL: off */
+/* (exported by wlroots 0.18, declared only in its private headers) */
+struct wlr_client_buffer *wlr_client_buffer_create(struct wlr_buffer *buffer,
+	struct wlr_renderer *renderer);
+static void prof_gpu_upload(int px);
+
+/* where a and b (the same size, ARGB) differ, as up to a few boxes of rows */
+static void gpic_diff(struct wlr_buffer *a, struct wlr_buffer *b, pixman_region32_t *out)
+{
+	void *da, *db;
+	uint32_t fa, fb;
+	size_t sa, sb;
+	pixman_region32_init(out);
+	if (!wlr_buffer_begin_data_ptr_access(a, WLR_BUFFER_DATA_PTR_ACCESS_READ, &da, &fa, &sa)) {
+		pixman_region32_init_rect(out, 0, 0, b->width, b->height);
+		return;
+	}
+	if (!wlr_buffer_begin_data_ptr_access(b, WLR_BUFFER_DATA_PTR_ACCESS_READ, &db, &fb, &sb)) {
+		wlr_buffer_end_data_ptr_access(a);
+		pixman_region32_init_rect(out, 0, 0, b->width, b->height);
+		return;
+	}
+	int w = b->width, h = b->height;
+	size_t row = (size_t)w * 4;
+	int y0 = -1, x0 = w, x1 = -1, quiet = 0;
+	for (int y = 0; y <= h; y++) {
+		const uint32_t *ra = y < h ? (const uint32_t *)((const char *)da + (size_t)y * sa) : NULL;
+		const uint32_t *rb = y < h ? (const uint32_t *)((const char *)db + (size_t)y * sb) : NULL;
+		bool diff = y < h && memcmp(ra, rb, row) != 0;
+		if (diff) {
+			int l = 0, r = w - 1;
+			while (l < w && ra[l] == rb[l]) {
+				l++;
+			}
+			while (r > l && ra[r] == rb[r]) {
+				r--;
+			}
+			if (y0 < 0) {
+				y0 = y;
+			}
+			x0 = l < x0 ? l : x0;
+			x1 = r > x1 ? r : x1;
+			quiet = 0;
+			continue;
+		}
+		/* a band ends after 32 rows alike, or at the bottom */
+		if (y0 >= 0 && (y == h || ++quiet > 32)) {
+			int yend = y == h ? h - quiet : y - quiet + 1;
+			pixman_region32_union_rect(out, out, x0, y0, (unsigned)(x1 - x0 + 1),
+				(unsigned)(yend - y0));
+			y0 = -1;
+			x0 = w;
+			x1 = -1;
+			quiet = 0;
+		}
+	}
+	wlr_buffer_end_data_ptr_access(b);
+	wlr_buffer_end_data_ptr_access(a);
+}
+
+/* buffer shown on b through the texture b keeps: true if done so, false
+ * to have it handed to the scene as it always was */
+static bool scene_gpu_swap(struct wlr_scene_buffer *b, struct wlr_buffer *buffer)
+{
+	if (!g_gpic_renderer || !buffer || buffer->impl != &cairo_buffer_impl) {
+		return false;
+	}
+	pic_size_keep(b, buffer);
+	struct wlr_addon *ad = wlr_addon_find(&b->node.addons, b, &PIC_SIZE);
+	if (!ad) {
+		return false;
+	}
+	struct pic_size *p = wl_container_of(ad, p, addon);
+	bool same = p->gcb && p->gcb->texture && p->gprev && p->gprev->width == buffer->width
+		&& p->gprev->height == buffer->height
+		&& b->buffer == &p->gcb->base;
+	if (same) {
+		pixman_region32_t dmg;
+		if (p->gprev == buffer) {
+			/* (drawn again into the same picture: what changed is not known) */
+			pixman_region32_init_rect(&dmg, 0, 0, buffer->width, buffer->height);
+		} else {
+			gpic_diff(p->gprev, buffer, &dmg);
+		}
+		bool ok = true;
+		if (pixman_region32_not_empty(&dmg)) {
+			ok = wlr_texture_update_from_buffer(p->gcb->texture, buffer, &dmg);
+			if (ok) {
+				pixman_box32_t *e = pixman_region32_extents(&dmg);
+				prof_gpu_upload((e->x2 - e->x1) * (e->y2 - e->y1));
+				wlr_scene_buffer_set_buffer_with_damage(b, &p->gcb->base, &dmg);
+			}
+		}
+		pixman_region32_fini(&dmg);
+		if (ok) {
+			if (p->gprev != buffer) {
+				wlr_buffer_lock(buffer);
+				wlr_buffer_unlock(p->gprev);
+				p->gprev = buffer;
+			}
+			return true;
+		}
+	}
+	struct wlr_client_buffer *cb = wlr_client_buffer_create(buffer, g_gpic_renderer);
+	if (!cb) {
+		return false;
+	}
+	prof_gpu_upload(buffer->width * buffer->height);
+	wlr_scene_buffer_set_buffer(b, &cb->base);
+	if (p->gcb) {
+		wlr_buffer_unlock(&p->gcb->base);
+	}
+	p->gcb = cb;
+	wlr_buffer_lock(buffer);
+	if (p->gprev) {
+		wlr_buffer_unlock(p->gprev);
+	}
+	p->gprev = buffer;
+	return true;
+}
+/* ---- end rr/perf2 ---- */
+
 /* A new picture for b; the box the last one was shown through is kept
  * inside it until whoever lays b gives it its own. */
 static void scene_swap(struct wlr_scene_buffer *b, struct wlr_buffer *buffer)
 {
-	wlr_scene_buffer_set_buffer(b, buffer);
+	if (!scene_gpu_swap(b, buffer)) {   /* rr/perf2 */
+		wlr_scene_buffer_set_buffer(b, buffer);
+	}
 	pic_size_keep(b, buffer);
 	if (!wlr_fbox_empty(&b->src_box)) {
 		struct wlr_fbox keep = b->src_box;
@@ -2485,7 +2641,13 @@ static void scene_swap(struct wlr_scene_buffer *b, struct wlr_buffer *buffer)
 static struct wlr_scene_buffer *scene_new(struct wlr_scene_tree *parent,
 	struct wlr_buffer *buffer)
 {
-	struct wlr_scene_buffer *b = wlr_scene_buffer_create(parent, buffer);
+	/* (rr/perf2: made empty and given the picture as any other is, to be
+	 * kept on the GPU) */
+	bool gpu = g_gpic_renderer && buffer && buffer->impl == &cairo_buffer_impl;
+	struct wlr_scene_buffer *b = wlr_scene_buffer_create(parent, gpu ? NULL : buffer);
+	if (b && gpu && !scene_gpu_swap(b, buffer)) {
+		wlr_scene_buffer_set_buffer(b, buffer);
+	}
 	if (b) {
 		pic_size_keep(b, buffer);
 	}
@@ -2496,7 +2658,9 @@ void scene_put(struct wlr_scene_buffer **slot, struct wlr_scene_tree *parent,
 	struct desk_buf *buffer, int x, int y, void *data)
 {
 	cairo_surface_flush(buffer->surface);
-	prof_upload(buffer->base.width, buffer->base.height);
+	if (!g_gpic_renderer) {   /* (rr/perf2: else counted as it goes up) */
+		prof_upload(buffer->base.width, buffer->base.height);
+	}
 	if (*slot == NULL) {
 		*slot = scene_new(parent, &buffer->base);
 	} else {
@@ -2602,6 +2766,19 @@ static void prof_upload(int w, int h)
 	g_prof.bytes[what] += (double)w * h * 4.0;
 	g_prof.bufs[what]++;
 	g_trace.bytes += (double)w * h * 4.0;
+	g_trace.bufs++;
+}
+
+/* rr/perf2: pixels that went up to the GPU, kept there (scene_gpu_swap) */
+static void prof_gpu_upload(int px)
+{
+	if (!g_prof.on) {
+		return;
+	}
+	int what = g_prof.depth > 0 ? g_prof.stack[g_prof.depth - 1] : PROF_OTHER;
+	g_prof.bytes[what] += (double)px * 4.0;
+	g_prof.bufs[what]++;
+	g_trace.bytes += (double)px * 4.0;
 	g_trace.bufs++;
 }
 
@@ -4206,7 +4383,9 @@ static void film_ensure_body(struct desk_server *server, int which,
 	cairo_set_source_surface(buf->cr, strip, 0, 0);
 	cairo_paint(buf->cr);
 	cairo_surface_flush(buf->surface);
-	prof_upload(sw, sh);
+	if (!g_gpic_renderer) {   /* (rr/perf2: else counted as it goes up) */
+		prof_upload(sw, sh);
+	}
 	server->film_frames[which] = frames;
 	server->film_fw[which] = fw;
 	server->film_fh[which] = fh;
@@ -4525,7 +4704,9 @@ static void book_still_put(struct desk_server *server, uint64_t key, bool force,
 		wlr_buffer_drop(&b->base);
 	}
 	cairo_surface_flush(b->surface);
-	prof_upload(b->base.width, b->base.height);
+	if (!g_gpic_renderer) {   /* (rr/perf2: else counted as it goes up) */
+		prof_upload(b->base.width, b->base.height);
+	}
 	if (!sp->node) {
 		sp->node = scene_new(server->sh_layer[SH_BINDER], &b->base);
 	} else {
@@ -19127,7 +19308,11 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 	 * moves is, and whole again where it comes to rest */
 	double k = view->sz_glide ? motion_res() : 1.0;
 	uint64_t key = 14695981039346656037ull;
-	int what[11] = { inner_w, inner_h, focused, framed, l, geo.x, geo.y, view->own_shadow,
+	/* rr/perf2: the paper round a program with its own frame is the same
+	 * focused or not (desk_draw_window_mount): no paper drawn again for it
+	 * as the pointer goes from window to window */
+	int focus_key = view->own_frame && !view_thing(view) ? 0 : focused;
+	int what[11] = { inner_w, inner_h, focus_key, framed, l, geo.x, geo.y, view->own_shadow,
 		view->own_frame, view->thing && view->thing->look ? view->thing->look(view) : 0,
 		(int)(k * 1000.0) };
 	key = key_add(key, what, sizeof what);
@@ -19171,7 +19356,9 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 	uint64_t kept_key = key_add(key_add(key, &pw, sizeof pw), &ph, sizeof ph);
 	struct wlr_buffer *kept = ring ? dialog_paper_kept(kept_key) : NULL;
 	if (kept) {
-		prof_upload(pw, ph);
+		if (!g_gpic_renderer) {   /* (rr/perf2: else counted as it goes up) */
+			prof_upload(pw, ph);
+		}
 		if (!view->chrome) {
 			view->chrome = scene_new(view->scene_tree, kept);
 		} else {
@@ -47712,6 +47899,13 @@ int main(int argc, char **argv)
 	if (server.renderer == NULL) {
 		wlr_log(WLR_ERROR, "failed to create renderer");
 		return 1;
+	}
+	/* rr/perf2: the desk's pictures kept on the GPU (scene_gpu_swap) */
+	{
+		const char *e = getenv("DESK_GPU_PICTURES");
+		if (wlr_renderer_is_gles2(server.renderer) && !(e && !strcmp(e, "0"))) {
+			g_gpic_renderer = server.renderer;
+		}
 	}
 	/* ---- rr/shelf-perf: the renderer's context left current ----
 	 * wlroots makes its context current for every pass, texture upload and

@@ -34,7 +34,7 @@ def main():
         pass
     bad = False
     lines = []
-    for scene in ["stacks-open", "stacks", "book-open", "book", "settings", "conf"]:
+    for scene in ["stacks-open", "stacks", "focus", "book-open", "book", "settings", "conf"]:
         if scene not in marks or scene + "-end" not in marks:
             continue
         a, b = marks[scene], marks[scene + "-end"]

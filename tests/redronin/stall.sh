@@ -38,7 +38,7 @@ mkdir -p "$s/cfg/autostart"
 for f in /usr/local/share/desk/autostart/*.desktop /usr/share/desk/autostart/*.desktop; do
 	[ -e "$f" ] && printf '[Desktop Entry]\nType=Application\nHidden=true\n' > "$s/cfg/autostart/${f##*/}"
 done
-cat > "$s/cfg/desk/shell.conf" <<'EOF'
+cat > "$s/cfg/desk/shell.conf" <<EOF
 desk_wood = negoro
 desk_mat = shitajiki
 desk_mat_size = full
@@ -50,7 +50,7 @@ ws_switch = scroll
 workspaces_per_screen = yes
 motion = swift
 graphics = high
-storm = on
+storm = ${RR_STALL_STORM:-on}
 theme = ronin-night
 rain_volume = 60
 lights_at_login = no
@@ -112,7 +112,7 @@ client() { ( exec $W "$@" >/dev/null 2>&1 ) & echo $! >> "$s/pids"; }
 shot() { $W grim -o HEADLESS-1 "$outd/$1.png" 2>/dev/null || echo "     (no picture: $1)"; }
 mark() { echo "$1 $(date +%s.%N)" >> "$outd/marks"; }
 # RR_STALL_SCENES: which scenes, of stacks book settings conf (all of them unless told)
-scenes=" ${RR_STALL_SCENES:-stacks book settings conf} "
+scenes=" ${RR_STALL_SCENES:-stacks focus book settings conf} "
 want() { case "$scenes" in *" $1 "*) return 0;; esac; return 1; }
 i=0; while ! grep -q 'the desk is up' "$log" && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
 dd pointer 1280 720; sleep 6
@@ -123,7 +123,7 @@ sleep 2
 
 # ---- stacks: windows on stack 1 (an X window 2548x1340 if there is Xwayland) and 2 ----
 xd=$(grep -o 'DISPLAY=:[0-9]*' "$log" | head -n 1 | cut -d= -f2)
-if want stacks || want conf; then
+if want stacks || want conf || want focus; then
 mark stacks-open
 dd workspace 1; sleep 1
 if [ -n "$xd" ] && [ -x "$b/rr-x11-dialog-client" ]; then
@@ -147,6 +147,17 @@ for i in 1 2 3 4 5 6; do dd workspace 1; sleep 1.5; dd workspace 2; sleep 1.5; d
 dd workspace 1; sleep 1.5
 mark stacks-end
 shot stacks-1
+fi
+
+# ---- focus: the keys from one big window to the other, by the pointer
+# (focus_follows_mouse) and by keys ----
+if want focus; then
+dd workspace 1; sleep 1.5
+mark focus
+for i in 1 2 3 4 5 6; do dd pointer 850 960; sleep 0.5; dd pointer 2500 960; sleep 0.5; done
+for i in 1 2 3; do dd focus left; sleep 0.5; dd focus right; sleep 0.5; done
+mark focus-end
+shot focus
 fi
 
 # ---- conf: shell.conf changed by hand (as Settings writes it) four times ----

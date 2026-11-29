@@ -341,7 +341,7 @@ f7316850d36ad68c93ee014efa5013400ed209470d949ef9eeb69aa2c8159566  ./packaging/re
 f52d711103d50a437830c6fbcd04fb4bab49a0f82f6d26d1c791c6e8488dd090  ./packaging/redronin/iso/calamares/modules/networkcfg.conf
 423b904bd7dc8674071882e9a2b767ea00bc847ef849ffebd3bcc6e662fbef6b  ./packaging/redronin/iso/calamares/modules/partition.conf
 8c46a99e86887e0dcc7ce789441efacc6b6cc7f8c653253754f308d80bd0a6ed  ./packaging/redronin/iso/calamares/modules/services-systemd.conf
-28de41981df7bc7b09b3050122e43243787ee0262d3271c9c5791087563cb621  ./packaging/redronin/iso/calamares/modules/shellprocess_after.conf
+44009a60d73bab5ec7d2032de9e4f5d03f804f4bfa8d7a57bba74638f2858182  ./packaging/redronin/iso/calamares/modules/shellprocess_after.conf
 5a7957caf4e90549aaccd36021f26b18412aa9f07e1ccacc9deb1aa3c2fbc184  ./packaging/redronin/iso/calamares/modules/shellprocess_before.conf
 f9985b8669f3174c19177a17471210999b48d74d7b2775056e635c609adce4b6  ./packaging/redronin/iso/calamares/modules/unpackfs.conf
 33a1043a555d66da3ad3bb781b050b028721c4eafd97f49cb790057c6ccc9aa0  ./packaging/redronin/iso/calamares/modules/users.conf

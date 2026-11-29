@@ -165,7 +165,7 @@ enum tile_act {
 	TILE_ACT_POST,
 	TILE_ACT_LOCK,
 	TILE_ACT_LOGOUT,
-	TILE_ACT_SNIP,
+	TILE_ACT_SNIP,           /* rr/capture: cmd "" (an area picked), "screen" or "window" */
 	TILE_ACT_CLIPBOARD,
 	TILE_ACT_SWITCHER,       /* Alt+Tab's spread */
 	TILE_ACT_RELOAD,         /* shell.conf read again */
@@ -216,6 +216,10 @@ enum tile_act {
 	TILE_ACT_SETTINGS,       /* Settings opened (desk-settings); cmd: the leaf, if any */
 	TILE_ACT_WORKSTATION,    /* rr/workstation: cmd "" or "toggle", "enter", "leave": the editor's
 	                          * workstation (docs/redronin/WORKSTATION.md) */
+	/* ---- rr/capture ---- */
+	TILE_ACT_RECORD,         /* cmd "" (an area picked, as the snip picks it) or "screen" (the
+	                          * screen under the pointer, at once): a recording begun, or the
+	                          * one going stopped */
 	TILE_ACT_COUNT,
 };
 

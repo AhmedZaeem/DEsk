@@ -158,18 +158,7 @@ void tools_tag_size(const char *title, const char *app, double pt, double max_w,
 void tools_tag_draw(cairo_t *cr, const char *title, const char *app, double pt,
 	double max_w, bool current);
 
-/* ---- the snip: its choice slip and the crop's corners ------------------ */
-enum tools_snip_mode { TOOLS_SNIP_REGION, TOOLS_SNIP_WINDOW, TOOLS_SNIP_SCREEN, TOOLS_SNIP_N };
-enum { TOOLS_SNIP_HIT_TAKE = 10, TOOLS_SNIP_HIT_RECORD = 11 };
-void tools_snip_bar_size(double pt, int *w, int *h);
-/* a mode (0..2), TOOLS_SNIP_HIT_TAKE / _RECORD, or -1 */
-int tools_snip_bar_hit(double pt, double x, double y);
-void tools_snip_bar_draw(cairo_t *cr, double pt, int mode, bool ready, bool can_record);
-/* a corner of the crop: an L of washi edged in ink, corner 0..3 (tl, tr,
- * br, bl); the picture is size x size and its corner point is at (inset, inset)
- * turned for each corner */
-void tools_snip_handle_size(double pt, int *size, int *inset);
-void tools_snip_handle_draw(cairo_t *cr, double pt, int corner);
+/* ---- the snip (rr/capture) ---- */
 /* the size of what is chosen, or a window's title, on a small slip */
 void tools_label_size(const char *text, double pt, int *w, int *h);
 void tools_label_draw(cairo_t *cr, const char *text, double pt);

@@ -7,53 +7,98 @@
 # post box saying where it went (notify-send). Print, Ctrl+Print and
 # Alt+Print in DEsk run this.
 #
-# DESK_SCREENSHOT_REPORT=1 (Red Ronin's snip, which says so on its own
-# slip): no letter, but one line on stdout for the desk to read --
-# "saved<TAB>copied|kept<TAB>FILE", or "failed<TAB>nogrim|nodir|grim".
+# rr/capture: named as Windows 11 names them, "Screenshot YYYY-MM-DD
+# HHMMSS.png", in $XDG_PICTURES_DIR/Screenshots (else Pictures/Screenshots);
+# the one letter says "Screenshot saved · copied" and the file's name, and
+# its Open (or Show in folder) opens it with xdg-open.
+# DESK_SCREENSHOT_REPORT=1 (Red Ronin's snip): one line on stdout as well,
+# for the desk to read -- "saved<TAB>copied|kept<TAB>FILE", or
+# "failed<TAB>nogrim|nodir|grim".
 set -u
 report=${DESK_SCREENSHOT_REPORT:-0}
 geom=""
 from=""
-if [ "${1:-}" = --geometry ] && [ -n "${2:-}" ]; then
-	geom=$2
-elif [ "${1:-}" = --file ] && [ -n "${2:-}" ]; then
-	from=$2
-fi
+output=""
+scale=""
+# rr/capture: --output NAME, a whole screen at its own pixels (grim -o:
+# its mode's size, upright however it is turned); --scale S with
+# --geometry, the pixels per point to take it at (the highest of the
+# screens it is on: none of them made smaller)
+while [ $# -ge 2 ]; do
+	case "$1" in
+	--geometry) geom=$2 ;;
+	--file) from=$2 ;;
+	--output) output=$2 ;;
+	--scale) scale=$2 ;;
+	*) break ;;
+	esac
+	shift 2
+done
+case "$scale" in *[!0-9.]*) scale="" ;; esac
 case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
-ja*) title="スクリーンショット"; saved="保存しました"; nogrim="grim が入っていないので撮れません（sudo apt install grim）" ;;
-*) title="Screenshot"; saved="Saved"; nogrim="grim is not installed, so nothing could be taken" ;;
+ja*) title="スクリーンショット"; saved="スクリーンショットを保存しました"; copied_w="コピーしました"
+	open_w="開く"; folder_w="フォルダーを開く"; nogrim="grim が入っていないので撮れません（sudo pacman -S grim）" ;;
+*) title="Screenshot"; saved="Screenshot saved"; copied_w="copied"
+	open_w="Open"; folder_w="Show in folder"; nogrim="grim is not installed, so nothing could be taken" ;;
 esac
 tell() {
-	[ "$report" = 1 ] && return 0
-	command -v notify-send >/dev/null 2>&1 && notify-send -a "$title" "$@"
+	command -v notify-send >/dev/null 2>&1 && notify-send -a "$title" "$@" >/dev/null 2>&1
+}
+# the letter for a picture saved: Open (a click on it), or Show in folder;
+# waited on in the background, its answer never on our stdout
+tell_saved() {
+	command -v notify-send >/dev/null 2>&1 || return 0
+	(
+		act=$(notify-send -a "$title" -i "$1" -A "default=$open_w" -A "folder=$folder_w" \
+			"$2" "${1##*/}" 2>/dev/null)
+		case "$act" in
+		default) xdg-open "$1" ;;
+		folder) xdg-open "${1%/*}" ;;
+		esac
+	) </dev/null >/dev/null 2>&1 &
 }
 failed() {
 	[ "$report" = 1 ] && printf 'failed\t%s\n' "$1"
 	exit 1
 }
 if [ -z "$from" ] && ! command -v grim >/dev/null 2>&1; then
-	tell "$title" "$nogrim"
+	[ "$report" = 1 ] || tell "$title" "$nogrim"   # (the desk says it on its slip)
 	failed nogrim
 fi
-dir=$(xdg-user-dir PICTURES 2>/dev/null || true)
+dir=${XDG_PICTURES_DIR:-}
+[ -n "$dir" ] || dir=$(xdg-user-dir PICTURES 2>/dev/null || true)
 if [ -z "$dir" ] || [ "$dir" = "$HOME" ]; then
 	dir="$HOME/Pictures"
 fi
 dir="$dir/Screenshots"
 mkdir -p "$dir" || failed nodir
-file="$dir/$(date '+%Y-%m-%d %H.%M.%S').png"
+name="Screenshot $(date '+%Y-%m-%d %H%M%S')"
+file="$dir/$name.png"
+n=2
+while [ -e "$file" ]; do
+	file="$dir/$name ($n).png"
+	n=$((n + 1))
+done
 if [ -n "$from" ]; then
 	mv -f -- "$from" "$file" || failed nodir
+elif [ -n "$output" ]; then
+	grim -l 1 -o "$output" "$file" || failed grim
 elif [ -n "$geom" ]; then
-	grim -g "$geom" "$file" || failed grim
+	grim -l 1 ${scale:+-s "$scale"} -g "$geom" "$file" || failed grim
 else
-	grim "$file" || failed grim
+	grim -l 1 "$file" || failed grim
 fi
 copied=kept
 if command -v wl-copy >/dev/null 2>&1; then
 	# (its stdout not the caller's: it stays to serve the clipboard)
-	wl-copy --type image/png < "$file" >/dev/null &
+	wl-copy --type image/png < "$file" >/dev/null 2>&1 &
 	copied=copied
 fi
+if [ "$copied" = copied ]; then
+	tell_saved "$file" "$saved · $copied_w"
+else
+	tell_saved "$file" "$saved"
+fi
+echo "desk-screenshot: saved $file ($copied)" >&2
 [ "$report" = 1 ] && printf 'saved\t%s\t%s\n' "$copied" "$file"
-tell -i "$file" "$title" "$saved: $file"
+exit 0

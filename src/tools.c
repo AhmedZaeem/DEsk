@@ -683,7 +683,6 @@ static int describe(const char *act, char *out, size_t n)
 		{ "suspend", "Suspend", TOOLS_G_SYSTEM },
 		{ "reboot", "Restart", TOOLS_G_SYSTEM },
 		{ "poweroff", "Power off", TOOLS_G_SYSTEM },
-		{ "snip", "Screenshot", TOOLS_G_SYSTEM },
 		{ "clipboard", "Clipboard", TOOLS_G_SYSTEM },
 		{ "switcher", "Switch windows", TOOLS_G_WINDOWS },
 		{ "reload", "Read shell.conf again", TOOLS_G_SYSTEM },
@@ -792,6 +791,17 @@ static int describe(const char *act, char *out, size_t n)
 		snprintf(out, n, "Send to the screen %s", dir_word(a1));
 		return TOOLS_G_SCREENS;
 	}
+	if (!strcmp(verb, "snip")) {   /* rr/capture */
+		snprintf(out, n, "%s", !strcmp(a1, "screen") ? "Screenshot of the whole screen"
+			: !strcmp(a1, "window") ? "Screenshot of the window"
+			: "Screenshot: drag an area, or click a window or screen");
+		return TOOLS_G_SYSTEM;
+	}
+	if (!strcmp(verb, "record")) {   /* rr/capture */
+		snprintf(out, n, "%s", !strcmp(a1, "screen") ? "Record the whole screen (again: stop)"
+			: "Record an area, window or screen (again: stop)");
+		return TOOLS_G_SYSTEM;
+	}
 	if (!strcmp(verb, "note")) {   /* the tanzaku (docs/TANZAKU.md) */
 		snprintf(out, n, "%s", !strcmp(a1, "undo") ? "The last note thrown away, back"
 			: "A new note (a tanzaku strip)");
@@ -808,6 +818,7 @@ static int describe(const char *act, char *out, size_t n)
 			{ "desk-ctl tool keys", "Every key (this scroll)" },
 			{ "desk-ctl tool power", "Power menu" },
 			{ "desk-ctl tool snip", "Screenshot" },
+			{ "desk-ctl tool snip record", "Record the screen" },
 			{ "desk-ctl tool record", "Record the screen" },
 		};
 		for (size_t i = 0; i < sizeof TOOL / sizeof TOOL[0]; i++) {
@@ -1368,7 +1379,7 @@ void tools_osd_draw(cairo_t *cr, double pt, const struct tools_osd *o)
 
 /* ---- the seal lit while recording ------------------------------------- */
 
-#define REC_W 180.0
+#define REC_W 204.0   /* rr/capture: room for Super+Shift+R under Stop */
 #define REC_H 44.0
 
 void tools_rec_size(double pt, int *w, int *h)
@@ -1405,8 +1416,9 @@ void tools_rec_draw(cairo_t *cr, double pt, int secs)
 	ink(cr, p->sumi, 0.2);
 	cairo_set_line_width(cr, 1.0);
 	cairo_stroke(cr);
-	text_at(cr, "Stop", x + 149.0 * pt, y + 22.0 * pt, T_BODY * pt, true, p->sumi, 1.0, 0, 0);
-	text_at(cr, "Print", x + 149.0 * pt, y + 36.0 * pt, hint_px(pt) - 0.5 * pt, false,
+	/* (rr/capture: a click on it, or the key that began it -- Print takes pictures now) */
+	text_at(cr, "Stop", x + 161.0 * pt, y + 22.0 * pt, T_BODY * pt, true, p->sumi, 1.0, 0, 0);
+	text_at(cr, "Super+Shift+R", x + 161.0 * pt, y + 36.0 * pt, hint_px(pt) - 0.5 * pt, false,
 		p->brass_ink, 1.0, 0, 0);
 }
 
@@ -1504,143 +1516,7 @@ void tools_tag_draw(cairo_t *cr, const char *title, const char *app, double pt, 
 	}
 }
 
-/* ---- the snip --------------------------------------------------------- */
-
-#define SB_H 54.0
-#define SB_MODE_W 92.0
-#define SB_TAKE_W 84.0
-#define SB_REC_W 92.0
-#define SB_PAD 10.0
-#define SB_SPLIT 18.0
-
-void tools_snip_bar_size(double pt, int *w, int *h)
-{
-	*w = (int)ceil((SB_PAD * 2 + SB_MODE_W * 3 + SB_SPLIT + SB_TAKE_W + 8.0 + SB_REC_W + 24.0) * pt);
-	*h = (int)ceil((SB_H + 24.0) * pt);
-}
-
-static void sb_box(int which, double pt, double *x, double *w)
-{
-	double bx = 12.0 * pt + SB_PAD * pt;
-	if (which < 3) {
-		*x = bx + which * SB_MODE_W * pt;
-		*w = SB_MODE_W * pt;
-	} else if (which == 3) {
-		*x = bx + (3 * SB_MODE_W + SB_SPLIT) * pt;
-		*w = SB_TAKE_W * pt;
-	} else {
-		*x = bx + (3 * SB_MODE_W + SB_SPLIT + SB_TAKE_W + 8.0) * pt;
-		*w = SB_REC_W * pt;
-	}
-}
-
-int tools_snip_bar_hit(double pt, double x, double y)
-{
-	if (y < 8.0 * pt || y > (8.0 + SB_H) * pt) {
-		return -1;
-	}
-	for (int i = 0; i < 5; i++) {
-		double bx, bw;
-		sb_box(i, pt, &bx, &bw);
-		if (x >= bx && x < bx + bw) {
-			return i < 3 ? i : i == 3 ? TOOLS_SNIP_HIT_TAKE : TOOLS_SNIP_HIT_RECORD;
-		}
-	}
-	return -1;
-}
-
-void tools_snip_bar_draw(cairo_t *cr, double pt, int mode, bool ready, bool can_record)
-{
-	const struct desk_palette *p = desk_palette();
-	int W, H;
-	tools_snip_bar_size(pt, &W, &H);
-	double x = 12.0 * pt, y = 8.0 * pt, w = W - 24.0 * pt, h = SB_H * pt;
-	shadow(cr, x, y, w, h, 1.5 * pt, 3.0 * pt, 12.0 * pt, 0.5);
-	washi(cr, x, y, w, h, 1.5 * pt, pt, 0x5A1Fu);
-	static const char *const MODE[] = { "Region", "Window", "Screen" };
-	static const char *const KEY[] = { "R", "W", "S" };
-	for (int i = 0; i < 3; i++) {
-		double bx, bw;
-		sb_box(i, pt, &bx, &bw);
-		bool on = i == mode;
-		text_at(cr, MODE[i], bx + bw * 0.5, y + 25.0 * pt, T_BODY * pt, on,
-			on ? p->sumi : p->sumi_soft, 1.0, 0, bw - 8.0 * pt);
-		text_at(cr, KEY[i], bx + bw * 0.5, y + 42.0 * pt, hint_px(pt), false, p->brass_ink, 1.0, 0,
-			0);
-		if (on) {
-			cairo_rectangle(cr, bx + 14.0 * pt, y + h - 4.0 * pt, bw - 28.0 * pt, 2.0 * pt);
-			ink(cr, p->sumi, 1.0);
-			cairo_fill(cr);
-		}
-	}
-	/* the split between choosing and doing */
-	double sx = 12.0 * pt + (SB_PAD + 3 * SB_MODE_W + SB_SPLIT * 0.5) * pt;
-	cairo_move_to(cr, round(sx) + 0.5, y + 10.0 * pt);
-	cairo_line_to(cr, round(sx) + 0.5, y + h - 10.0 * pt);
-	ink(cr, p->sumi, 0.2);
-	cairo_set_line_width(cr, 1.0);
-	cairo_stroke(cr);
-	/* Take: ink, the paper's colour on it -- the button that does it */
-	double bx, bw;
-	sb_box(3, pt, &bx, &bw);
-	rrect(cr, bx + 4.0 * pt, y + 8.0 * pt, bw - 8.0 * pt, h - 16.0 * pt, 1.5 * pt);
-	if (ready) {
-		ink(cr, p->sumi, 1.0);
-		cairo_fill(cr);
-	} else {
-		ink(cr, p->sumi_soft, 1.0);
-		cairo_set_line_width(cr, 1.0 * pt);
-		cairo_stroke(cr);
-	}
-	text_at(cr, "Take", bx + bw * 0.5, y + 26.0 * pt, T_BODY * pt, true,
-		ready ? p->washi : p->sumi_soft, 1.0, 0, 0);
-	text_at(cr, "Enter", bx + bw * 0.5, y + 40.0 * pt, hint_px(pt) - 1.0 * pt, false,
-		ready ? p->washi : p->brass_ink, 1.0, 0, 0);
-	sb_box(4, pt, &bx, &bw);
-	rrect(cr, bx + 4.0 * pt, y + 8.0 * pt, bw - 8.0 * pt, h - 16.0 * pt, 1.5 * pt);
-	ink(cr, can_record && ready ? p->vermilion : p->sumi_soft, 1.0);
-	cairo_set_line_width(cr, 1.0 * pt);
-	cairo_stroke(cr);
-	text_at(cr, "Record", bx + bw * 0.5, y + 26.0 * pt, T_BODY * pt, true,
-		can_record && ready ? p->vermilion : p->sumi_soft, 1.0, 0, 0);
-	text_at(cr, "Shift Enter", bx + bw * 0.5, y + 40.0 * pt, hint_px(pt) - 1.0 * pt, false,
-		p->brass_ink, 1.0, 0, 0);
-}
-
-#define SH_ARM 20.0
-#define SH_THICK 4.0
-
-void tools_snip_handle_size(double pt, int *size, int *inset)
-{
-	*size = (int)ceil((SH_ARM + 4.0) * pt);
-	*inset = (int)round((SH_THICK * 0.5 + 1.0) * pt);
-}
-
-void tools_snip_handle_draw(cairo_t *cr, double pt, int corner)
-{
-	const struct desk_palette *p = desk_palette();
-	int size, inset;
-	tools_snip_handle_size(pt, &size, &inset);
-	cairo_save(cr);
-	/* drawn as the top left, turned for the others */
-	cairo_translate(cr, size * 0.5, size * 0.5);
-	cairo_rotate(cr, corner * M_PI * 0.5);
-	cairo_translate(cr, -size * 0.5, -size * 0.5);
-	double o = 1.0 * pt, t = SH_THICK * pt, a = SH_ARM * pt;
-	cairo_move_to(cr, o, o);
-	cairo_line_to(cr, o + a, o);
-	cairo_line_to(cr, o + a, o + t);
-	cairo_line_to(cr, o + t, o + t);
-	cairo_line_to(cr, o + t, o + a);
-	cairo_line_to(cr, o, o + a);
-	cairo_close_path(cr);
-	ink(cr, p->washi, 1.0);
-	cairo_fill_preserve(cr);
-	ink(cr, p->sumi, 1.0);
-	cairo_set_line_width(cr, 1.0 * pt);
-	cairo_stroke(cr);
-	cairo_restore(cr);
-}
+/* ---- the snip (rr/capture: its words; the dim and the edge are the desk's) ---- */
 
 void tools_label_size(const char *text, double pt, int *w, int *h)
 {

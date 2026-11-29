@@ -290,12 +290,15 @@ int main(int argc, char **argv)
 		save(s, dir, name);
 		cairo_surface_destroy(s);
 
-		tools_snip_bar_size(pt, &w, &h);
-		CHECK(w < SCR[si].w, "snip bar fits %s", SCR[si].tag);
+		/* rr/capture: the snip's one line of words fits every screen */
+		static const char HINT[] = "Record: drag over an area, or click a window or the screen"
+			"  \xC2\xB7  Esc cancels";
+		tools_label_size(HINT, pt, &w, &h);
+		CHECK(w < SCR[si].w, "snip hint fits %s", SCR[si].tag);
 		s = canvas(w, h, &cr);
-		tools_snip_bar_draw(cr, pt, TOOLS_SNIP_REGION, true, true);
+		tools_label_draw(cr, HINT, pt);
 		cairo_destroy(cr);
-		snprintf(name, sizeof name, "snip-bar-%s", SCR[si].tag);
+		snprintf(name, sizeof name, "snip-hint-%s", SCR[si].tag);
 		save(s, dir, name);
 		cairo_surface_destroy(s);
 

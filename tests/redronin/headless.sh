@@ -210,13 +210,14 @@ shot 23-osd
 sleep 2.5
 st | grep -q '"osd":false' && pass "the slip goes by itself" || fail "slip stayed: $(st)"
 desk-ctl do snip >/dev/null; settle 1
-st | grep -q '"open":"snip","closing":false,"style":"redronin","mode":"region"' && pass "the snip opens on its washi frame" \
+st | grep -q '"open":"snip","closing":false,"style":"redronin","mode":"picture"' && pass "the snip opens (rr/capture)" \
 	|| fail "snip: $(st)"
-# the slip after Take says what desk-screenshot did, not what it was asked
-desk-ctl do snip >/dev/null; settle 1; desk-ctl tool key s >/dev/null; settle 1; desk-ctl tool key Return >/dev/null
-i=0; while ! st | grep -q '"notice":"[A-Z]' && [ $i -lt 30 ]; do sleep 0.2; i=$((i + 1)); done
-if command -v grim >/dev/null 2>&1; then want='"notice":"Saved to ~/'; else want='"notice":"Nothing was taken: grim is not installed"'; fi
-st | grep -q "$want" && pass "the snip's slip reports what was taken ($(st | grep -o '"notice":"[^"]*"'))" \
+# Enter takes what is edged (the screen, over no window); what desk-screenshot
+# did comes back (tool taken): saved, copied or kept -- or a slip saying why not
+desk-ctl tool key Return >/dev/null
+i=0; while ! st | grep -q '"taken":"[a-z]\|"notice":"[A-Z]' && [ $i -lt 30 ]; do sleep 0.2; i=$((i + 1)); done
+if command -v grim >/dev/null 2>&1; then want='"taken":"\(copied\|kept\)'; else want='"notice":"Nothing was taken: grim is not installed"'; fi
+st | grep -q "$want" && pass "the snip reports what was taken ($(st | grep -o '"taken":"[a-z]*\|"notice":"[^"]*"'))" \
 	|| fail "snip result: $(st)"
 desk-ctl tool taken "$(printf 'failed\tgrim')" >/dev/null
 st | grep -q '"notice":"Nothing was taken: the screen could not be read"' && pass "a failed picture is said to have failed" \
@@ -233,7 +234,7 @@ if desk-ctl tool record >/dev/null 2>&1 && settle 1 && st | grep -q '"recording"
 	settle 1
 	desk-ctl tool record stop >/dev/null; settle 2
 	st | grep -q '"rec_seal":false' && pass "the seal goes when it stops" || fail "seal stayed: $(st)"
-	film=$(ls -t "$(xdg-user-dir VIDEOS 2>/dev/null || echo "$HOME/Videos")"/Screencasts/*.mp4 "$HOME"/Videos/Screencasts/*.mp4 2>/dev/null | head -n 1)
+	film=$(ls -t "$(xdg-user-dir VIDEOS 2>/dev/null || echo "$HOME/Videos")/Screen Recordings"/*.mp4 "$HOME/Videos/Screen Recordings"/*.mp4 2>/dev/null | head -n 1)
 	if [ -n "$film" ] && [ -n "$at" ]; then
 		set -- $(echo "$at" | tr , ' ')
 		out=$(sh /work/tests/redronin/film-clean.sh "$film" $(($1 - $5)) $(($2 - $6)) "$3" "$4") \
@@ -245,6 +246,231 @@ else
 	echo "NOTE: the screen cannot be recorded here (no ffmpeg/desk-record): the seal is not checked"
 fi
 # ==== (the study's tools end here) =====================================
+
+# ---- rr/capture: Windows 11's keys -- a picture, a recording ----
+# Each key pressed as the binds take it (desk-ctl tool press), every
+# command given this desk's WAYLAND_DISPLAY and XDG_RUNTIME_DIR outright
+# (never a session's own; a wl-copy there would take the user's clipboard).
+cap_wd=$WAYLAND_DISPLAY cap_rd=$XDG_RUNTIME_DIR
+cap_ok=1
+if [ ! -f /.dockerenv ]; then
+	# (a private XDG_RUNTIME_DIR: wayland-0 there is this desk's, not a session's)
+	case "$cap_rd" in /run/user/* | "") cap_ok=0 ;; esac
+	[ -n "$cap_wd" ] && [ -S "$cap_rd/$cap_wd" ] || cap_ok=0
+fi
+W() { env WAYLAND_DISPLAY="$cap_wd" XDG_RUNTIME_DIR="$cap_rd" "$@"; }
+cst() { W desk-ctl tool state; }
+cpics="${XDG_PICTURES_DIR:-$HOME/Pictures}/Screenshots"
+cvids="${XDG_VIDEOS_DIR:-$HOME/Videos}/Screen Recordings"
+# the newest file there, and how many
+cnewest() { ls -t "$1"/*."$2" 2>/dev/null | head -n 1; }
+ccount() { ls "$1"/*."$2" 2>/dev/null | wc -l; }
+# a picture or a film's width x height
+cdims() { ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 "$1" 2>/dev/null; }
+# a new file there (more than $3), its name as Windows 11 has it
+cwait() {
+	i=0
+	while [ "$(ccount "$1" "$2")" -le "$3" ] && [ $i -lt "${4:-40}" ]; do sleep 0.25; i=$((i + 1)); done
+	[ "$(ccount "$1" "$2")" -gt "$3" ]
+}
+cname_ok() {
+	case "${1##*/}" in
+	"Screenshot "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" "[0-9][0-9][0-9][0-9][0-9][0-9]*.png) return 0 ;;
+	"Screen Recording "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" "[0-9][0-9][0-9][0-9][0-9][0-9]*.mp4) return 0 ;;
+	esac
+	return 1
+}
+cshut() { i=0; while ! cst | grep -q '"open":"none"' && [ $i -lt 20 ]; do sleep 0.1; i=$((i + 1)); done; }
+if [ "$cap_ok" = 0 ]; then
+	fail "capture: this desk's WAYLAND_DISPLAY/XDG_RUNTIME_DIR are a session's ($cap_wd, $cap_rd): not run"
+else
+	# the keys, Windows 11's, are the defaults; Super+Shift+R is not reload any more
+	binds=$(W desk-ctl binds)
+	for want in 'Print +snip$' 'SUPER\+Print +snip screen$' 'ALT\+Print +snip window$' \
+		'SUPER\+SHIFT\+S +snip$' 'SUPER\+SHIFT\+R +record$' 'SUPER\+ALT\+R +record screen$' \
+		'SUPER\+CTRL\+SHIFT\+R +reload$'; do
+		printf '%s\n' "$binds" | grep -Eq "^$want" && pass "capture bind: $want" \
+			|| fail "capture bind missing: $want"
+	done
+	printf '%s\n' "$binds" | grep -Eq '^SUPER\+SHIFT\+R +reload' && fail "Super+Shift+R still reloads" \
+		|| pass "Super+Shift+R no longer reloads"
+	# a window to take
+	# (exec'd, so $! is the window's own program, and the kill at the end closes it)
+	if [ -n "${CAP_CLIENT:-}" ]; then
+		( exec env WAYLAND_DISPLAY="$cap_wd" XDG_RUNTIME_DIR="$cap_rd" $CAP_CLIENT capwin ssd >/dev/null 2>&1 ) &
+	else
+		( exec env WAYLAND_DISPLAY="$cap_wd" XDG_RUNTIME_DIR="$cap_rd" foot -T capwin >/dev/null 2>&1 ) &
+	fi
+	cap_win=$!
+	i=0; while ! W desk-ctl query | grep -q '"capwin"' && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+	sleep 2
+	n0=$(ccount "$cpics" png)
+
+	# Print: the dim and its words; Escape: nothing taken
+	W desk-ctl tool press Print >/dev/null; sleep 0.6
+	cst | grep -q '"open":"snip","closing":false,"style":"redronin","mode":"picture"' \
+		&& pass "Print opens the snip" || fail "Print: $(cst)"
+	W desk-ctl tool key Escape >/dev/null; cshut; sleep 1
+	[ "$(ccount "$cpics" png)" -eq "$n0" ] && cst | grep -q '"open":"none"' \
+		&& pass "Escape cancels the snip, nothing saved" || fail "Escape: $(cst) $(ccount "$cpics" png)"
+
+	# Super+Shift+S, a drag from 100,120 to 500,420: 400 x 300 saved and copied
+	W desk-ctl tool press SUPER+SHIFT+S >/dev/null; sleep 0.5
+	W desk-ctl do pointer 100 120 >/dev/null; W desk-ctl do button left down >/dev/null
+	for p in "200 200" "350 300" "500 420"; do W desk-ctl do pointer $p >/dev/null; sleep 0.1; done
+	cst | grep -q '"target":"region","area":\[100,120,400,300\]' && pass "a drag draws the area" \
+		|| fail "drag: $(cst)"
+	shot 30-capture-drag
+	W desk-ctl do button left up >/dev/null
+	if cwait "$cpics" png "$n0"; then
+		f=$(cnewest "$cpics" png)
+		cname_ok "$f" && pass "Super+Shift+S saved \"${f##*/}\" in Screenshots" || fail "name: $f"
+		[ "$(cdims "$f")" = 400x300 ] && pass "the area is 400x300" || fail "area: $(cdims "$f")"
+		i=0; while ! cst | grep -q '"taken":"[a-z]' && [ $i -lt 20 ]; do sleep 0.2; i=$((i + 1)); done
+		if command -v wl-copy >/dev/null 2>&1; then
+			cst | grep -q '"taken":"copied' && pass "and copied (desk-screenshot says so)" \
+				|| fail "not copied: $(cst | grep -o '"taken":"[^"]*"')"
+		else
+			cst | grep -q '"taken":"kept' && pass "no wl-copy here: kept, and said so" \
+				|| fail "taken: $(cst | grep -o '"taken":"[^"]*"')"
+		fi
+		if command -v wl-paste >/dev/null 2>&1; then
+			W wl-paste --list-types 2>/dev/null | grep -qx image/png \
+				&& pass "the clipboard holds an image/png" || fail "clipboard: $(W wl-paste --list-types 2>&1)"
+		else
+			echo "NOTE: no wl-paste here: the clipboard's type is not checked"
+		fi
+	else
+		fail "Super+Shift+S saved nothing ($(cst))"
+	fi
+	cst | grep -q '"flash":false' && pass "a picked area does not flash" || fail "flash after a snip"
+
+	# Print, a click on the window: the window, as edged
+	n1=$(ccount "$cpics" png)
+	W desk-ctl tool press Print >/dev/null; sleep 0.5
+	wbox=""
+	for p in "800 500" "820 520"; do W desk-ctl do pointer $p >/dev/null; sleep 0.2; done
+	wbox=$(cst | sed -n 's/.*"target":"window","area":\[[0-9-]*,[0-9-]*,\([0-9]*\),\([0-9]*\)\].*/\1x\2/p')
+	shot 31-capture-window-hover
+	[ -n "$wbox" ] && pass "the window under the pointer is edged ($wbox)" || fail "no window edged: $(cst)"
+	W desk-ctl do click >/dev/null
+	if cwait "$cpics" png "$n1"; then
+		f=$(cnewest "$cpics" png)
+		[ "$(cdims "$f")" = "$wbox" ] && pass "a click takes the window ($wbox)" \
+			|| fail "window click: $(cdims "$f") not $wbox"
+	else
+		fail "a click on a window saved nothing"
+	fi
+
+	# Super+Print: the whole screen at once, flashed
+	n2=$(ccount "$cpics" png)
+	fl0=$(cst | sed -n 's/.*"flashes":\([0-9]*\).*/\1/p')
+	W desk-ctl tool press SUPER+Print >/dev/null
+	if cwait "$cpics" png "$n2"; then
+		f=$(cnewest "$cpics" png)
+		# the screen's own pixels: its mode as it stands (upright), not scaled
+		cnat=$(W desk-ctl query | sed -n 's/.*"screen_px":\[{[^}]*"uw":\([0-9]*\),"uh":\([0-9]*\).*/\1x\2/p')
+		[ -n "$cnat" ] && [ "$(cdims "$f")" = "$cnat" ] \
+			&& pass "Super+Print: the whole screen at its native size ($(cdims "$f") = the mode's $cnat)" \
+			|| fail "Super+Print: $(cdims "$f"), the screen's mode is $cnat"
+		c=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$f")
+		[ "$c" = png ] && pass "a lossless PNG" || fail "not a PNG: $c"
+		i=0; while [ "$(cst | sed -n 's/.*"flashes":\([0-9]*\).*/\1/p')" = "$fl0" ] && [ $i -lt 20 ]; do
+			sleep 0.1; i=$((i + 1))
+		done
+		[ "$(cst | sed -n 's/.*"flashes":\([0-9]*\).*/\1/p')" -gt "${fl0:-0}" ] \
+			&& pass "and the screen flashes, once it is taken" || fail "no flash: $(cst)"
+		sleep 0.6
+		cst | grep -q '"flash":false' && pass "the flash goes by itself" || fail "flash stayed"
+	else
+		fail "Super+Print saved nothing"
+	fi
+
+	# Alt+Print: the window with the keys
+	n3=$(ccount "$cpics" png)
+	W desk-ctl tool press ALT+Print >/dev/null
+	if cwait "$cpics" png "$n3"; then
+		f=$(cnewest "$cpics" png)
+		[ "$(cdims "$f")" = "$wbox" ] && pass "Alt+Print: the window ($wbox)" || fail "Alt+Print: $(cdims "$f")"
+	else
+		fail "Alt+Print saved nothing"
+	fi
+
+	# Super+Shift+R: an area recorded at once; the same key stops it
+	v0=$(ccount "$cvids" mp4)
+	W desk-ctl tool press SUPER+SHIFT+R >/dev/null; sleep 0.5
+	cst | grep -q '"mode":"record"' && pass "Super+Shift+R opens the snip, to record" || fail "rec snip: $(cst)"
+	shot 32-capture-record-pick
+	W desk-ctl tool key Escape >/dev/null; cshut
+	cst | grep -q '"recording":false' && pass "Escape: nothing recorded" || fail "Esc recorded: $(cst)"
+	W desk-ctl tool press SUPER+SHIFT+R >/dev/null; sleep 0.5
+	W desk-ctl do pointer 200 200 >/dev/null; W desk-ctl do button left down >/dev/null
+	W desk-ctl do pointer 500 400 >/dev/null; sleep 0.1; W desk-ctl do pointer 840 680 >/dev/null
+	W desk-ctl do button left up >/dev/null; sleep 1
+	if cst | grep -q '"recording":true'; then
+		pass "the drag let go, recording at once"
+		cst | grep -q '"rec_box":\[200,200,640,480\]' && pass "the area 640x480 is recorded" \
+			|| fail "rec box: $(cst)"
+		cst | grep -q '"rec_seal":true' && pass "the seal is lit" || fail "no seal: $(cst)"
+		shot 33-capture-recording
+		sleep 2
+		W desk-ctl tool press SUPER+SHIFT+R >/dev/null; sleep 1
+		cst | grep -q '"recording":false' && pass "Super+Shift+R again stops it" || fail "not stopped: $(cst)"
+		if cwait "$cvids" mp4 "$v0" 80; then
+			f=$(cnewest "$cvids" mp4)
+			cname_ok "$f" && pass "saved \"${f##*/}\" in Screen Recordings" || fail "film name: $f"
+			d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f" 2>/dev/null)
+			[ "$(cdims "$f")" = 640x480 ] && awk "BEGIN{exit !(${d:-0} > 1.0)}" \
+				&& pass "a playable film, 640x480, ${d}s" || fail "film: $(cdims "$f") ${d}s"
+			ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 "$f" | grep -q audio \
+				&& fail "the film has sound, without capture_audio" || pass "no sound without capture_audio"
+		else
+			fail "no film after Super+Shift+R"
+		fi
+	else
+		fail "Super+Shift+R's drag did not record: $(cst)"
+	fi
+
+	# Super+Alt+R: the screen at once, no snip; a click on the seal stops it
+	v1=$(ccount "$cvids" mp4)
+	W desk-ctl tool press SUPER+ALT+R >/dev/null; sleep 1
+	if cst | grep -q '"open":"none".*"recording":true'; then
+		pass "Super+Alt+R records the screen at once"
+		at=$(cst | sed -n 's/.*"rec_seal_at":\[\([0-9]*\),\([0-9]*\),\([0-9]*\),\([0-9]*\)\].*/\1 \2 \3 \4/p')
+		sleep 2
+		set -- $at
+		if [ $# -eq 4 ]; then
+			W desk-ctl do pointer $(($1 + $3 / 2)) $(($2 + $4 / 2)) >/dev/null; sleep 0.2
+			W desk-ctl do click >/dev/null; sleep 1
+		fi
+		cst | grep -q '"recording":false' && pass "a click on the seal stops it" || fail "seal click: $(cst)"
+		if cwait "$cvids" mp4 "$v1" 80; then
+			f=$(cnewest "$cvids" mp4)
+			# the screen's own pixels too (an odd side cropped by one, never scaled)
+			ce=$(echo "$cnat" | awk -Fx '{ printf "%dx%d", $1 - $1 % 2, $2 - $2 % 2 }')
+			[ "$(cdims "$f")" = "$ce" ] && pass "the whole screen filmed at its native size ($(cdims "$f"))" \
+				|| fail "screen film: $(cdims "$f"), the screen's mode is $cnat"
+			r=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "$f")
+			pass "the film's average frame rate: $r (as the screen changes, at most 60)"
+			if [ $# -eq 4 ] && [ -f /work/tests/redronin/film-clean.sh ]; then
+				out_=$(sh /work/tests/redronin/film-clean.sh "$f" "$1" "$2" "$3" "$4") \
+					&& pass "the seal is not in the film ($out_)" || fail "the seal was filmed: $out_"
+			elif [ $# -eq 4 ] && [ -n "${CAP_FILM_CLEAN:-}" ]; then
+				out_=$(sh "$CAP_FILM_CLEAN" "$f" "$1" "$2" "$3" "$4") \
+					&& pass "the seal is not in the film ($out_)" || fail "the seal was filmed: $out_"
+			fi
+		else
+			fail "no film after Super+Alt+R"
+		fi
+	else
+		fail "Super+Alt+R: $(cst)"
+	fi
+	kill "$cap_win" 2>/dev/null
+	i=0; while W desk-ctl query | grep -q '"capwin"' && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+	sleep 1
+fi
+# ---- end rr/capture ----
+
 
 # ---- rr/shelf-perf: the bookcase driven from desk-ctl, the apps book browsed ----
 desk-ctl do click middle >/dev/null 2>&1; [ $? -ne 0 ] && pass "click is left or right only" \

@@ -92,6 +92,11 @@ fuzzel
 mate-polkit
 gnome-keyring
 noto-fonts-cjk
+# screenshots and recordings, on Windows 11's keys (rr/capture)
+grim
+slurp
+wl-clipboard
+wf-recorder
 # a firewall that lets nothing in it was not asked for (/etc/nftables.conf),
 # memory squeezed into zram before the disk (/etc/systemd/zram-generator.conf)
 nftables

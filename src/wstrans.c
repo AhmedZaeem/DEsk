@@ -183,6 +183,65 @@ static bool passes_through(struct wlr_scene_buffer *buffer, double *sx, double *
 	return false;
 }
 
+/* ---- rr/perf2: swapchains kept between changes of stack ----
+ * Each change made two swapchains of the screen's size and let them go at
+ * the end: new buffers to allocate, import and bind every time, each a
+ * call into the GPU driver -- which, shared with an emulator, keeps the
+ * desk waiting. A few are kept, by size and format, for the next. */
+#define SC_KEPT 4
+static struct { struct wlr_swapchain *sc; struct wlr_allocator *alloc; } g_sc_kept[SC_KEPT];
+
+static bool sc_fits(const struct wlr_swapchain *sc, struct wlr_allocator *alloc, int w, int h,
+	const struct wlr_drm_format *fmt)
+{
+	if (sc->allocator != alloc || sc->width != w || sc->height != h
+		|| sc->format.format != fmt->format || sc->format.len != fmt->len) {
+		return false;
+	}
+	return !memcmp(sc->format.modifiers, fmt->modifiers, fmt->len * sizeof *fmt->modifiers);
+}
+
+static struct wlr_swapchain *sc_take(struct wlr_allocator *alloc, int w, int h,
+	const struct wlr_drm_format *fmt)
+{
+	for (int i = 0; i < SC_KEPT; i++) {
+		struct wlr_swapchain *sc = g_sc_kept[i].sc;
+		if (sc && g_sc_kept[i].alloc == alloc && sc_fits(sc, alloc, w, h, fmt)) {
+			g_sc_kept[i].sc = NULL;
+			return sc;
+		}
+	}
+	return wlr_swapchain_create(alloc, w, h, fmt);
+}
+
+static void sc_give(struct wlr_swapchain *sc)
+{
+	if (!sc) {
+		return;
+	}
+	for (int i = 0; i < SC_KEPT; i++) {
+		if (!g_sc_kept[i].sc) {
+			g_sc_kept[i].sc = sc;
+			g_sc_kept[i].alloc = sc->allocator;
+			return;
+		}
+	}
+	/* full: the oldest goes */
+	wlr_swapchain_destroy(g_sc_kept[0].sc);
+	memmove(&g_sc_kept[0], &g_sc_kept[1], (SC_KEPT - 1) * sizeof g_sc_kept[0]);
+	g_sc_kept[SC_KEPT - 1].sc = sc;
+	g_sc_kept[SC_KEPT - 1].alloc = sc->allocator;
+}
+
+void desk_wstrans_forget(void)
+{
+	for (int i = 0; i < SC_KEPT; i++) {
+		wlr_swapchain_destroy(g_sc_kept[i].sc);
+		g_sc_kept[i].sc = NULL;
+	}
+}
+/* ---- end rr/perf2 ---- */
+
 void desk_wstrans_end(struct desk_wstrans *t)
 {
 	if (!t) {
@@ -198,8 +257,8 @@ void desk_wstrans_end(struct desk_wstrans *t)
 	}
 	wlr_texture_destroy(t->tex);
 	wlr_buffer_unlock(t->snap);
-	wlr_swapchain_destroy(t->snap_sc);
-	wlr_swapchain_destroy(t->sc);
+	sc_give(t->snap_sc);   /* rr/perf2: kept for the next */
+	sc_give(t->sc);
 	free(t);
 }
 
@@ -228,8 +287,8 @@ struct desk_wstrans *desk_wstrans_begin(struct wlr_renderer *renderer,
 	t->seed = (float)((now * 1000.0) - (long)(now * 1000.0 / 997.0) * 997.0) / 997.0f;
 	t->w = out->width;
 	t->h = out->height;
-	t->snap_sc = wlr_swapchain_create(allocator, t->w, t->h, fmt);
-	t->sc = wlr_swapchain_create(allocator, t->w, t->h, fmt);
+	t->snap_sc = sc_take(allocator, t->w, t->h, fmt);   /* rr/perf2 */
+	t->sc = sc_take(allocator, t->w, t->h, fmt);
 	if (!t->snap_sc || !t->sc) {
 		goto fail;
 	}

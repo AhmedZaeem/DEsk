@@ -701,6 +701,26 @@ if wayland_client.found()
   )
 endif
 # ---- end rr/tiling ----
+# ---- rr/perf2: a square on the overlay layer drawn again every frame, whose
+# frames' arrival on the wall clock tests/redronin/stall.sh reads; not installed ----
+if wayland_client.found()
+  probe_protos = [
+    custom_target('rr-layer-shell-client-protocol.h',
+      input: 'protocols/wlr-layer-shell-unstable-v1.xml',
+      output: 'rr-layer-shell-client-protocol.h',
+      command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+    custom_target('rr-layer-shell-client-protocol.c',
+      input: 'protocols/wlr-layer-shell-unstable-v1.xml',
+      output: 'rr-layer-shell-client-protocol.c',
+      command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
+  ]
+  executable('rr-frame-probe', ['tests/redronin/frame-probe.c'] + probe_protos
+      + [client_protos[0], client_protos[1]],
+    dependencies: wayland_client,
+    install: false,
+  )
+endif
+# ---- end rr/perf2 ----
 # ---- rr/dialogs: a bare X11 window with a transient, modal dialog and an
 # override-redirect menu, for tests/redronin/x11-dialogs.sh; not installed ----
 if have_xwayland

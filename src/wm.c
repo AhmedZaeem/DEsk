@@ -2069,6 +2069,7 @@ struct desk_server {
 	/* when the frame's work (output_frame) was last done: once for all
 	 * the screens, not once for each */
 	double ticked_at;
+	double first_framed_at;   /* rr/perf2: the desk's screen's last frame (output_frame) */
 	/* how far the lamp is up for the bare desk beside the desk's screen:
 	 * as it is for the desk at login and in a show (night_paint) */
 	double side_light;
@@ -2546,7 +2547,8 @@ static struct {
  * the frame before and since it was asked for, what the ticks cost and
  * what wlroots rendering it cost (on the wall clock and in this thread's
  * own CPU), what this thread spent between the last frame and this one,
- * the pixels handed to the scene since, and the painters that ran since.
+ * the pixels handed to the scene since, the painters that ran since, and
+ * (rr/perf2) the screen whose frame it was.
  * Kept apart from g_prof, which is cleared at every report. */
 static struct {
 	FILE *f;
@@ -2607,7 +2609,7 @@ static void prof_upload(int w, int h)
  * end of its ticks and the end of its rendering, c0..c2 the thread's CPU
  * time at each, wait how long since it was asked for (or -1) */
 static void trace_frame(double f0, double f1, double f2, double c0, double c1, double c2,
-	double wait)
+	double wait, const char *screen)
 {
 	if (!g_trace.f) {
 		return;
@@ -2624,7 +2626,7 @@ static void trace_frame(double f0, double f1, double f2, double c0, double c1, d
 		}
 		g_trace.ms[i] = 0.0;
 	}
-	fputc('\n', g_trace.f);
+	fprintf(g_trace.f, ",%s\n", screen);   /* rr/perf2: whose frame it was */
 	g_trace.bytes = 0.0;
 	g_trace.bufs = 0;
 	g_trace.last_f0 = f0;
@@ -15739,7 +15741,90 @@ static void theme_applied(struct desk_server *server, bool first, bool changed)
 /* Once a second: read again if it has changed since it was last read. */
 static void tile_conf_applied(struct desk_server *server, const struct tile_conf *was);
 
+/* rr/perf2: what reading shell.conf again cost, part by part, in the log
+ * (DESK_PROFILE_TICKS=1) when it came to 8 ms or more */
+static bool round_on(void);
+static double g_conf_t;
+static char g_conf_said[400];
+static int g_conf_said_n;
+static void conf_part(const char *what)
+{
+	double now = real_sec();
+	double ms = (now - g_conf_t) * 1000.0;
+	g_conf_t = now;
+	if (ms >= 0.5 && g_conf_said_n < (int)sizeof g_conf_said - 48) {
+		g_conf_said_n += snprintf(g_conf_said + g_conf_said_n,
+			sizeof g_conf_said - (size_t)g_conf_said_n, " %s %.1f;", what, ms);
+	}
+}
+
+static void shell_conf_poll_body(struct desk_server *server);
+
+/* rr/perf2: shell_apply_all draws every thing on the desk again only when
+ * something it is drawn from may have changed. Settings writes shell.conf
+ * for a sound's volume, a key's repeat or a stack's switch as much as for
+ * the mat, and every thing on three screens drawn again stood the screen
+ * still for 50 ms here, half a second on the owner's (2026-11-29). */
+static bool g_conf_look_force = true;
+
+/* a and b alike in everything the desk's things are drawn from: what only
+ * sounds, keys, the pointer, the tiling, timeouts, the stacks' switch, the
+ * frames' choice (view_frame_update decides those itself) is left out;
+ * anything else that differs, or might, is a change */
+static bool conf_look_same(const struct shell_conf *a, const struct shell_conf *b)
+{
+	static struct shell_conf x, y;
+	x = *a;
+	y = *b;
+	struct shell_conf *v[2] = { &x, &y };
+	for (int i = 0; i < 2; i++) {
+		struct shell_conf *c = v[i];
+		c->paper_all = c->throw_closed = c->corner_hover = false;
+		c->drawer_closes = c->take_sheet = c->fold_drawer = false;
+		c->sound = 0.0;
+		c->sound_few = c->letter_sound = false;
+		c->termites = c->termites_windows = c->termites_packets = c->termites_keep = false;
+		c->termites_wait = c->termites_level = 0;
+		c->lights_at_login = c->auto_rotate = false;
+		c->screen_off = c->screen_off_plugged = 0;
+		c->sleep_plugged_never = false;
+		c->ws_switch = c->focus_follows = c->rain_volume = 0;
+		c->storm = false;
+		c->note_sound = c->rain_sound = 0;
+		c->lock_screen_off = false;
+		c->onscreen_keyboard = 0;
+		c->touch_swapped = c->tap_click = c->natural_scroll = c->natural_wheel = false;
+		c->left_handed = false;
+		c->pointer_speed = 0.0;
+		memset(c->kb_layout, 0, sizeof c->kb_layout);
+		memset(c->kb_second, 0, sizeof c->kb_second);
+		memset(c->kb_switch, 0, sizeof c->kb_switch);
+		c->repeat_rate = c->repeat_delay = 0;
+		c->n_apps = 0;
+		memset(c->apps, 0, sizeof c->apps);
+		memset(&c->tile, 0, sizeof c->tile);
+		c->loaded = c->there = false;
+		c->mtime = 0;
+		c->mtime_ns = 0;
+		c->size = 0;
+	}
+	return !memcmp(&x, &y, sizeof x);
+}
+
 static void shell_conf_poll(struct desk_server *server)
+{
+	double t0 = real_sec();
+	g_conf_t = t0;
+	g_conf_said_n = 0;
+	g_conf_said[0] = 0;
+	shell_conf_poll_body(server);
+	double ms = (real_sec() - t0) * 1000.0;
+	if (round_on() && ms >= 8.0) {
+		wlr_log(WLR_INFO, "rr-perf2: shell.conf read again in %.1f ms:%s", ms, g_conf_said);
+	}
+}
+
+static void shell_conf_poll_body(struct desk_server *server)
 {
 	shell_conf_flush();   /* (rr/settings) */
 	char path[512];
@@ -15758,13 +15843,18 @@ static void shell_conf_poll(struct desk_server *server)
 		c->size = st.st_size;
 	}
 	bool first = !c->loaded;
+	static struct shell_conf conf_was;   /* rr/perf2 (conf_look_same) */
+	conf_was = *c;
 	struct tile_conf tile_was_conf = c->tile;
 	enum desk_lang was = desk_lang_get();
 	double night_was = c->night;
 	bool rotate_was = c->auto_rotate;
+	conf_part("flush");
 	shell_conf_load(c);
+	conf_part("load");
 	bool theme_wrote = false;
 	bool theme_changed = theme_conf_over(c, &theme_wrote);   /* (before anything reads the wood) */
+	conf_part("theme over");
 	if (theme_wrote && stat(path, &st) == 0) {
 		/* (shell.conf as the theme wrote it is what was read) */
 		c->mtime = st.st_mtim.tv_sec;
@@ -15783,6 +15873,7 @@ static void shell_conf_poll(struct desk_server *server)
 	}
 	c->loaded = true;
 	tile_conf_applied(server, first ? NULL : &tile_was_conf);
+	conf_part("tiling");
 	idle_rearm(server);
 	desk_sound_set_level(c->sound);
 	desk_sound_set_few(c->sound_few);
@@ -15814,7 +15905,11 @@ static void shell_conf_poll(struct desk_server *server)
 	} else {
 		wlr_log(WLR_INFO, "shell settings read again: paper for all windows %s, %d by name",
 			c->paper_all ? "yes" : "no", c->n_apps);
+		conf_part("before apply");
+		g_conf_look_force = !conf_look_same(&conf_was, c);   /* rr/perf2 */
 		shell_apply_all(server);
+		g_conf_look_force = true;
+		conf_part("apply all");
 	}
 	/* another wood: the room traced again in it, as for another level -- by
 	 * itself, the lamp brought down over the room first and the eyes opened
@@ -15834,9 +15929,12 @@ static void shell_conf_poll(struct desk_server *server)
 			relight_begin(server);
 		}
 	}
+	conf_part("wood, gfx");
 	struct desk_occasion_conf oc = { c->bday_month, c->bday_day, c->celebrations, c->weather };
 	desk_occasion_conf(&oc);
+	conf_part("occasion");
 	theme_applied(server, first, first || theme_changed);
+	conf_part("theme applied");
 	if (!first && locked(server)) {
 		paint_lock(server);
 		server_schedule_frames(server);
@@ -16296,12 +16394,15 @@ static void shell_apply_all(struct desk_server *server)
 	g_bounce = server->conf.bounce;
 	desk_set_clock_12h(server->conf.clock_12h);
 	mat_apply(server, &server->conf, true);
+	conf_part("mat");
 	if (desk_set_binder_ink(server->conf.binder_ink)) {
 		/* the labels typed again: the bookcase's pictures with them */
 		pictures_forget(server);
 		server_schedule_frames(server);
 	}
-	overlay_update(server, true);
+	conf_part("ink");
+	overlay_update(server, g_conf_look_force);   /* rr/perf2: only for a change of look */
+	conf_part("overlays");
 	/* a new size for things: the room is traced again for it, as for a
 	 * new screen */
 	struct wlr_output *out = first_output(server);
@@ -16322,9 +16423,11 @@ static void shell_apply_all(struct desk_server *server)
 			view_frame_update(view);
 		}
 	}
+	conf_part("scale, frames");
 	/* a sheet that has grown a margin may now be over the tray */
 	windows_keep_off_tray(server);
 	input_apply(server);
+	conf_part("tray, input");
 	server_schedule_frames(server);
 }
 
@@ -45193,12 +45296,24 @@ static void output_frame(struct wl_listener *listener, void *data)
 	/* What moves is moved once a frame, on the desk's screen's frames --
 	 * or another's, if the desk's has not had one for most of a frame --
 	 * not once for every screen there is. */
+	/* rr/perf2: another screen ticks only when the desk's has had no frame
+	 * for two of them (it is off, or covered), and a frame after the last
+	 * tick ended, not began. Timed from its start, a tick of 25 ms -- a
+	 * window opening, a sheet thrown away -- was due again on each of the
+	 * other two screens' frames as soon as it was done: three ticks a
+	 * frame, and the desk's own screen waiting behind them for 120 ms
+	 * (2026-11-29, three screens). */
 	double tick_now = monotonic_sec();
-	bool tick = output->wlr_output == first_output(output->server)
-		|| tick_now - output->server->ticked_at > 0.012;
+	bool first = output->wlr_output == first_output(output->server);
+	double real_now = real_sec();
+	if (first) {
+		output->server->first_framed_at = real_now;
+	}
+	bool tick = first || (real_now - output->server->first_framed_at > 0.034
+		&& tick_now - output->server->ticked_at > 0.012);
 	if (tick) {
-		output->server->ticked_at = tick_now;
 		output_frame_work(output->server);
+		output->server->ticked_at = monotonic_sec();
 	}
 	double f1 = g_prof.on ? real_sec() : 0.0;
 	double c1 = g_trace.f ? thread_cpu_sec() : 0.0;
@@ -45220,7 +45335,7 @@ static void output_frame(struct wl_listener *listener, void *data)
 	if (g_prof.on) {
 		double f2 = real_sec();
 		trace_frame(f0, f1, f2, c0, c1, g_trace.f ? thread_cpu_sec() : 0.0,
-			g_prof.asked > 0.0 ? f0 - g_prof.asked : -1.0);
+			g_prof.asked > 0.0 ? f0 - g_prof.asked : -1.0, output->wlr_output->name);
 		/* How long a frame took to arrive once it was asked for. Up to a
 		 * refresh is the display's own pace; late is more than one and a
 		 * half of them. A pause between two things happening is not late:

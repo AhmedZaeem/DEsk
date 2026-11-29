@@ -15652,9 +15652,11 @@ static void orient_switched(struct desk_server *server);
 /* Every picture kept of the desk's things let go, to be drawn again: the
  * binders' sheets, and every sprite's key moved on so none matches. */
 
+static void sheet_papers_forget(void);
 static void pictures_forget(struct desk_server *server)
 {
 	desk_binder_forget();
+	sheet_papers_forget();   /* rr/perf2 */
 	book_kept_forget(server);
 	struct desk_sprite *all[] = { &server->cal_sp, &server->agd_sp, &server->agd_mark_sp,
 		&server->pb_sprite, &server->memo_sp };
@@ -19122,6 +19124,68 @@ static void dialog_paper_keep(uint64_t key, struct wlr_buffer *buf)
 	g_dlg_paper[at].used = ++g_dlg_paper_use;
 }
 
+/* ---- rr/perf2: every sheet's paper kept, as a dialog's is ----
+ * A window's paper drawn again for a change of focus, or for the same
+ * window opened again (Settings), cost 10-40 ms on the desk's thread for a
+ * big one. The last few are kept by everything they are drawn from, so the
+ * other look, or the same sheet again, is laid instead of drawn; one not
+ * laid for a minute is let go of (sheet_papers_age, once a second). */
+#define SHEET_PAPER_KEPT 6
+static struct { uint64_t key; struct wlr_buffer *buf; double used; } g_sheet_paper[SHEET_PAPER_KEPT];
+
+static struct wlr_buffer *sheet_paper_kept(uint64_t key)
+{
+	key = dialog_paper_look(key);
+	for (int i = 0; i < SHEET_PAPER_KEPT; i++) {
+		if (g_sheet_paper[i].buf && g_sheet_paper[i].key == key) {
+			g_sheet_paper[i].used = monotonic_sec();
+			return g_sheet_paper[i].buf;
+		}
+	}
+	return NULL;
+}
+
+static void sheet_paper_keep(uint64_t key, struct wlr_buffer *buf)
+{
+	key = dialog_paper_look(key);
+	int at = 0;
+	for (int i = 0; i < SHEET_PAPER_KEPT; i++) {
+		if (!g_sheet_paper[i].buf || g_sheet_paper[i].key == key) {
+			at = i;
+			break;
+		}
+		at = g_sheet_paper[i].used < g_sheet_paper[at].used ? i : at;
+	}
+	if (g_sheet_paper[at].buf) {
+		wlr_buffer_unlock(g_sheet_paper[at].buf);
+	}
+	g_sheet_paper[at].key = key;
+	g_sheet_paper[at].buf = wlr_buffer_lock(buf);
+	g_sheet_paper[at].used = monotonic_sec();
+}
+
+static void sheet_papers_age(struct desk_server *server)
+{
+	(void)server;
+	double now = monotonic_sec();
+	for (int i = 0; i < SHEET_PAPER_KEPT; i++) {
+		if (g_sheet_paper[i].buf && now - g_sheet_paper[i].used > 60.0) {
+			wlr_buffer_unlock(g_sheet_paper[i].buf);
+			g_sheet_paper[i].buf = NULL;
+		}
+	}
+}
+static void sheet_papers_forget(void)
+{
+	for (int i = 0; i < SHEET_PAPER_KEPT; i++) {
+		if (g_sheet_paper[i].buf) {
+			wlr_buffer_unlock(g_sheet_paper[i].buf);
+			g_sheet_paper[i].buf = NULL;
+		}
+	}
+}
+/* ---- end rr/perf2 ---- */
+
 /* in the middle of its window, all of it on its window's screen */
 static void dialog_place(struct desk_toplevel *v)
 {
@@ -19354,7 +19418,10 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 	int pw = (int)ceil(bw * k), ph = (int)ceil(bh * k);
 	/* rr/dialogs: a dialog's paper as it was the last time it was up */
 	uint64_t kept_key = key_add(key_add(key, &pw, sizeof pw), &ph, sizeof ph);
-	struct wlr_buffer *kept = ring ? dialog_paper_kept(kept_key) : NULL;
+	/* rr/perf2: and any sheet's at rest (not one being sized, or gliding) */
+	bool keep_sheet = !ring && !view->sizing && !view->sz_glide && !view_thing(view);
+	struct wlr_buffer *kept = ring ? dialog_paper_kept(kept_key)
+		: keep_sheet ? sheet_paper_kept(kept_key) : NULL;
 	if (kept) {
 		if (!g_gpic_renderer) {   /* (rr/perf2: else counted as it goes up) */
 			prof_upload(pw, ph);
@@ -19397,6 +19464,9 @@ static void view_paint_chrome_body(struct desk_toplevel *view, int inner_w, int 
 		cairo_restore(buffer->cr);
 		cairo_surface_flush(buffer->surface);
 		dialog_paper_keep(kept_key, &buffer->base);
+	} else if (keep_sheet) {
+		cairo_surface_flush(buffer->surface);
+		sheet_paper_keep(kept_key, &buffer->base);   /* rr/perf2 */
 	}
 	desk_paper_age_hold(0, 0);
 	scene_put(&view->chrome, view->scene_tree, buffer, -pad, -pad, view);
@@ -25703,6 +25773,7 @@ static int tick_cb(void *data)
 	tick_chore(server, "the case drawn ahead", case_ahead_ask);   /* rr/shelf-perf */
 	tick_chore(server, "the blank sheets", base_timeouts);
 	tick_chore(server, "the dialogs' papers", dialog_papers_age);   /* rr/dialogs */
+	tick_chore(server, "the sheets' papers", sheet_papers_age);   /* rr/perf2 */
 	tick_chore(server, "the settings", shell_conf_poll);
 	tick_chore(server, "the mat's pictures", mat_papers_poll);
 	tick_chore(server, "the termites", termites_requests);
@@ -29100,6 +29171,30 @@ static int ws_resolve(struct desk_server *server, int n)
  * katana, folded as a byobu, rolled up as an emakimono, or shut behind
  * shoji that open again; the scroll unless it says otherwise, and "cycle"
  * takes each in turn. Nothing at 2D, or where the GPU cannot. */
+#ifdef DESK_HAVE_GPU
+/* rr/perf2: the swapchains kept between changes of stack (wstrans.c) let
+ * go of 20 s after the last change: a screen's worth of them is ~90 MB of
+ * video memory, wanted by whatever else runs on the GPU */
+static struct wl_event_source *g_wst_forget;
+static int wst_forget_cb(void *data)
+{
+	(void)data;
+	desk_wstrans_forget();
+	return 0;
+}
+
+static void wst_forget_later(struct desk_server *server)
+{
+	if (!g_wst_forget) {
+		g_wst_forget = wl_event_loop_add_timer(wl_display_get_event_loop(server->wl_display),
+			wst_forget_cb, NULL);
+	}
+	if (g_wst_forget) {
+		wl_event_source_timer_update(g_wst_forget, 20000);
+	}
+}
+#endif
+
 static void wst_stop(struct desk_server *server, struct wlr_output *only)
 {
 #ifdef DESK_HAVE_GPU
@@ -29112,6 +29207,11 @@ static void wst_stop(struct desk_server *server, struct wlr_output *only)
 			server->wst[i].t = NULL;
 			server->wst[i].out = NULL;
 		}
+	}
+	if (only) {
+		desk_wstrans_forget();   /* rr/perf2: a screen going: none kept for its size */
+	} else {
+		wst_forget_later(server);
 	}
 #else
 	(void)server;
@@ -29172,6 +29272,7 @@ static void wst_tick(struct desk_server *server)
 			desk_wstrans_end(server->wst[i].t);
 			server->wst[i].t = NULL;
 			server->wst[i].out = NULL;
+			wst_forget_later(server);   /* rr/perf2 */
 		}
 	}
 	if (more) {
@@ -48490,6 +48591,13 @@ int main(int argc, char **argv)
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_xcursor_manager_destroy(server.cursor_mgr);
 	wlr_cursor_destroy(server.cursor);
+#ifdef DESK_HAVE_GPU
+	desk_wstrans_forget();   /* rr/perf2: none kept past their allocator */
+	if (g_wst_forget) {
+		wl_event_source_remove(g_wst_forget);
+		g_wst_forget = NULL;
+	}
+#endif
 	wlr_allocator_destroy(server.allocator);
 	wlr_renderer_destroy(server.renderer);
 	wlr_backend_destroy(server.backend);

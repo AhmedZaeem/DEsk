@@ -194,7 +194,7 @@ the screen (never in the film) while it records.
 |---|---|
 | Super+Shift+S, or Print | a region you draw |
 | Super+Print | the whole screen |
-| Alt+Print | the window under the pointer |
+| Alt+Print | the focused window |
 | Super+Shift+R | a recording of a region |
 | Super+Alt+R | a recording of the screen |
 

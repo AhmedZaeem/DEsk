@@ -310,6 +310,7 @@ struct shell_conf {
 	double sound;               /* how loud the desk is: 0 silent */
 	bool sound_few;             /* sound = few: only the sounds that tell something */
 	bool letter_sound;          /* a letter arriving is heard */
+	bool capture_audio;         /* rr/capture: a recording has the desk's sound in it */
 	/* Wood Maintenance (termites_*): whether termites come out, after how
 	 * long left alone (seconds), how many (0 one, 1 a few, 2 a lot), what
 	 * they may nibble besides the wood, and whether their marks stay */
@@ -14787,6 +14788,8 @@ static void terminal_open(void)
  *   sound = off | quiet | normal          the desk's sounds
  *   letter_sound = yes | no               a letter arriving in the post box
  *                                         is heard
+ *   capture_audio = yes | no              rr/capture: a recording has the
+ *                                         desk's sound in it (no: silent)
  *   notification_sound = furin | rin | shishi | koto | mokugyo | kane
  *                        | shakuhachi | none
  *                                         Red Ronin: the chime it rings as it
@@ -15534,6 +15537,8 @@ static void shell_conf_read_file(struct shell_conf *c, const char *path)
 			c->termites_keep = b;
 		} else if (!strcmp(key, "letter_sound")) {
 			c->letter_sound = b;
+		} else if (!strcmp(key, "capture_audio")) {
+			c->capture_audio = b;
 		} else if (!strcmp(key, "lights_at_login")) {
 			c->lights_at_login = b;
 		} else if (!strcmp(key, "auto_rotate")) {
@@ -30659,16 +30664,21 @@ static struct {
 	int seal_size, fire;
 	/* the key scroll */
 	struct tools_keys_state keys;
-	/* the snip */
-	int mode, drag;                        /* drag: 0 none, 1 drawing, 2 moving, 3..6 a corner */
-	bool have;
+	/* the snip (rr/capture: a drag, or a click on a window or the screen) */
+	int drag;                              /* drag: 0 none, 1 the button down */
+	bool have, film;                       /* have: dragged far enough; film: to record */
 	double sx0, sy0, sx1, sy1, gx, gy;
 	struct wlr_box win;
 	bool win_have;
 	char win_title[128];
 	struct wlr_scene_rect *shade[4], *edge[4];
-	struct wlr_scene_buffer *handle[4], *label;
-	int hsize, hinset;
+	struct wlr_scene_buffer *label;
+	/* rr/capture: the flash where a picture was taken at once, and the last taken */
+	struct wlr_scene_rect *flash;
+	double flash_at;
+	struct wlr_box flash_box;
+	unsigned flashes;                      /* how many, ever (desk-ctl tool state) */
+	char taken[300];
 	double notice_due;                     /* real_sec(): when it is put up */
 	char notice[160];                      /* "" once its slip has gone */
 	/* the slip for the keys that turn things */
@@ -30753,7 +30763,6 @@ static void rt_close_now(struct desk_server *server)
 	for (int i = 0; i < 4; i++) {
 		rt_rect_free(&g_rt.shade[i]);
 		rt_rect_free(&g_rt.edge[i]);
-		rt_node_free(&g_rt.handle[i]);
 	}
 	if (g_rt.open != RT_NONE) {
 		cursor_image(server, "default");
@@ -30950,6 +30959,9 @@ static void rt_keys_paint(struct desk_server *server)
  * whatever is bound to it), so a bind of it never runs. */
 static bool rt_key_shadowed(const struct tile_bind *b)
 {
+	if (rt_ours()) {
+		return false;   /* rr/capture: Print is bound, as any key */
+	}
 	return b->sym == XKB_KEY_Print || b->sym == XKB_KEY_Sys_Req;
 }
 
@@ -31013,45 +31025,43 @@ static void rt_keys_open(struct desk_server *server)
 	desk_lessons_saw(server, LESSON_SAW_KEYS_SCROLL);   /* (the dojo's last lesson) */
 }
 
-/* ---- the snip ---- */
+/* ---- the snip (rr/capture: Windows 11's, and nothing more) ----
+ *
+ * Print, Super+Shift+S (a picture) or Super+Shift+R (a recording): the
+ * screen dims a little; a drag takes that area, a click the window under
+ * the pointer -- or, over no window, the whole screen. The window or
+ * screen a click would take is edged while the pointer is over it. Enter
+ * or the space bar takes it too; Escape or a right click puts it away.
+ * Nothing is asked after: the picture is saved and copied, the recording
+ * begins at once. */
+
+#define RT_SNIP_DIM 0.38   /* how dark the screen goes round it */
+
+static void rt_rec_sync(struct desk_server *server);
 
 static struct wlr_box rt_snip_area(void)
 {
-	struct wlr_box a = { 0 };
-	if (g_rt.mode == TOOLS_SNIP_SCREEN) {
-		a = g_rt.box;
-	} else if (g_rt.mode == TOOLS_SNIP_WINDOW) {
-		if (g_rt.win_have) {
-			wlr_box_intersection(&a, &g_rt.win, &g_rt.box);
-		}
-	} else if (g_rt.have || g_rt.drag == 1) {
+	struct wlr_box a = g_rt.box;
+	if (g_rt.drag == 1 && g_rt.have) {
 		a.x = (int)floor(fmin(g_rt.sx0, g_rt.sx1));
 		a.y = (int)floor(fmin(g_rt.sy0, g_rt.sy1));
 		a.width = (int)ceil(fmax(g_rt.sx0, g_rt.sx1)) - a.x;
 		a.height = (int)ceil(fmax(g_rt.sy0, g_rt.sy1)) - a.y;
 		struct wlr_box in;
 		a = wlr_box_intersection(&in, &a, &g_rt.box) ? in : (struct wlr_box){ 0 };
+	} else if (g_rt.win_have) {
+		struct wlr_box in;
+		if (wlr_box_intersection(&in, &g_rt.win, &g_rt.box)) {
+			a = in;
+		}
 	}
 	return a;
 }
 
-static bool rt_snip_ready(void)
+/* what a click would take: "region" (being drawn), "window" or "screen" */
+static const char *rt_snip_target(void)
 {
-	struct wlr_box a = rt_snip_area();
-	return a.width >= 4 && a.height >= 4;
-}
-
-static void rt_snip_paint_bar(struct desk_server *server)
-{
-	int w, h;
-	tools_snip_bar_size(g_rt.pt, &w, &h);
-	g_rt.pw = w;
-	g_rt.ph = h;
-	g_rt.px = g_rt.box.x + (g_rt.box.width - w) / 2;
-	g_rt.py = g_rt.box.y + (int)(16.0 * g_rt.pt);
-	struct desk_buf *b = buf_create(w, h);
-	tools_snip_bar_draw(b->cr, g_rt.pt, g_rt.mode, rt_snip_ready(), server->rec == NULL);
-	rt_put(&g_rt.panel, b, g_rt.px, g_rt.py);
+	return g_rt.drag == 1 && g_rt.have ? "region" : g_rt.win_have ? "window" : "screen";
 }
 
 /* the window under the pointer, front first, as the screen shows it */
@@ -31076,117 +31086,94 @@ static void rt_snip_hover(struct desk_server *server)
 	}
 }
 
-/* the shade round what is chosen, its edge, its corners and its size */
+/* the dim round what is chosen (all of the screen until a drag begins),
+ * its edge, and one line of words */
 static void rt_snip_lay(struct desk_server *server)
 {
 	struct wlr_box B = g_rt.box, a = rt_snip_area();
-	bool any = a.width > 0 && a.height > 0;
-	if (!any) {
-		a = (struct wlr_box){ B.x, B.y, 0, 0 };
-	}
-	struct wlr_box sh[4] = {
-		{ B.x, B.y, B.width, a.y - B.y },
-		{ B.x, a.y + a.height, B.width, B.y + B.height - (a.y + a.height) },
-		{ B.x, a.y, a.x - B.x, a.height },
-		{ a.x + a.width, a.y, B.x + B.width - (a.x + a.width), a.height },
-	};
-	if (!any) {
-		sh[0] = B;
-		sh[1] = sh[2] = sh[3] = (struct wlr_box){ 0 };
-	}
-	if (g_rt.mode == TOOLS_SNIP_SCREEN) {
-		for (int i = 0; i < 4; i++) {
-			sh[i] = (struct wlr_box){ 0 };
-		}
+	bool cut = g_rt.drag == 1 && g_rt.have && a.width > 0 && a.height > 0;
+	struct wlr_box sh[4] = { B, { 0 }, { 0 }, { 0 } };
+	if (cut) {
+		sh[0] = (struct wlr_box){ B.x, B.y, B.width, a.y - B.y };
+		sh[1] = (struct wlr_box){ B.x, a.y + a.height, B.width, B.y + B.height - (a.y + a.height) };
+		sh[2] = (struct wlr_box){ B.x, a.y, a.x - B.x, a.height };
+		sh[3] = (struct wlr_box){ a.x + a.width, a.y, B.x + B.width - (a.x + a.width), a.height };
 	}
 	for (int i = 0; i < 4; i++) {
 		wlr_scene_node_set_position(&g_rt.shade[i]->node, sh[i].x, sh[i].y);
 		wlr_scene_rect_set_size(g_rt.shade[i], sh[i].width > 0 ? sh[i].width : 0,
 			sh[i].height > 0 ? sh[i].height : 0);
 	}
-	int t = (int)fmax(1.0, round(g_rt.pt));
+	/* the edge: round the area outside it; round a window or the screen,
+	 * inside them (a screen has no outside) */
+	int t = (int)fmax(1.0, round(g_rt.pt)) * (cut ? 1 : 2);
+	struct wlr_box e = cut ? (struct wlr_box){ a.x - t, a.y - t, a.width + 2 * t, a.height + 2 * t } : a;
 	struct wlr_box ed[4] = {
-		{ a.x - t, a.y - t, a.width + 2 * t, t },
-		{ a.x - t, a.y + a.height, a.width + 2 * t, t },
-		{ a.x - t, a.y, t, a.height },
-		{ a.x + a.width, a.y, t, a.height },
+		{ e.x, e.y, e.width, t },
+		{ e.x, e.y + e.height - t, e.width, t },
+		{ e.x, e.y, t, e.height },
+		{ e.x + e.width - t, e.y, t, e.height },
 	};
-	if (g_rt.mode == TOOLS_SNIP_SCREEN) {
-		int s = 2 * t;
-		ed[0] = (struct wlr_box){ B.x, B.y, B.width, s };
-		ed[1] = (struct wlr_box){ B.x, B.y + B.height - s, B.width, s };
-		ed[2] = (struct wlr_box){ B.x, B.y, s, B.height };
-		ed[3] = (struct wlr_box){ B.x + B.width - s, B.y, s, B.height };
-	}
+	bool any = a.width > 0 && a.height > 0;
 	for (int i = 0; i < 4; i++) {
 		wlr_scene_node_set_enabled(&g_rt.edge[i]->node, any);
 		wlr_scene_node_set_position(&g_rt.edge[i]->node, ed[i].x, ed[i].y);
 		wlr_scene_rect_set_size(g_rt.edge[i], ed[i].width, ed[i].height);
 	}
-	bool corners = g_rt.mode == TOOLS_SNIP_REGION && any;
-	int hs = g_rt.hsize, in = g_rt.hinset;
-	int hx[4] = { a.x - in, a.x + a.width - hs + in, a.x + a.width - hs + in, a.x - in };
-	int hy[4] = { a.y - in, a.y - in, a.y + a.height - hs + in, a.y + a.height - hs + in };
-	for (int i = 0; i < 4; i++) {
-		if (g_rt.handle[i]) {
-			wlr_scene_node_set_enabled(&g_rt.handle[i]->node, corners);
-			wlr_scene_node_set_position(&g_rt.handle[i]->node, hx[i], hy[i]);
-		}
-	}
-	/* what it is, on a slip under it (over it, at the screen's foot) */
-	char text[200] = "";
-	if (any && g_rt.mode == TOOLS_SNIP_WINDOW) {
-		snprintf(text, sizeof text, "%s  \xC2\xB7  %d \xC3\x97 %d", g_rt.win_title[0]
-			? g_rt.win_title : "Window", a.width, a.height);
-	} else if (g_rt.mode == TOOLS_SNIP_SCREEN) {
-		snprintf(text, sizeof text, "The whole screen  \xC2\xB7  %d \xC3\x97 %d", B.width, B.height);
-	} else if (any) {
+	/* the words: while drawing, its size under it; else what to do, at the top */
+	char text[200];
+	if (cut) {
 		snprintf(text, sizeof text, "%d \xC3\x97 %d", a.width, a.height);
+	} else if (g_rt.film) {
+		snprintf(text, sizeof text, "Record: drag over an area, or click a window or the screen"
+			"  \xC2\xB7  Esc cancels");
 	} else {
-		snprintf(text, sizeof text, g_rt.mode == TOOLS_SNIP_WINDOW
-			? "Point at a window, and click it" : "Drag over what to take");
+		snprintf(text, sizeof text, "Drag over an area, or click a window or the screen"
+			"  \xC2\xB7  Esc cancels");
 	}
-	rt_snip_paint_bar(server);   /* (where the bar lies, for the hint) */
 	int lw, lh;
 	tools_label_size(text, g_rt.pt, &lw, &lh);
-	int lx = any ? a.x + (a.width - lw) / 2 : B.x + (B.width - lw) / 2;
-	/* nothing chosen yet: what to do, under the bar -- one place, never
-	 * under the pointer */
-	int ly = any ? a.y + a.height + (int)(6.0 * g_rt.pt) : g_rt.py + g_rt.ph + (int)(12.0 * g_rt.pt);
-	if (g_rt.mode == TOOLS_SNIP_SCREEN || ly + lh > B.y + B.height) {
-		ly = B.y + B.height - lh - (int)(24.0 * g_rt.pt);
+	int gap = (int)(8.0 * g_rt.pt);
+	int lx = cut ? a.x + (a.width - lw) / 2 : B.x + (B.width - lw) / 2;
+	int ly = cut ? a.y + a.height + gap : B.y + (int)(B.height * 0.1);   /* (under the clock) */
+	if (cut && ly + lh > B.y + B.height - gap) {
+		ly = a.y - lh - gap;   /* no room under it: over it */
+		if (ly < B.y + gap) {
+			ly = a.y + a.height - lh - gap;   /* nor over: inside its foot */
+		}
 	}
-	lx = lx < B.x ? B.x : lx + lw > B.x + B.width ? B.x + B.width - lw : lx;
+	lx = lx < B.x + gap ? B.x + gap : lx + lw > B.x + B.width - gap ? B.x + B.width - gap - lw : lx;
 	struct desk_buf *lb = buf_create(lw, lh);
 	tools_label_draw(lb->cr, text, g_rt.pt);
 	rt_put(&g_rt.label, lb, lx, ly);
 	server_schedule_frames(server);
 }
 
-static void rt_snip_open(struct desk_server *server)
+/* film: the area picked is recorded, not pictured */
+static void rt_snip_open(struct desk_server *server, bool film)
 {
 	if (locked(server) || server->snip_on) {
 		return;
 	}
+	if (film && server->rec) {
+		return;   /* (one recording at a time: the key stops the one going) */
+	}
 	rt_begin(server, RT_SNIP);
-	g_rt.mode = TOOLS_SNIP_REGION;
+	g_rt.film = film;
 	g_rt.have = false;
 	g_rt.drag = 0;
 	g_rt.win_have = false;
 	static const float clear[4] = { 0, 0, 0, 0 };
 	for (int i = 0; i < 4; i++) {
 		g_rt.shade[i] = wlr_scene_rect_create(g_rt.layer, 0, 0, clear);
+	}
+	for (int i = 0; i < 4; i++) {
 		g_rt.edge[i] = wlr_scene_rect_create(g_rt.layer, 0, 0, clear);
 	}
-	tools_snip_handle_size(g_rt.pt, &g_rt.hsize, &g_rt.hinset);
-	for (int i = 0; i < 4; i++) {
-		struct desk_buf *b = buf_create(g_rt.hsize, g_rt.hsize);
-		tools_snip_handle_draw(b->cr, g_rt.pt, i);
-		rt_put(&g_rt.handle[i], b, 0, 0);
-	}
 	cursor_image(server, "crosshair");
+	rt_snip_hover(server);
 	rt_snip_lay(server);
-	wlr_log(WLR_INFO, "tools: the snip");
+	wlr_log(WLR_INFO, "tools: the snip%s", film ? ", to record" : "");
 }
 
 static void rt_notice(const char *text, double after)
@@ -31195,143 +31182,198 @@ static void rt_notice(const char *text, double after)
 	g_rt.notice_due = real_sec() + after;
 }
 
-/* Taken: the overlay gone first (the picture is of the screen, not of
- * it), then the shutter -- the one sound the tools make -- and a slip. */
-static void rt_snip_take(struct desk_server *server, bool film)
+/* The screen flashes where a picture was taken with nothing picked first
+ * (Super+Print, Alt+Print): once it has been taken, so it is not in it. */
+static void rt_flash(struct desk_server *server, struct wlr_box a)
 {
-	struct wlr_box a = rt_snip_area();
-	if (a.width < 4 || a.height < 4) {
+	if (!g_rt.layer || a.width <= 0 || a.height <= 0) {
 		return;
 	}
-	rt_close_now(server);
-	if (film) {
-		if (server->rec || !rec_arm(server, a, 0.0)) {
-			rt_notice("The recording could not be started", 0.05);
-		}
-		server_schedule_frames(server);
-		return;
+	if (!g_rt.flash) {
+		static const float clear[4] = { 0, 0, 0, 0 };
+		g_rt.flash = wlr_scene_rect_create(g_rt.layer, a.width, a.height, clear);
 	}
-	/* what came of it said by desk-screenshot itself, back through the
-	 * control socket (tool taken): the slip says only what is so */
-	char cmd[400];
-	snprintf(cmd, sizeof cmd, "sleep 0.18; r=$(DESK_SCREENSHOT_REPORT=1 desk-screenshot "
-		"--geometry '%d,%d %dx%d' | tail -n 1); desk-ctl tool taken \"${r:-failed}\"",
-		a.x, a.y, a.width, a.height);
-	wlr_log(WLR_INFO, "tools: snip: %s", cmd);
-	spawn(cmd);
-	snd_at(server, DESK_SND_SHUTTER, a.x + a.width * 0.5, 0.7);
+	wlr_scene_rect_set_size(g_rt.flash, a.width, a.height);
+	wlr_scene_node_set_position(&g_rt.flash->node, a.x, a.y);
+	wlr_scene_node_raise_to_top(&g_rt.flash->node);
+	g_rt.flash_at = monotonic_sec();
+	g_rt.flashes++;
 	server_schedule_frames(server);
 }
 
+/* A picture of `a` (layout pixels): desk-screenshot saves it, copies it
+ * and posts the one notice; its line comes back through the control
+ * socket (tool taken). wait: for the snip's dim to have left the screen. */
+static void rt_shot(struct desk_server *server, struct wlr_box a, bool wait, bool flash)
+{
+	if (a.width < 1 || a.height < 1) {
+		return;
+	}
+	g_rt.flash_box = flash ? a : (struct wlr_box){ 0 };
+	/* rr/capture: at the screens' own pixels -- a whole screen by its name
+	 * (grim -o: its mode's size, turned upright), anything else at the
+	 * highest scale of the screens it is on (grim -s), never smaller */
+	char where[160];
+	struct wlr_output *one = NULL;
+	double scale = 1.0;
+	int over = 0;
+	struct desk_output *o;
+	wl_list_for_each(o, &server->outputs, link) {
+		struct wlr_box ob, in;
+		if (!o->wlr_output->enabled) {
+			continue;
+		}
+		wlr_output_layout_get_box(server->output_layout, o->wlr_output, &ob);
+		if (wlr_box_empty(&ob) || !wlr_box_intersection(&in, &a, &ob)) {
+			continue;
+		}
+		over++;
+		scale = fmax(scale, (double)o->wlr_output->scale);
+		if (!memcmp(&ob, &a, sizeof a)) {
+			one = o->wlr_output;
+		}
+	}
+	if (one && over == 1 && strspn(one->name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+			"0123456789-_.") == strlen(one->name)) {
+		snprintf(where, sizeof where, "--output '%s'", one->name);
+	} else {
+		snprintf(where, sizeof where, "--scale %g --geometry '%d,%d %dx%d'", scale, a.x, a.y,
+			a.width, a.height);
+	}
+	char cmd[500];
+	snprintf(cmd, sizeof cmd, "%sr=$(DESK_SCREENSHOT_REPORT=1 desk-screenshot "
+		"%s | tail -n 1); desk-ctl tool taken \"${r:-failed}\"",
+		wait ? "sleep 0.15; " : "", where);
+	wlr_log(WLR_INFO, "tools: snip: %s", cmd);
+	spawn(cmd);
+	if (!server->conf.sound_few) {
+		snd_at(server, DESK_SND_SHUTTER, a.x + a.width * 0.5, 0.7);   /* (sound = all only) */
+	}
+	server_schedule_frames(server);
+}
+
+/* A recording of `a` begun (the film the desk makes itself: the seal and
+ * anything else of the tools over it is drawn apart, never in it). */
+static void rt_record(struct desk_server *server, struct wlr_box a)
+{
+	if (server->rec || !rec_arm(server, a, 0.0)) {
+		rt_notice("The recording could not be started", 0.05);
+	}
+	rt_rec_sync(server);
+	server_schedule_frames(server);
+}
+
+/* Taken: the dim gone first (the picture is of the screen, not of it) */
+static void rt_snip_take(struct desk_server *server)
+{
+	struct wlr_box a = rt_snip_area();
+	bool film = g_rt.film;
+	rt_close_now(server);
+	if (a.width < 4 || a.height < 4) {
+		return;
+	}
+	wlr_log(WLR_INFO, "tools: snip took a %s, %d,%d %dx%d", rt_snip_target(), a.x, a.y,
+		a.width, a.height);
+	if (film) {
+		rt_record(server, a);
+	} else {
+		rt_shot(server, a, true, false);
+	}
+}
+
 /* desk-screenshot's line (tool taken): "saved\tcopied|kept\tFILE" or
- * "failed\tWHY", put on the slip in words -- the folder with home as ~. */
+ * "failed\tWHY". Saved: the flash, if one is owed (the notice is
+ * desk-screenshot's own). Failed: said on a slip, as no notice may come. */
 static void rt_snip_taken(struct desk_server *server, const char *line)
 {
-	char text[160];
+	struct wlr_box fb = g_rt.flash_box;
+	g_rt.flash_box = (struct wlr_box){ 0 };
 	if (!strncmp(line, "saved\t", 6)) {
-		const char *how = line + 6, *file = strchr(how, '\t');
-		bool copied = !strncmp(how, "copied", 6);
-		char dir[120] = "";
-		if (file) {
-			file++;
-			const char *home = getenv("HOME"), *cut = strrchr(file, '/');
-			size_t hl = home ? strlen(home) : 0;
-			int n = cut ? (int)(cut - file) : (int)strlen(file);
-			if (hl > 1 && !strncmp(file, home, hl) && (file[hl] == '/' || file[hl] == '\0')) {
-				snprintf(dir, sizeof dir, "~%.*s", n - (int)hl, file + hl);
-			} else {
-				snprintf(dir, sizeof dir, "%.*s", n, file);
-			}
-		}
-		snprintf(text, sizeof text, "Saved to %s%s", dir[0] ? dir : "Screenshots",
-			copied ? ", and copied" : "");
-	} else {
-		const char *why = strchr(line, '\t');
-		why = why ? why + 1 : "";
-		snprintf(text, sizeof text, "Nothing was taken: %s",
-			!strcmp(why, "nogrim") ? "grim is not installed"
-			: !strcmp(why, "nodir") ? "the Screenshots folder could not be made"
-			: "the screen could not be read");
+		snprintf(g_rt.taken, sizeof g_rt.taken, "%s", line + 6);
+		rt_flash(server, fb);
+		return;
 	}
+	const char *why = strchr(line, '\t');
+	why = why ? why + 1 : "";
+	char text[160];
+	snprintf(text, sizeof text, "Nothing was taken: %s",
+		!strcmp(why, "nogrim") ? "grim is not installed"
+		: !strcmp(why, "nodir") ? "the Screenshots folder could not be made"
+		: "the screen could not be read");
 	rt_notice(text, 0.0);
 	server_schedule_frames(server);
 }
 
-static void rt_snip_mode(struct desk_server *server, int m)
+/* the window with the keys, as the screen shows it (Alt+Print) */
+static bool rt_focused_box(struct desk_server *server, struct wlr_box *out)
 {
-	g_rt.mode = m;
-	g_rt.drag = 0;
-	if (m == TOOLS_SNIP_WINDOW) {
-		rt_snip_hover(server);
+	struct desk_toplevel *v = view_of_surface(server, server->seat->keyboard_state.focused_surface);
+	if (!v || !v->scene_tree || !v->scene_tree->node.enabled || v->outer_w < 2 || v->outer_h < 2) {
+		return false;
 	}
-	cursor_image(server, m == TOOLS_SNIP_REGION ? "crosshair" : "default");
-	rt_snip_lay(server);
+	int lx, ly;
+	wlr_scene_node_coords(&v->scene_tree->node, &lx, &ly);
+	*out = (struct wlr_box){ lx, ly, v->outer_w, v->outer_h };
+	return true;
+}
+
+/* snip screen | window | (an area), record screen | (an area): the binds */
+static void rt_capture(struct desk_server *server, bool film, const char *what)
+{
+	if (locked(server)) {
+		return;
+	}
+	if (film && server->rec) {
+		rec_end(server);   /* the same key stops it */
+		rt_rec_sync(server);
+		return;
+	}
+	if (!what[0]) {
+		rt_snip_open(server, film);
+		return;
+	}
+	if (g_rt.open == RT_SNIP) {
+		rt_close_now(server);
+	}
+	struct wlr_box a;
+	double pt;
+	if (!strcmp(what, "window")) {
+		if (!rt_focused_box(server, &a)) {
+			rt_notice("No window to take: click one, or press Print", 0.0);
+			server_schedule_frames(server);
+			return;
+		}
+	} else {
+		rt_screen(server, &a, &pt);
+	}
+	if (film) {
+		rt_record(server, a);
+	} else {
+		rt_shot(server, a, false, true);
+	}
 }
 
 static void rt_snip_key(struct desk_server *server, xkb_keysym_t sym, uint32_t mods)
 {
+	(void)mods;
 	switch (sym) {
 	case XKB_KEY_Escape:
 		rt_close(server);
 		break;
-	case XKB_KEY_r:
-	case XKB_KEY_R:
-		rt_snip_mode(server, TOOLS_SNIP_REGION);
-		break;
-	case XKB_KEY_w:
-	case XKB_KEY_W:
-		rt_snip_mode(server, TOOLS_SNIP_WINDOW);
-		break;
-	case XKB_KEY_s:
-	case XKB_KEY_S:
-		rt_snip_mode(server, TOOLS_SNIP_SCREEN);
-		break;
-	case XKB_KEY_Tab:
-	case XKB_KEY_ISO_Left_Tab:
-		rt_snip_mode(server, (g_rt.mode + ((mods & WLR_MODIFIER_SHIFT)
-			|| sym == XKB_KEY_ISO_Left_Tab ? TOOLS_SNIP_N - 1 : 1)) % TOOLS_SNIP_N);
-		break;
 	case XKB_KEY_Return:
 	case XKB_KEY_KP_Enter:
 	case XKB_KEY_space:
-		if (g_rt.mode == TOOLS_SNIP_WINDOW && !g_rt.win_have) {
-			/* nothing pointed at: the window with the keys */
-			struct desk_toplevel *v = view_of_surface(server,
-				server->seat->keyboard_state.focused_surface);
-			if (v && v->scene_tree && v->outer_w > 1) {
-				int lx, ly;
-				wlr_scene_node_coords(&v->scene_tree->node, &lx, &ly);
-				g_rt.win = (struct wlr_box){ lx, ly, v->outer_w, v->outer_h };
-				g_rt.win_have = true;
-			}
-		}
-		rt_snip_take(server, (mods & WLR_MODIFIER_SHIFT) != 0);
+		/* what is edged: the window under the pointer, or the screen */
+		g_rt.drag = 0;
+		rt_snip_take(server);
 		break;
 	default:
 		break;
 	}
 }
 
-static int rt_snip_corner(struct desk_server *server)
-{
-	struct wlr_box a = rt_snip_area();
-	if (!g_rt.have || a.width <= 0) {
-		return -1;
-	}
-	double cx[4] = { a.x, a.x + a.width, a.x + a.width, a.x };
-	double cy[4] = { a.y, a.y, a.y + a.height, a.y + a.height };
-	double r = 16.0 * g_rt.pt;
-	for (int i = 0; i < 4; i++) {
-		if (fabs(server->cursor->x - cx[i]) <= r && fabs(server->cursor->y - cy[i]) <= r) {
-			return i;
-		}
-	}
-	return -1;
-}
-
 static void rt_snip_press(struct desk_server *server, uint32_t button)
 {
-	double x = server->cursor->x, y = server->cursor->y;
 	if (button == BTN_RIGHT) {
 		rt_close(server);
 		return;
@@ -31339,84 +31381,47 @@ static void rt_snip_press(struct desk_server *server, uint32_t button)
 	if (button != BTN_LEFT) {
 		return;
 	}
-	int hit = tools_snip_bar_hit(g_rt.pt, x - g_rt.px, y - g_rt.py);
-	if (hit >= 0 && hit < TOOLS_SNIP_N) {
-		rt_snip_mode(server, hit);
-		return;
-	}
-	if (hit == TOOLS_SNIP_HIT_TAKE || hit == TOOLS_SNIP_HIT_RECORD) {
-		rt_snip_take(server, hit == TOOLS_SNIP_HIT_RECORD);
-		return;
-	}
-	if (g_rt.mode != TOOLS_SNIP_REGION) {
-		if (g_rt.mode == TOOLS_SNIP_WINDOW) {
-			rt_snip_hover(server);
-		}
-		rt_snip_take(server, false);
-		return;
-	}
-	int c = rt_snip_corner(server);
-	struct wlr_box a = rt_snip_area();
-	if (c >= 0) {
-		/* the corner taken hold of; the one across from it stays */
-		double ox = c == 0 || c == 3 ? a.x + a.width : a.x;
-		double oy = c < 2 ? a.y + a.height : a.y;
-		g_rt.sx0 = ox;
-		g_rt.sy0 = oy;
-		g_rt.sx1 = x;
-		g_rt.sy1 = y;
-		g_rt.drag = 3 + c;
-	} else if (g_rt.have && wlr_box_contains_point(&a, x, y)) {
-		g_rt.drag = 2;
-		g_rt.gx = x;
-		g_rt.gy = y;
-	} else {
-		g_rt.sx0 = g_rt.sx1 = x;
-		g_rt.sy0 = g_rt.sy1 = y;
-		g_rt.have = false;
-		g_rt.drag = 1;
-	}
+	struct wlr_box B = g_rt.box;
+	g_rt.sx0 = g_rt.sx1 = clampf_d(server->cursor->x, B.x, B.x + B.width);
+	g_rt.sy0 = g_rt.sy1 = clampf_d(server->cursor->y, B.y, B.y + B.height);
+	g_rt.have = false;
+	g_rt.drag = 1;
 	rt_snip_lay(server);
+}
+
+/* let go: what was drawn, or -- no more than a click -- what was edged */
+static void rt_snip_release(struct desk_server *server)
+{
+	if (g_rt.drag != 1) {
+		return;
+	}
+	if (!g_rt.have) {
+		g_rt.drag = 0;
+		rt_snip_hover(server);
+	}
+	rt_snip_take(server);
 }
 
 static void rt_snip_motion(struct desk_server *server)
 {
 	double x = server->cursor->x, y = server->cursor->y;
-	struct wlr_box B = g_rt.box;
-	x = clampf_d(x, B.x, B.x + B.width);
-	y = clampf_d(y, B.y, B.y + B.height);
-	if (g_rt.mode == TOOLS_SNIP_WINDOW) {
-		struct wlr_box was = g_rt.win;
-		bool had = g_rt.win_have;
-		rt_snip_hover(server);
-		if (had != g_rt.win_have || memcmp(&was, &g_rt.win, sizeof was)) {
-			rt_snip_lay(server);
-		}
+	if (g_rt.drag == 1) {
+		struct wlr_box B = g_rt.box;
+		g_rt.sx1 = clampf_d(x, B.x, B.x + B.width);
+		g_rt.sy1 = clampf_d(y, B.y, B.y + B.height);
+		g_rt.have = fabs(g_rt.sx1 - g_rt.sx0) >= 4 && fabs(g_rt.sy1 - g_rt.sy0) >= 4;
+		rt_snip_lay(server);
 		return;
 	}
-	if (g_rt.drag == 1 || g_rt.drag >= 3) {
-		g_rt.sx1 = x;
-		g_rt.sy1 = y;
-		g_rt.have = g_rt.drag >= 3 || (fabs(g_rt.sx1 - g_rt.sx0) >= 4 && fabs(g_rt.sy1 - g_rt.sy0) >= 4);
+	/* onto another screen: the dim goes with the pointer */
+	struct wlr_box was_box = g_rt.box;
+	rt_screen(server, &g_rt.box, &g_rt.pt);
+	struct wlr_box was = g_rt.win;
+	bool had = g_rt.win_have;
+	rt_snip_hover(server);
+	if (had != g_rt.win_have || memcmp(&was, &g_rt.win, sizeof was)
+		|| memcmp(&was_box, &g_rt.box, sizeof was_box)) {
 		rt_snip_lay(server);
-	} else if (g_rt.drag == 2) {
-		double dx = x - g_rt.gx, dy = y - g_rt.gy;
-		double lx = fmin(g_rt.sx0, g_rt.sx1), ly = fmin(g_rt.sy0, g_rt.sy1);
-		double w = fabs(g_rt.sx1 - g_rt.sx0), h = fabs(g_rt.sy1 - g_rt.sy0);
-		dx = clampf_d(dx, B.x - lx, B.x + B.width - (lx + w));
-		dy = clampf_d(dy, B.y - ly, B.y + B.height - (ly + h));
-		g_rt.sx0 = lx + dx;
-		g_rt.sy0 = ly + dy;
-		g_rt.sx1 = g_rt.sx0 + w;
-		g_rt.sy1 = g_rt.sy0 + h;
-		g_rt.gx += dx;
-		g_rt.gy += dy;
-		rt_snip_lay(server);
-	} else if (g_rt.mode == TOOLS_SNIP_REGION) {
-		int c = rt_snip_corner(server);
-		struct wlr_box a = rt_snip_area();
-		cursor_image(server, c == 0 || c == 2 ? "nwse-resize" : c == 1 || c == 3 ? "nesw-resize"
-			: g_rt.have && wlr_box_contains_point(&a, x, y) ? "move" : "crosshair");
 	}
 }
 
@@ -31601,6 +31606,19 @@ static void rt_tick(struct desk_server *server)
 		rt_close_now(server);
 	}
 	rt_rec_sync(server);
+	if (g_rt.flash) {
+		/* rr/capture: washi-white, a quarter of a second, gone by its opacity */
+		double t = (now - g_rt.flash_at) / 0.28;
+		if (t >= 1.0) {
+			rt_rect_free(&g_rt.flash);
+		} else {
+			const double *c = desk_palette()->washi;
+			double k = 0.42 * (1.0 - tools_ease_out(t));
+			float col[4] = { (float)(c[0] * k), (float)(c[1] * k), (float)(c[2] * k), (float)k };
+			wlr_scene_rect_set_color(g_rt.flash, col);
+			more = true;
+		}
+	}
 	if (g_rt.rec) {
 		double k = tools_ease_out((now - g_rt.rec_at) / TOOLS_IN_S);
 		wlr_scene_buffer_set_opacity(g_rt.rec, (float)k);
@@ -31672,13 +31690,10 @@ static void rt_tick(struct desk_server *server)
 			wlr_scene_buffer_set_opacity(g_rt.label, (float)a);
 		}
 		for (int i = 0; i < 4; i++) {
-			if (g_rt.handle[i]) {
-				wlr_scene_buffer_set_opacity(g_rt.handle[i], (float)a);
-			}
 			if (g_rt.shade[i]) {
 				const double *c = desk_palette()->shade;
-				float col[4] = { (float)(c[0] * 0.5 * a), (float)(c[1] * 0.5 * a),
-					(float)(c[2] * 0.5 * a), (float)(0.5 * a) };
+				double k = RT_SNIP_DIM * a;
+				float col[4] = { (float)(c[0] * k), (float)(c[1] * k), (float)(c[2] * k), (float)k };
 				wlr_scene_rect_set_color(g_rt.shade[i], col);
 			}
 			if (g_rt.edge[i]) {
@@ -31800,10 +31815,8 @@ static bool rt_button(struct desk_server *server, uint32_t button, bool down)
 {
 	if (g_rt.eat_button == button && !down) {
 		g_rt.eat_button = 0;
-		if (g_rt.open == RT_SNIP && g_rt.drag) {
-			g_rt.drag = 0;
-			g_rt.have = rt_snip_ready();
-			rt_snip_lay(server);
+		if (g_rt.open == RT_SNIP && g_rt.drag == 1 && g_rt.closing_at <= 0.0) {
+			rt_snip_release(server);   /* rr/capture: taken as it is let go */
 		}
 		return true;
 	}
@@ -31879,7 +31892,6 @@ static void tools_palette_changed(struct desk_server *server)
 		rt_keys_paint(server);
 		break;
 	case RT_SNIP:
-		rt_snip_paint_bar(server);
 		rt_snip_lay(server);
 		break;
 	default:
@@ -31894,6 +31906,9 @@ static void tools_palette_changed(struct desk_server *server)
 		rt_rec_sync(server);
 	}
 }
+
+static bool tile_do(struct desk_server *server, const struct tile_action *a, char *why,
+	size_t whyn);
 
 static void ctl_tool(struct desk_server *server, const char *arg, FILE *f)
 {
@@ -31912,7 +31927,36 @@ static void ctl_tool(struct desk_server *server, const char *arg, FILE *f)
 			rt_keys_open(server);
 		}
 	} else if (!strcmp(verb, "snip")) {
-		rt_snip_open(server);
+		/* rr/capture: snip [record | screen | window | record screen] */
+		bool film = !strncmp(rest, "record", 6);
+		const char *what = film ? rest + 6 : rest;
+		while (*what == ' ') {
+			what++;
+		}
+		if (*what && strcmp(what, "screen") && (film || strcmp(what, "window"))) {
+			fprintf(f, "error: snip [record] [screen], or snip window\n");
+			return;
+		}
+		rt_capture(server, film, what);
+	} else if (!strcmp(verb, "press")) {
+		/* rr/capture, for tests: a key as shell.conf's binds take it (the
+		 * bind's action done, as the key would), "SUPER+SHIFT+S", "Print" */
+		uint32_t mods, sym;
+		char why[120] = "";
+		if (!tile_combo_parse(rest, &mods, &sym, why, sizeof why)) {
+			fprintf(f, "error: %s\n", why);
+			return;
+		}
+		const struct tile_bind *b = tile_bind_find(&server->conf.tile, mods, &sym, 1);
+		if (!b) {
+			fprintf(f, "error: nothing is bound to %s\n", rest);
+			return;
+		}
+		why[0] = '\0';
+		if (!tile_do(server, &b->action, why, sizeof why) && why[0]) {
+			fprintf(f, "error: %s\n", why);
+			return;
+		}
 	} else if (!strcmp(verb, "switcher")) {
 		/* Alt+Tab, held: spread at once */
 		switcher_step(server, 1);
@@ -32021,11 +32065,13 @@ static void ctl_tool(struct desk_server *server, const char *arg, FILE *f)
 			fputs("]", f);
 		}
 		if (g_rt.open == RT_SNIP) {
-			static const char *const MODE[] = { "region", "window", "screen" };
 			struct wlr_box a = rt_snip_area();
-			fprintf(f, ",\"mode\":\"%s\",\"area\":[%d,%d,%d,%d]", MODE[g_rt.mode], a.x, a.y,
-				a.width, a.height);
+			fprintf(f, ",\"mode\":\"%s\",\"target\":\"%s\",\"area\":[%d,%d,%d,%d]",
+				g_rt.film ? "record" : "picture", rt_snip_target(), a.x, a.y, a.width, a.height);
 		}
+		fprintf(f, ",\"flash\":%s,\"flashes\":%u,\"taken\":", g_rt.flash ? "true" : "false",
+			g_rt.flashes);
+		json_str(f, g_rt.taken);
 		fprintf(f, ",\"osd\":%s,\"recording\":%s,\"rec_seal\":%s,\"switcher\":%d,\"notice\":",
 			g_rt.osd_on ? "true" : "false", server->rec ? "true" : "false",
 			g_rt.rec ? "true" : "false", server->sw_shown ? server->sw_n : 0);
@@ -32041,7 +32087,7 @@ static void ctl_tool(struct desk_server *server, const char *arg, FILE *f)
 		return;
 	} else {
 		fprintf(f, "error: tool power|keys|snip|switcher|close|key NAME|type TEXT|"
-			"osd volume|brightness|layout [+1|-1|mute]|record [stop]|taken LINE|state\n");
+			"osd volume|brightness|layout [+1|-1|mute]|record [stop]|taken LINE|press KEYS|state\n");
 		return;
 	}
 	fprintf(f, "ok\n");
@@ -32215,9 +32261,18 @@ static bool tile_do_act(struct desk_server *server, const struct tile_action *a,
 		return true;
 	case TILE_ACT_SNIP:
 		if (rt_ours()) {
-			rt_snip_open(server);   /* Red Ronin: the washi snip (the study's tools) */
+			rt_capture(server, false, a->cmd);   /* rr/capture: Windows 11's snip */
 		} else {
 			snip_begin(server, false);
+		}
+		return true;
+	case TILE_ACT_RECORD:   /* rr/capture */
+		if (rt_ours()) {
+			rt_capture(server, true, a->cmd);
+		} else if (server->rec) {
+			rec_end(server);
+		} else {
+			snip_begin(server, true);
 		}
 		return true;
 	case TILE_ACT_CLIPBOARD:
@@ -32770,6 +32825,19 @@ static void ctl_query(struct desk_server *server, FILE *f)
 	struct desk_output *so;
 	wl_list_for_each(so, &server->outputs, link) {
 		fprintf(f, "%s{\"name\":\"%s\",\"ws\":%d}", sfirst ? "" : ",", so->wlr_output->name, so->ws);
+		sfirst = false;
+	}
+	/* rr/capture: each screen's own pixels -- its mode, and as it stands
+	 * (turned: uw x uh), and its scale (flat, beside "screens", whose
+	 * readers take it to its first ']') */
+	fputs("],\"screen_px\":[", f);
+	sfirst = true;
+	wl_list_for_each(so, &server->outputs, link) {
+		int tw = 0, th = 0;
+		wlr_output_transformed_resolution(so->wlr_output, &tw, &th);
+		fprintf(f, "%s{\"name\":\"%s\",\"w\":%d,\"h\":%d,\"uw\":%d,\"uh\":%d,\"scale\":%g}",
+			sfirst ? "" : ",", so->wlr_output->name, so->wlr_output->width,
+			so->wlr_output->height, tw, th, (double)so->wlr_output->scale);
 		sfirst = false;
 	}
 	fputs("],\"windows\":[", f);
@@ -36243,7 +36311,8 @@ static void show_midnight_check(struct desk_server *server)
 #define SNIP_VIEW_FOOT 76.0 /* and under it, where its display is */
 #define SNIP_TAPE_S 0.62    /* a tape brought up and pushed into its slot, or out and away */
 #define SNIP_FLASH_S 0.45   /* the flash going off and dying away */
-#define REC_FPS 30.0        /* the film's frames: read no more often than this a second */
+#define REC_FPS 60.0        /* the film's frames: read no more often than this a second
+                            * (rr/capture: 60, as the screens give them) */
 #define REC_READY_S 0.25    /* desk-record started at least this long before the film begins */
 
 static void desk_constraint_refresh(struct desk_server *server);
@@ -37838,7 +37907,7 @@ static bool rec_arm(struct desk_server *server, struct wlr_box a, double after)
 	clock_gettime(CLOCK_REALTIME, &wall);
 	double t0 = (double)wall.tv_sec + (double)wall.tv_nsec / 1e9 + wait;
 	server->rec = desk_rec_start(src.width, src.height, t0, wo->transform,
-		desk_lang_code(desk_lang_get()), false);
+		desk_lang_code(desk_lang_get()), !server->conf.capture_audio);   /* rr/capture: silent unless asked */
 	if (!server->rec) {
 		wlr_log(WLR_ERROR, "print: the film could not be begun");
 		return false;
@@ -39272,7 +39341,9 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 	 * screen, Alt+Print of the window in front, whatever is in your hand;
 	 * Shift+Print puts a tape in the camera, for a film; and a film being
 	 * made, any of them stops it */
-	if (!asked && (sym0 == XKB_KEY_Print || sym0 == XKB_KEY_Sys_Req)) {
+	/* (rr/capture: Red Ronin's Print is shell.conf's, as Windows 11 has it --
+	 * the snip, Super+Print the screen, Alt+Print the window -- bound) */
+	if (!asked && !rt_ours() && (sym0 == XKB_KEY_Print || sym0 == XKB_KEY_Sys_Req)) {
 		/* (with Alt held, most keymaps call the key SysRq) */
 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 			if (server->rec) {
@@ -39281,8 +39352,6 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
 				screenshot_take(server, true);
 			} else if (modifiers & WLR_MODIFIER_CTRL) {
 				screenshot_take(server, false);
-			} else if (rt_ours() && !(modifiers & WLR_MODIFIER_SHIFT)) {
-				rt_snip_open(server);   /* Red Ronin: the washi snip; Shift+Print, the camera's film */
 			} else {
 				snip_begin(server, (modifiers & WLR_MODIFIER_SHIFT) != 0);
 			}

@@ -526,6 +526,7 @@ static const char *const ACT_NAMES[TILE_ACT_COUNT] = {
 	[TILE_ACT_RESTORE_LAST] = "restorelast",
 	[TILE_ACT_SWAP_NEXT] = "swapnext",
 	[TILE_ACT_BRING_WS] = "bringworkspace",
+	[TILE_ACT_RECORD] = "record",   /* rr/capture */
 };
 
 /* rr/tiling: the master's side by name (orientation, layoutmsg orientationX) */
@@ -905,6 +906,22 @@ bool tile_action_parse(const char *s, struct tile_action *out, char *err, size_t
 			}
 		}
 		snprintf(out->cmd, sizeof out->cmd, "%s", arg);
+		return true;
+	case TILE_ACT_SNIP:     /* rr/capture: nothing (an area picked), screen, window */
+	case TILE_ACT_RECORD:   /* rr/capture: nothing (an area picked), screen */
+	{
+		const char *w = !strcasecmp(arg, "region") || !strcasecmp(arg, "area") ? "" : arg;
+		if (w[0] && strcasecmp(w, "screen")
+			&& (out->act == TILE_ACT_RECORD || strcasecmp(w, "window"))) {
+			say(err, errn, out->act == TILE_ACT_SNIP ? "snip is nothing, screen or window, not \"%s\""
+				: "record is nothing or screen, not \"%s\"", w);
+			return false;
+		}
+		snprintf(out->cmd, sizeof out->cmd, "%s", w);
+	}
+		for (char *c = out->cmd; *c; c++) {
+			*c = (char)tolower((unsigned char)*c);
+		}
 		return true;
 	case TILE_ACT_WORKSTATION:   /* rr/workstation: toggle (nothing), enter, leave */
 		if (arg[0] && strcmp(arg, "toggle") && strcmp(arg, "enter") && strcmp(arg, "leave")) {
@@ -1692,6 +1709,8 @@ void tile_bind_format(const struct tile_bind *b, char *out, size_t n)
 	case TILE_ACT_SOUND:
 	case TILE_ACT_CABINET:
 	case TILE_ACT_SETTINGS:   /* rr/settings */
+	case TILE_ACT_SNIP:       /* rr/capture */
+	case TILE_ACT_RECORD:
 		snprintf(act, sizeof act, "%s%s%s", ACT_NAMES[a->act], a->cmd[0] ? " " : "", a->cmd);
 		break;
 	case TILE_ACT_FOCUS:
@@ -1875,7 +1894,16 @@ void tile_binds_redronin(struct tile_conf *c)
 		{ "SUPER+SHIFT+Escape", "logout" },
 		{ "SUPER+N", "post" },
 		{ "SUPER+C", "console" },
+		/* rr/capture: Windows 11's keys -- Print and Win+Shift+S an area (or a
+		 * window, or the screen, clicked), Win+Print the screen and Alt+Print
+		 * the window at once; Win+Shift+R records an area, Win+Alt+R the
+		 * screen (the same key again stops it) */
 		{ "SUPER+SHIFT+S", "snip" },
+		{ "Print", "snip" },
+		{ "SUPER+Print", "snip screen" },
+		{ "ALT+Print", "snip window" },
+		{ "SUPER+SHIFT+R", "record" },
+		{ "SUPER+ALT+R", "record screen" },
 		/* the screens: to the one that way, or the front sheet sent there */
 		{ "SUPER+ALT+Left", "focusscreen left" },
 		{ "SUPER+ALT+Right", "focusscreen right" },
@@ -1885,7 +1913,7 @@ void tile_binds_redronin(struct tile_conf *c)
 		{ "SUPER+CTRL+SHIFT+Right", "movetoscreen right" },
 		{ "SUPER+CTRL+SHIFT+Up", "movetoscreen up" },
 		{ "SUPER+CTRL+SHIFT+Down", "movetoscreen down" },
-		{ "SUPER+SHIFT+R", "reload" },
+		{ "SUPER+CTRL+SHIFT+R", "reload" },   /* (rr/capture: Super+Shift+R records) */
 		/* rr/tiling: the scratchpad, groups, pseudotiling, the centred master */
 		{ "SUPER+S", "togglespecial" },
 		{ "SUPER+ALT+S", "movetoworkspacesilent special" },

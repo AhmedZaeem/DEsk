@@ -25,7 +25,7 @@ works in either look.
 | Tool | Before | Now |
 | --- | --- | --- |
 | Power menu (Super+Esc) | `desk-power-menu`: a fuzzel dmenu list of five words, one keypress from power off | A drawn lacquer tray of five washi slips. Power off, restart and log out are confirmed by stamping a hanko |
-| Snip (Print, Super+Shift+S) | DEsk's camera: a skeuomorphic camera body at the foot of the screen, region-only until you find its dial | A washi slip with Region, Window and Screen choices, ink-edged crop corners, and the size printed beside the crop. Take or Record |
+| Snip (Print, Super+Shift+S; Super+Shift+R to record) | DEsk's camera: a skeuomorphic camera body at the foot of the screen, region-only until you find its dial | Windows 11's: the screen dims a little; drag an area, or click a window or the screen. Taken as you let go, saved and copied |
 | Recording | The camera's film counter, and nothing else on other screens | A lit vermilion seal (録) with the running time and a Stop control, in the lower right of the recorded screen, above every window |
 | Volume, brightness, layout | No on-screen answer. Only the clock's readout changed | A quiet washi slip at the foot of the screen with a ruled level, the value as a number and a muted state |
 | Switcher (Alt+Tab) | Sheets spread out, each tagged with an icon and the program's name only | The same spread, each sheet with a washi slip: the window's title, the program under it, and a 今 seal on the window you came from |
@@ -135,31 +135,40 @@ is the same press (a double click, or a key that bounced): it does nothing,
 and the slip stays armed. Moving away disarms the slip. Once the stamp is
 down, nothing can take it back.
 
-### Snip (Print, Super+Shift+S, `desk-ctl do snip`)
+### Snip (rr/capture: Windows 11's keys)
 
-A washi bar at the top of the screen offers Region (R), Window (W) and
-Screen (S), each with its key in brass and an underline on the current
-choice. Then Take (Enter, washi on sumi) and Record (Shift+Enter, a
-vermilion outline). Around the choice, the screen is shaded. The crop has
-a 1-pt sumi edge and four L-shaped washi corners edged in ink, which you
-drag to adjust. Dragging inside moves the crop. Its size, or the window's
-title, sits on a small slip beside it. Take copies to the clipboard and
-saves to Pictures/Screenshots. The slip that follows reports what
-`desk-screenshot` actually did, not what it was asked to do. It reads back
-one line through `desk-ctl tool taken`: *Saved to ~/Pictures/Screenshots,
-and copied* (the real folder, with `~` for home, and "and copied" only
-when wl-copy exists), or *Nothing was taken: grim is not installed / the
-Screenshots folder could not be made / the screen could not be read*. In
-this mode desk-screenshot sends no letter of its own, so the result is
-reported once. The shutter is the only sound. Escape cancels. Shift+Print still opens
-DEsk's camera.
+| Keys | What happens |
+| --- | --- |
+| Print, Super+Shift+S (`snip`) | The screen dims a little. Drag an area, or click a window (the one under the pointer is edged) or, over no window, the screen. Taken as you let go. Enter takes what is edged; Esc or a right click cancels |
+| Super+Print (`snip screen`) | The whole screen under the pointer, at once; the screen flashes |
+| Alt+Print (`snip window`) | The window in front, at once; it flashes |
+| Super+Shift+R (`record`) | The same dim, to record: the area, window or screen picked starts recording at once |
+| Super+Alt+R (`record screen`) | The whole screen under the pointer starts recording at once |
+| the same record key again, or a click on the seal | The recording stops |
+
+A picture is saved as *Screenshot YYYY-MM-DD HHMMSS.png* in
+`$XDG_PICTURES_DIR/Screenshots` (else `~/Pictures/Screenshots`) and copied
+to the clipboard as image/png (`desk-screenshot`: grim, wl-copy). A
+recording is saved as *Screen Recording YYYY-MM-DD HHMMSS.mp4* in
+`$XDG_VIDEOS_DIR/Screen Recordings` (else `~/Videos/Screen Recordings`) by
+`desk-record` (the desk's own frames, through ffmpeg). Each ends in one
+notification, *Screenshot saved · copied* or *Recording saved*, with the
+file's name: clicking it (Open) opens the file, Show in folder its folder.
+A recording has no sound unless `capture_audio = yes` in shell.conf (then
+the desk's sound, the default sink's monitor). Nothing is heard unless
+`sound = all` (the shutter). If nothing could be taken, a slip says why:
+*grim is not installed / the Screenshots folder could not be made / the
+screen could not be read*. These are binds (`bind_defaults = redronin`), so
+your own `bind = Print ...` wins. In DEsk's own look (`ui_style = desk`),
+Print is still DEsk's camera.
 
 ### Recording seal (`desk-ctl tool record`)
 
 While the screen is recorded, a washi slip sits in the lower right of the
 recorded screen. It carries a lit vermilion 録 seal, the word Recording,
-the running time and **Stop**. Clicking anywhere on it stops the
-recording, and Print stops it too. The seal sits above every window,
+the running time and **Stop** over the key that stops it (Super+Shift+R).
+Clicking anywhere on it stops the recording, and so does the record key
+that began it. The seal sits above every window,
 fullscreen ones included, so it never disappears during a recording. The
 only thing that covers it is the lock screen.
 
@@ -210,8 +219,9 @@ A hanging scroll on two dark rollers, laid out in columns. The title reads
 *Keys* with a 鍵 seal, and a ruled search line has a count of binds. The
 binds come from the same source as `desk-ctl binds`, the binds in force
 from shell.conf and the defaults, plus the desk's own keys as they are in
-force: Alt+Tab where no bind has it, Print (which the desk takes before any
-bind, so a bind of Print is left out: it never runs), and Super+/ itself.
+force: Alt+Tab where no bind has it, and Super+/ itself. (In DEsk's own
+look the desk takes Print before any bind, so a bind of Print is left out
+there: it never runs. In Red Ronin's, Print is an ordinary bind.)
 In Red Ronin's look Super+/ opens the scroll wherever no bind has the key.
 Each bind is described in words (*Move window right*, *Super + Shift +
 L*) under its group's kanji: 窓 Windows, 並 Tiling, 段 Workspaces, 面

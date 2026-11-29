@@ -55,8 +55,8 @@ These decide most questions about where code goes and what it does.
 | `desk-gputest` | `src/gputest.c` | Checks the GPU path. `desk-gputest --room` traces every sheet on the GPU and the CPU and compares them. |
 | `desk-ctl` | `scripts/desk-ctl` (sh) | `reset` and `logout` for a stuck desk, from a terminal or another VT. |
 | `desk-window` | `scripts/desk-window` (sh) | Runs DEsk as a window inside the current session. |
-| `desk-screenshot` | `scripts/desk-screenshot` (sh) | Print / Alt+Print: grim, a file in Pictures, and a letter. |
-| `desk-record` | `scripts/desk-record` (sh) | Print with a tape in the camera: the desk's frames (on its stdin) and the speakers' sound made into a film by ffmpeg, an .mp4 in Videos/Screencasts, and a letter. |
+| `desk-screenshot` | `scripts/desk-screenshot` (sh) | Print / Alt+Print (Red Ronin: the snip, Super+Print, Alt+Print): grim, "Screenshot YYYY-MM-DD HHMMSS.png" in Pictures/Screenshots, wl-copy, and a letter whose click opens it. |
+| `desk-record` | `scripts/desk-record` (sh) | Print with a tape in the camera: the desk's frames (on its stdin) and the speakers' sound made into a film by ffmpeg, an .mp4 in Videos/Screen Recordings (Red Ronin: Super+Shift+R, Super+Alt+R; sound only with `capture_audio = yes`), and a letter. |
 
 ### How a session starts
 

@@ -20,7 +20,7 @@ depends=(wayland libxkbcommon libinput cairo pango gtk3 pixman fontconfig freety
 	libglvnd mesa systemd-libs libpulse pam libxcb xcb-util-wm seatd libdisplay-info hwdata
 	libx11 xcb-util-renderutil xorg-xwayland dbus xdg-desktop-portal xdg-desktop-portal-gtk
 	xdg-desktop-portal-wlr zenity wireplumber noto-fonts noto-fonts-cjk noto-fonts-emoji
-	gsfonts grim ffmpeg slurp wl-clipboard libnotify xdg-user-dirs xdg-utils librsvg curl)
+	gsfonts grim ffmpeg wl-clipboard libnotify xdg-user-dirs xdg-utils librsvg curl)
 makedepends=(meson ninja pkgconf python python-cairo wayland-protocols glslang)
 optdepends=('fuzzel: the launcher on Super+D and a lone Super tap, and the power menu'
 	'kitty: the terminal Red Ronin binds'

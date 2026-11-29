@@ -359,8 +359,11 @@ yours always win. The set matches `~/.config/hypr/ronin-binds.lua`:
 | Super+P, Super+Alt+C, Super+M | pin to every stack, centre, fold |
 | Super+Alt+V, Super+N, Super+C | clipboard, post box, Control Panel |
 | Super+Shift+N, Super+Alt+N | a new note (tanzaku); the last thrown away back |
-| Super+Shift+S, Super+Ctrl+Escape, Super+Escape | snip, lock, log out |
-| Super+Shift+R | read shell.conf again |
+| Print, Super+Shift+S | screenshot: drag an area, or click a window or the screen (Esc cancels); saved to Pictures/Screenshots and copied |
+| Super+Print, Alt+Print | screenshot of the whole screen under the pointer / of the window in front, at once |
+| Super+Shift+R, Super+Alt+R | record an area, window or screen picked the same way / the whole screen at once; the same key (or a click on the seal) stops it; saved to Videos/Screen Recordings |
+| Super+Ctrl+Escape, Super+Escape | lock, log out |
+| Super+Ctrl+Shift+R | read shell.conf again |
 | Super+S, Super+Alt+S | let the scratchpad down / draw it up; send a sheet to it |
 | Super+G, Super+] / Super+[ | make a group / undo it; the next / previous sheet of the group |
 | Super+Shift+P (or Super+U, as in Hyprland), Super+Ctrl+C | pseudotile; the centred master layout |
@@ -391,7 +394,7 @@ and Super+Ctrl+H and L still go between stacks.
 `cycle next|prev`, `workspace 1-10|next|prev|previous|special`,
 `movetoworkspace N|special`, `movetoworkspacesilent N|special`, `bringworkspace N`, `terminal`, `browser`,
 `files`, `editor`, `drawer`, `shelf`, `console`, `post`, `lock`,
-`logout`, `snip`, `clipboard`, `switcher`, `reload`, `window` (the shoji
+`logout`, `snip [screen|window]`, `record [screen]`, `clipboard`, `switcher`, `reload`, `window` (the shoji
 window behind the desk, open or shut), `lightning`, `sound NAME` (a sound
 heard by its name: a chime such as `furin` or `kane`, `notification` for the
 one chosen, or one of the storm's, such as `rain-roof` or `thunder-near`),

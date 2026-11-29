@@ -522,9 +522,13 @@ static const struct setting SETTINGS[] = {
 	{ S_CHOICE, "@mic", "Microphone level", NULL, VOLUME_WORDS, NULL, 0, NULL },
 	{ S_SECTION, NULL, "THE DESK'S SOUNDS", NULL, NULL, NULL, 0, NULL },
 	{ S_CHOICE, "sound", "Sounds", "Few: only what tells you something -- a chime, the lock, "
-		"a refusal, the shutter, the storm through the open shoji. All: the paper, the drawer, "
+		"a refusal, the storm through the open shoji. All: the shutter, the paper, the drawer, "
 		"the keys and switches too. Quiet: all of them, softly.", SOUND_WORDS, SOUND_VALS, 2,
 		NULL },
+	/* rr/capture */
+	{ S_CHECK, "capture_audio", "Record the desk's sound with the screen",
+		"What the speakers play, in a screen recording (Super+Shift+R, Super+Alt+R). Off: "
+		"recordings are silent.", NULL, NULL, 0, NULL },
 	/* Red Ronin sound */
 	{ S_CHOICE, "notification_sound", "Chime for a letter",
 		"Rung as it lands in the box, when a letter is heard arriving: a wind chime of glass or "
@@ -1558,6 +1562,7 @@ static bool conf_write(const char *path, const char *key, const char *value)
 			"#   take_sheet = yes | no              ALL APPS carries the sheet down\n"
 			"#   sound = few | all | quiet | off    few: only the sounds that tell something\n"
 			"#   letter_sound = yes | no            a letter heard arriving\n"
+			"#   capture_audio = yes | no           a screen recording has the desk's sound\n"
 			"#   notification_sound = furin | rin | shishi | koto | mokugyo | kane | shakuhachi | none\n"
 			"#   rain_sound = mixed | drizzle | steady | downpour | roof | bamboo\n"
 			"#   app.terminal = auto | <desktop id> the drawer's terminal, and Super+Enter's";

@@ -7,12 +7,15 @@
 # speakers play, from the sound server), the two measured from the same
 # moment, T0 (wall clock, seconds), so that they keep together. The screen
 # turned round (N, a wl_output_transform), the frames are turned back.
-# Made first into a hidden Matroska file in Videos/Screencasts -- a film
-# however it ends -- and when the frames stop coming, made into an .mp4
-# there; a letter in the post box saying where it went (notify-send), in
-# the desk's language (LL), else the locale's. DESK_RECORD_SOUND names the
-# sound to record instead (one of the sound server's sources), or is off;
-# DESK_RECORD_DIR, where the films go instead.
+# Made first into a hidden Matroska file in $XDG_VIDEOS_DIR/Screen
+# Recordings (else Videos/Screen Recordings) -- a film however it ends --
+# and when the frames stop coming, made into "Screen Recording YYYY-MM-DD
+# HHMMSS.mp4" there (rr/capture: Windows 11's names); one letter in the
+# post box, "Recording saved" and the file's name, whose Open (or Show in
+# folder) opens it (xdg-open), in the desk's language (LL), else the
+# locale's. --mute (the desk's capture_audio = no, its default): no sound.
+# DESK_RECORD_SOUND names the sound to record instead (one of the sound
+# server's sources), or is off; DESK_RECORD_DIR, where the films go instead.
 set -u
 size=""
 start=""
@@ -35,7 +38,7 @@ while [ $# -gt 0 ]; do
 	shift
 done
 case "${lang:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in
-ja*) title="画面の録画"; saved="保存しました"
+ja*) title="画面の録画"; saved="録画を保存しました"
 	noff="ffmpeg が入っていないので録画できません"; failed="録画を保存できませんでした" ;;
 zh*) title="屏幕录像"; saved="已保存"
 	noff="没有安装 ffmpeg，无法录像"; failed="无法保存录像" ;;
@@ -49,12 +52,29 @@ fr*) title="Enregistrement de l’écran"; saved="Enregistré"
 de*) title="Bildschirmaufnahme"; saved="Gespeichert"
 	noff="ffmpeg ist nicht installiert, daher konnte nichts aufgenommen werden"
 	failed="Die Aufnahme konnte nicht gespeichert werden" ;;
-*) title="Screen recording"; saved="Saved"
+*) title="Screen recording"; saved="Recording saved"
 	noff="ffmpeg is not installed, so nothing could be recorded"
 	failed="The recording could not be saved" ;;
 esac
 tell() {
-	command -v notify-send >/dev/null 2>&1 && notify-send -a "$title" "$@"
+	command -v notify-send >/dev/null 2>&1 && notify-send -a "$title" "$@" >/dev/null 2>&1
+}
+case "${lang:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in
+ja*) open_w="開く"; folder_w="フォルダーを開く" ;;
+*) open_w="Open"; folder_w="Show in folder" ;;
+esac
+# the letter for a film saved: Open (a click on it), or Show in folder
+tell_saved() {
+	command -v notify-send >/dev/null 2>&1 || return 0
+	(
+		act=$(notify-send -a "$title" ${2:+-i "$2"} -A "default=$open_w" -A "folder=$folder_w" \
+			"$saved" "${1##*/}" 2>/dev/null)
+		case "$act" in
+		default) xdg-open "$1" ;;
+		folder) xdg-open "${1%/*}" ;;
+		esac
+		[ -n "${2:-}" ] && rm -f "$2"
+	) </dev/null >/dev/null 2>&1 &
 }
 if ! command -v ffmpeg >/dev/null 2>&1; then
 	tell "$title" "$noff"
@@ -68,17 +88,23 @@ case "$start" in
 esac
 dir=${DESK_RECORD_DIR:-}
 if [ -z "$dir" ]; then
-	dir=$(xdg-user-dir VIDEOS 2>/dev/null || true)
+	dir=${XDG_VIDEOS_DIR:-}
+	[ -n "$dir" ] || dir=$(xdg-user-dir VIDEOS 2>/dev/null || true)
 	if [ -z "$dir" ] || [ "$dir" = "$HOME" ]; then
 		dir="$HOME/Videos"
 	fi
-	dir="$dir/Screencasts"
+	dir="$dir/Screen Recordings"
 fi
 if ! mkdir -p "$dir"; then
 	tell "$title" "$failed"
 	exit 1
 fi
-name=$(date '+%Y-%m-%d %H.%M.%S')
+name="Screen Recording $(date '+%Y-%m-%d %H%M%S')"
+n=2
+while [ -e "$dir/$name.mp4" ] || [ -e "$dir/$name.mkv" ] || [ -e "$dir/$name.webm" ]; do
+	name="Screen Recording $(date '+%Y-%m-%d %H%M%S') ($n)"
+	n=$((n + 1))
+done
 
 # what this ffmpeg can make: H.264 in an .mp4 (x264, else OpenH264), else
 # VP8 in a .webm, else MPEG-4 in an .mkv
@@ -88,8 +114,18 @@ has() {
 }
 ext=mp4
 part="$dir/.$name.mkv"
-if has libx264; then
-	video="-c:v libx264 -preset veryfast -crf 23 -bf 0"
+# rr/capture: the screen's own pixels, kept sharp -- NVIDIA's encoder when
+# the card will take it (tried on a moment of nothing first; never under
+# DESK_NO_GPU), else x264 at CRF 18
+nvenc=0
+if [ -z "${DESK_NO_GPU:-}" ] && has h264_nvenc && ffmpeg -hide_banner -loglevel quiet \
+	-f lavfi -i nullsrc=s=256x256:d=0.1 -c:v h264_nvenc -f null - </dev/null >/dev/null 2>&1; then
+	nvenc=1
+fi
+if [ "$nvenc" = 1 ]; then
+	video="-c:v h264_nvenc -preset p4 -tune hq -rc vbr -cq 19 -b:v 0 -bf 0"
+elif has libx264; then
+	video="-c:v libx264 -preset veryfast -crf 18 -bf 0"
 elif has libopenh264; then
 	video="-c:v libopenh264 -b:v 8M"
 elif has libvpx; then
@@ -179,9 +215,10 @@ else
 fi
 # its first frame, for the letter
 thumb="${XDG_RUNTIME_DIR:-/tmp}/desk-record-$$.png"
+echo "desk-record: saved $file" >&2
 if ffmpeg -hide_banner -loglevel error -y -i "$file" -frames:v 1 \
-	-vf "scale='min(480,iw)':-2" "$thumb" 2>/dev/null; then
-	tell -i "$thumb" "$title" "$saved: $file"
+	-vf "scale='min(480,iw)':-2" "$thumb" </dev/null 2>/dev/null; then
+	tell_saved "$file" "$thumb"
 else
-	tell "$title" "$saved: $file"
+	tell_saved "$file" ""
 fi

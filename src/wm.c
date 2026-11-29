@@ -612,6 +612,10 @@ struct desk_toplevel {
 	const struct desk_thing *thing_data_of;
 	bool fullscreen;
 	int fs_x, fs_y, fs_inner_w, fs_inner_h;   /* where it was before */
+	/* rr/fsfix: back from the whole screen, the outer size it is given (fs_back_w, _h) while
+	 * it is still the size it had there (fs_full_w, _h): what view_middle counts it by */
+	bool fs_back;
+	int fs_back_w, fs_back_h, fs_full_w, fs_full_h;
 	/* A Wayland client that draws its own frame -- a GTK one with a header
 	 * bar, which says so -- also draws its own shadow round it, in a margin
 	 * of its surface outside the window proper. */
@@ -20021,8 +20025,17 @@ static void view_middle(struct desk_toplevel *view, double *x, double *y)
 		*y = node->y + 1.0;
 		return;
 	}
-	*x = node->x + view->outer_w * 0.5;
-	*y = node->y + view->outer_h * 0.5;
+	int ow = view->outer_w, oh = view->outer_h;
+	if (view->fs_back) {   /* rr/fsfix: back from the whole screen, not drawn at its size yet */
+		if (ow == view->fs_full_w && oh == view->fs_full_h) {
+			ow = view->fs_back_w;
+			oh = view->fs_back_h;
+		} else {
+			view->fs_back = false;
+		}
+	}
+	*x = node->x + ow * 0.5;
+	*y = node->y + oh * 0.5;
 	if (node->parent == server->layer_win) {
 		*x += server->desk_dx;
 		*y += server->desk_dy + server->win_dy;
@@ -20166,6 +20179,7 @@ static void view_set_fullscreen(struct desk_toplevel *view, bool on)
 		view->fs_y = view->scene_tree->node.y;
 		view->fs_inner_w = view->outer_w - l - r;
 		view->fs_inner_h = view->outer_h - t - b;
+		view->fs_back = false;   /* rr/fsfix */
 		view->fullscreen = true;
 		wlr_scene_node_reparent(&view->scene_tree->node, server->layer_full);
 		wlr_scene_node_set_position(&view->scene_tree->node, box.x, box.y);
@@ -20202,6 +20216,20 @@ static void view_set_fullscreen(struct desk_toplevel *view, bool on)
 		view_repaint_chrome(view);
 		view_sync_shadow(view);
 		view_set_size(view, w, h);
+		/* rr/fsfix: until it draws itself at that size it is still the whole
+		 * screen's size, and its middle (fs_x plus half the screen's width) on
+		 * the next screen right of a tile in the right half: the tiling laid
+		 * it out there ("full screen then quitting it moves the app to the
+		 * other screen", 2026-11-29). Counted at the size it is given. */
+		{
+			int l, t, r, b;
+			view_insets(view, &l, &t, &r, &b);
+			view->fs_back = true;
+			view->fs_back_w = w + l + r;
+			view->fs_back_h = h + t + b;
+			view->fs_full_w = view->outer_w;
+			view->fs_full_h = view->outer_h;
+		}
 	}
 	wlr_scene_node_raise_to_top(&view->scene_tree->node);
 	fullscreen_layer_order(server);

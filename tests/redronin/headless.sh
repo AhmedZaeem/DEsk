@@ -1436,6 +1436,116 @@ kill "$m_pid" 2>/dev/null; wait "$m_pid" 2>/dev/null
 grep -c -i -E 'assert|segfault|AddressSanitizer' /out/desk3.log | grep -q '^0$' \
 	&& pass "three screens: no crash in the log" || fail "three screens: crash in desk3.log"
 # ---- end three screens ----
+# ---- rr/fsfix: the whole screen and back keeps a window on its screen ----
+# The owner's three screens: the desk's 2560x1440 at 0,0, the laptop's
+# 1920x1080 at 2560,360, and one stood up (transform 90) at 4480,-1120. A
+# window in the right half of a screen, back from the whole screen, is still
+# the whole screen's size until it draws itself again: its middle was on the
+# next screen right, and the tiling laid it out there ("full screen then
+# quitting it still moves the app to the other screen", 2026-11-29). Each
+# screen, tiled and loose, asked by the program (a Wayland one; an X11 one
+# under Xwayland) and by DEsk's key: back on its screen, in its stack, where it was.
+f_rt=/tmp/xdgfs; f_cfg=/tmp/cfgfs
+rm -rf "$f_rt" "$f_cfg"; mkdir -p "$f_rt" "$f_cfg/desk"; chmod 700 "$f_rt"
+cat > "$f_cfg/desk/shell.conf" <<'FEOF'
+terminal_style = plain
+focus_follows_mouse = yes
+lights_at_login = no
+weather = no
+tiling = yes
+tiling_layout = master
+tiling_ratio = 0.55
+tiling_gap = 6
+graphics = low
+ui_style = redronin
+bind_defaults = redronin
+workspaces_per_screen = yes
+workspace_screen = 1 HEADLESS-1
+workspace_screen = 2 HEADLESS-2
+workspace_screen = 3 HEADLESS-3
+sleep_plugged = never
+FEOF
+cat > "$f_cfg/desk/displays.conf" <<'FEOF'
+set = HEADLESS-1 + HEADLESS-2 + HEADLESS-3
+screen = HEADLESS-1
+enabled = yes
+mode = 2560x1440@60.000 custom
+position = 0,0
+transform = normal
+screen = HEADLESS-2
+enabled = yes
+mode = 1920x1080@60.000 custom
+position = 2560,360
+transform = normal
+screen = HEADLESS-3
+enabled = yes
+mode = 2560x1440@60.000 custom
+position = 4480,-1120
+transform = 90
+FEOF
+env -u WAYLAND_DISPLAY -u DISPLAY -u DESK_SESSION XDG_RUNTIME_DIR="$f_rt" XDG_CONFIG_HOME="$f_cfg" \
+	WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=3 DESK_ALLOW_MULTIPLE=1 DESK_NO_GPU=1 \
+	desk > /out/desk-fs.log 2>&1 &
+f_pid=$!
+i=0; while ! grep -q 'the desk is up' /out/desk-fs.log 2>/dev/null && [ $i -lt 240 ]; do sleep 0.5; i=$((i + 1)); done
+sleep 3
+f_wd=$(ls "$f_rt"/desk-*.ctl 2>/dev/null | head -n 1); f_wd=${f_wd##*/desk-}; f_wd=${f_wd%.ctl}
+fc() { env -u DISPLAY XDG_RUNTIME_DIR="$f_rt" WAYLAND_DISPLAY="$f_wd" desk-ctl "$@"; }
+fd() { fc do "$@" >/dev/null 2>&1; }
+fj() { fc query | grep -o "{\"title\":\"$1\"[^}]*}"; }
+fbox() { s=$(fj "$1"); echo "$(fld "$s" x),$(fld "$s" y),$(fld "$s" w),$(fld "$s" h)"; }
+fscr() { fj "$1" | sed -n 's/.*"screen":"\([^"]*\)".*/\1/p'; }
+fup() { i=0; while ! fj "$1" | grep -q . && [ $i -lt 40 ]; do sleep 0.3; i=$((i + 1)); done; }
+f_xc=/work/build-docker/rr-x11-dialog-client
+[ -x "$f_xc" ] || f_xc=$(command -v rr-x11-dialog-client || echo rr-x11-dialog-client)
+f_xd=$(grep -o 'DISPLAY=:[0-9]*' /out/desk-fs.log | head -n 1 | cut -d= -f2)
+# a window titled $2 of kind $1 (wl, x11): its pid in f_cpid
+fspawn() {
+	if [ "$1" = x11 ]; then
+		( exec env -u WAYLAND_DISPLAY DISPLAY="$f_xd" "$f_xc" "$2" >/dev/null 2>&1 ) &
+	else
+		( exec env XDG_RUNTIME_DIR="$f_rt" WAYLAND_DISPLAY="$f_wd" "$tc" "$2" >/dev/null 2>&1 ) &
+	fi
+	f_cpid=$!
+}
+f_kinds=wl
+if [ -n "$f_xd" ] && [ -x "$f_xc" ]; then f_kinds="wl x11"; else echo "     (rr/fsfix: no Xwayland here: the X11 window not tried)"; fi
+[ -n "$f_wd" ] || fail "rr/fsfix: the desk of three screens did not come up"
+for kind in $f_kinds; do
+	# A, its pointer; the one it is put on meanwhile; the screen's name
+	for scr in "A 1280 720 3520 900 HEADLESS-1" "B 3520 900 5200 100 HEADLESS-2" "C 5200 100 1280 720 HEADLESS-3"; do
+		set -- $scr
+		n="fs$kind$1"
+		fd pointer $2 $3; sleep 0.4
+		fspawn $kind "${n}o"; o_pid=$f_cpid; fup "${n}o"; sleep 1
+		fspawn $kind "$n"; w_pid=$f_cpid; fup "$n"; sleep 2
+		for mode in tiled loose; do
+			if [ $mode = loose ]; then
+				s=$(fj "$n"); fd pointer $(( $(fld "$s" x) + 40 )) $(( $(fld "$s" y) + 40 )); sleep 0.3
+				fd float; sleep 1.5
+			fi
+			for how in program key; do
+				s=$(fj "$n"); b0=$(fbox "$n"); s0=$(fscr "$n"); w0=$(fld "$s" workspace); t0=$(fld "$s" tiled)
+				if [ $how = program ]; then
+					fd pointer $4 $5; sleep 0.3
+					kill -HUP $w_pid; sleep 2; sf=$(fj "$n"); kill -HUP $w_pid; sleep 2
+				else
+					fd pointer $(( $(fld "$s" x) + 40 )) $(( $(fld "$s" y) + 60 )); sleep 0.4
+					fd fullscreen; sleep 2; sf=$(fj "$n"); fd fullscreen; sleep 2
+				fi
+				s=$(fj "$n")
+				[ "$(fld "$sf" fullscreen)" = true ] && [ "$(fld "$s" fullscreen)" = false ] \
+					&& [ "$s0" = "$6" ] && [ "$(fscr "$n")" = "$6" ] && [ "$(fbox "$n")" = "$b0" ] \
+					&& [ "$(fld "$s" workspace)" = "$w0" ] && [ "$(fld "$s" tiled)" = "$t0" ] \
+					&& pass "rr/fsfix: $kind on $1, $mode, the whole screen asked by the $how and back: on $6 where it was ($b0)" \
+					|| fail "rr/fsfix: $kind on $1, $mode, by the $how: was $s0 $b0 stack $w0 tiled $t0; whole screen $(fld "$sf" fullscreen); back on $(fscr "$n") $(fbox "$n") stack $(fld "$s" workspace) tiled $(fld "$s" tiled)"
+			done
+		done
+		kill $w_pid $o_pid 2>/dev/null; wait $w_pid $o_pid 2>/dev/null; sleep 1
+	done
+done
+kill "$f_pid" 2>/dev/null; wait "$f_pid" 2>/dev/null
+# ---- end rr/fsfix ----
 # ---- rr/tile2: a window moved every way a hand moves one, and the tiling
 # still whole after each: every tiled sheet in a tile, none over another, no
 # holes, nothing floating that was not floated, the order where it was put.

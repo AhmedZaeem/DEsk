@@ -1,4 +1,6 @@
-[English](README.md) | **日本語**
+[DEsk · Red Ronin (English)](README.md) | [DEsk upstream (English)](docs/DESK-UPSTREAM.md) | **日本語**
+
+> これは DEsk 本家の日本語 README です。このリポジトリはそのフォーク **DEsk · Red Ronin** で、フォークの説明は英語の [README.md](README.md) にあります。
 
 # DEsk
 

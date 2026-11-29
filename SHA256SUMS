@@ -310,7 +310,7 @@ b168c7230fb80ee2b402d779d73f88d6edbe4de547bc2f8b574782d734db466e  ./packaging/ni
 6b3838f5240bdd4b4c16c12ecb4a152d33fc6591676e528a1d3b06c89ae1009d  ./packaging/nix/tests/headless.nix
 d6075438a19afdf40e8e65b161611c47537698e6a90f863cabff3f318a0cda1a  ./packaging/nix/tests/module.nix
 54fb418fd22df6e1d2ed1b4db9a41b3e416c1aff90d0de6e7386672708073693  ./packaging/nix/wlroots-0.18.nix
-b1fd6edcc501b64c0d33ff5e08a1c670984f954b14afeca998ff339a013ef932  ./packaging/redronin/arch/PKGBUILD
+3068ecfb4b271f1fcb6e0368af6dd5222cab3931372deedcb382ba72327de099  ./packaging/redronin/arch/PKGBUILD
 243d97cb8c4ee0dff93ebf408e3c0a44dacab97a7bc4c1f85ce6bd23c900cb8a  ./packaging/redronin/fuzzel.ini
 4b16c4d0bee3b335906f2383905e0d45c7e57230b51392a7d4c645af935c282b  ./packaging/redronin/iso/airootfs/etc/hostname
 821207e669da44222c15f2a28c95a54c934e633e57ff73a9de3866f76fa18d41  ./packaging/redronin/iso/airootfs/etc/mkinitcpio.conf.d/archiso.conf

@@ -90,7 +90,11 @@ E="env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_SESSION_ID HOME=$s/home \
 [ -n "${RR_STALL_SAMPLE:-}" ] && E="$E DESK_PROFILE_SAMPLE=$outd/sample"
 # (CLOCK_MONOTONIC less the wall clock, to put the desk's frames by the probe's)
 python3 -c 'import time; print(time.time() - time.monotonic())' > "$outd/clock"
-$E PATH="$b:$PATH" "$dk" > "$log" 2>&1 &
+# RR_STALL_HOG_CPU=N[,M..]: the desk kept to those CPUs, and during the book
+# a busy loop on each, as a machine busy with a build or an emulator is
+# (the desk's own lower-priority threads then wait their turn)
+pin=; [ -n "${RR_STALL_HOG_CPU:-}" ] && pin="taskset -c $RR_STALL_HOG_CPU"
+$E PATH="$b:$PATH" $pin "$dk" > "$log" 2>&1 &
 dpid=$!
 cleanup() {
 	[ -n "${ppid_:-}" ] && kill "$ppid_" 2>/dev/null
@@ -110,7 +114,7 @@ j() { q | grep -o "{\"title\":\"$1\"[^}]*}" | head -n 1; }
 up() { i=0; while ! j "$1" | grep -q . && [ $i -lt 40 ]; do sleep 0.3; i=$((i + 1)); done; }
 client() { ( exec $W "$@" >/dev/null 2>&1 ) & echo $! >> "$s/pids"; }
 shot() { $W grim -o HEADLESS-1 "$outd/$1.png" 2>/dev/null || echo "     (no picture: $1)"; }
-mark() { echo "$1 $(date +%s.%N)" >> "$outd/marks"; }
+mark() { echo "$1 $(date +%s.%N)" >> "$outd/marks"; : > "$outd/at-$1"; }
 # RR_STALL_SCENES: which scenes, of stacks book settings conf (all of them unless told)
 scenes=" ${RR_STALL_SCENES:-stacks focus book settings conf} "
 want() { case "$scenes" in *" $1 "*) return 0;; esac; return 1; }
@@ -181,6 +185,13 @@ dd pointer $sp; sleep 0.3
 dd click; sleep 4
 mark book-open-end
 shot book
+hog=
+if [ -n "$pin" ]; then
+	hog=
+	for c in $(echo "$RR_STALL_HOG_CPU" | tr ',' ' '); do
+		taskset -c "$c" sh -c 'while :; do :; done' & hog="$hog $!"; echo $! >> "$s/pids"
+	done
+fi
 mark book
 for i in 1 2 3 4 5 6 7 8; do dd scroll 15; sleep 0.5; done
 for i in $(seq 1 20); do dd scroll 15; sleep 0.05; done
@@ -189,6 +200,7 @@ for i in 1 2 3 4 5 6 7 8; do dd scroll -15; sleep 0.5; done
 for y in 400 500 600 700 800 900; do dd pointer 900 $y; sleep 0.1; done
 sleep 1
 mark book-end
+[ -n "$hog" ] && kill $hog 2>/dev/null
 shot book-after
 dd shelf; sleep 2
 fi

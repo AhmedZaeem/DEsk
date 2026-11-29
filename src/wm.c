@@ -47767,6 +47767,7 @@ int main(int argc, char **argv)
 		g_prof.on = true;
 	}
 	desk_sample_start();   /* rr/shelf-perf: DESK_PROFILE_SAMPLE */
+	desk_draw_threads_start();   /* rr/perf2: at the desk's own priority */
 	int lock_fd = desk_claim_session();
 	if (lock_fd == -2) {
 		wlr_log(WLR_ERROR, "DEsk is already running. "

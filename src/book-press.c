@@ -122,8 +122,11 @@ static void press_ring(void)
 static void *press_main(void *arg)
 {
 	(void)arg;
-	/* behind the desk's own thread, and the room's tracer */
-	setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 5);
+	/* rr/perf2: at the desk's own priority, not behind it. It holds what
+	 * the desk's thread needs too -- cairo's and fontconfig's locks as it
+	 * sets a page's type -- and niced, on a machine busy with a build it
+	 * was kept off the CPU holding them while the screen stood still
+	 * (0.3-0.6 s a page turn, 2026-11-29). */
 	desk_draw_off_painter();
 	pthread_mutex_lock(&g_press.m);
 	for (;;) {
@@ -369,8 +372,23 @@ cairo_surface_t *desk_press_wait(uint64_t key, struct desk_press_still *out)
 			return NULL;
 		}
 	}
+	/* rr/perf2: waited for a few milliseconds at most. On a machine busy
+	 * with other things (an emulator, a build) the press's thread can be
+	 * kept off the CPU for a long time, and the screen stood still with it
+	 * -- 0.75 s, mid turn (2026-11-29). Not done by then, the caller draws
+	 * it itself and what the press prints is let go of unused. */
+	struct timespec until;
+	clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_nsec += 6 * 1000000L;
+	if (until.tv_nsec >= 1000000000L) {
+		until.tv_sec++;
+		until.tv_nsec -= 1000000000L;
+	}
 	while (press_printing_locked(key)) {
-		pthread_cond_wait(&g_press.done, &g_press.m);
+		if (pthread_cond_timedwait(&g_press.done, &g_press.m, &until) == ETIMEDOUT) {
+			pthread_mutex_unlock(&g_press.m);
+			return NULL;
+		}
 	}
 	cairo_surface_t *pic = NULL;
 	for (int i = 0; i < PRESS_DONE && !pic; i++) {

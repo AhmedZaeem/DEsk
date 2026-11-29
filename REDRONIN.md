@@ -1,4 +1,10 @@
-# DEsk · Red Ronin
+[README](README.md) | **What changed, and why** | [DEsk upstream](docs/DESK-UPSTREAM.md)
+
+# DEsk · Red Ronin: what changed, and why
+
+This is the detailed record of the fork, for 0.3.0-redronin.1: every change, the reason for it,
+how it was tested, the ISO and the known gaps. The front page, with pictures and the keys, is
+[README.md](README.md).
 
 A fork of [DEsk](https://github.com/fyzugx/DEsk) by fyzugx, the skeuomorphic Wayland
 desktop. It is reworked into a quiet Japanese study at night: the room of a masterless
@@ -30,13 +36,46 @@ Nothing here has had a human code review line by line. Read it as you would any 
 wrote: it is tested and in daily use, but on one kind of machine. It has not been proven on
 every GPU and setup.
 
-## What was changed, and why
+## New in 0.3, and why
+
+- **Freezes on NVIDIA** (rr/perf2): a frame is finished on the GPU before it is flipped (the
+  scanout wait); the desk's own pictures stay on the GPU and only what changed is uploaded; the
+  desk's thread no longer waits on threads kept off the CPU; re-reading `shell.conf` and the
+  clock's ticks on three screens no longer stall it. *Why:* the desk froze for moments at a time
+  on the maintainer's NVIDIA machine.
+- **Settings** (rr/settings, Super+I): one app, an orihon with a leaf for each part of the desk,
+  and one `shell.conf` writer shared with the desk, so a setting written by hand and one chosen
+  in Settings are the same line. One module reads NetworkManager's VPN and WireGuard profiles for
+  both Settings and the Control Panel. *Why:* the settings were spread over Shell Settings, the
+  Control Panel and hand-edited files.
+- **The editor workstation** (rr/workstation, Super+Shift+E): the chōba-dansu,
+  [docs/redronin/WORKSTATION.md](docs/redronin/WORKSTATION.md). *Why:* the editor is where the
+  maintainer spends the day.
+- **The capture tool**: region, window and screen shots, and recordings of a region or a
+  screen (Super+Shift+S or Print, Super+Print, Alt+Print, Super+Shift+R, Super+Alt+R), saved to
+  `~/Pictures/Screenshots` and `~/Videos/Screen Recordings`. *Why:* the usual keys from other
+  desktops, and the usual folders.
+- **The themed terminal** (rr/term, `desk-terminal`, [docs/TERMINAL.md](docs/TERMINAL.md)):
+  kitty in a frame of the desk's, recoloured when the theme changes. *Why:* the terminal was the
+  one window that ignored the theme.
+- **Dialogs** (rr/dialogs) come up at once, centred over their window, with the keys. *Why:*
+  file choosers opened late, somewhere else, or behind.
+- **First frames** (rr/glitch) are drawn at the tile's size; the paper and the lamp are kept
+  across a change. *Why:* windows flashed at the wrong size as they opened.
+- **Full screen** (rr/fsfix): back from full screen, a tiled window stays on its own screen.
+  *Why:* a window on the right half of a screen came back on the next screen.
+- **The login screen** (rr/greeter2): every screen a full login, the keys following the pointer,
+  and a start screen.
+- **Tiling, the second round** (rr/tile2): moves keep the layout whole, Super+Alt nudges a
+  floating window, rules match an X11 class, one press re-tiles.
+
+## Everything the fork changes
 
 ### Moving and tiling windows like Hyprland
 - **Tiling:** master, dwindle, columns and monocle layouts, gaps and ratios (`src/tile.c`).
   *Why:* DEsk only floats windows, and the maintainer comes from Hyprland.
-- **Keys:** Hyprland's keys for focus, move, swap, resize, split and workspaces, plus a lone
-  Super tap for the launcher. Your own binds go in `shell.conf`. *Why:* to keep the
+- **Keys:** Hyprland's keys for focus, move, swap, resize, split and workspaces, plus Super+D
+  for the launcher (a lone Super tap does nothing by default, `super_tap`). Your own binds go in `shell.conf`. *Why:* to keep the
   maintainer's muscle memory.
 - **Per-screen workspaces:** each screen shows its own workspace. Super+N goes to the screen
   already showing N, or brings N to this one; `workspace_screen` binds a workspace to a

@@ -9,8 +9,8 @@
 # Edited with AI (Claude, by Anthropic): see REDRONIN.md.
 
 pkgname=desk-redronin
-pkgver=0.2.1.redronin.1
-_tag=0.2.1-redronin.1
+pkgver=0.3.0.redronin.1
+_tag=0.3.0-redronin.1
 pkgrel=1
 pkgdesc="DEsk, a skeuomorphic Wayland desktop -- Red Ronin: a Japanese night study with Hyprland-style tiling"
 arch=(x86_64)

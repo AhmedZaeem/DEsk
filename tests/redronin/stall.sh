@@ -83,7 +83,7 @@ transform = 90
 EOF
 log="$outd/desk.log"
 rm -f "$outd"/frames.csv "$outd"/probe.txt "$outd"/marks "$outd"/sample
-E="env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_SESSION_ID HOME=$s/home \
+E="env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_SESSION_ID -u DESK_SESSION HOME=$s/home \
 	DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent \
 	DESK_SOUND=file:/dev/null DESK_TEST_NO_POWER=1 DESK_POWER_DRY=1 XDG_CONFIG_DIRS=$s/empty \
 	XDG_CONFIG_HOME=$s/cfg XDG_DATA_HOME=$s/data XDG_STATE_HOME=$s/state XDG_CACHE_HOME=$s/cache \

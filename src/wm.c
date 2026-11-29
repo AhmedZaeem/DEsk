@@ -2810,6 +2810,8 @@ static void trace_frame(double f0, double f1, double f2, double c0, double c1, d
 	g_trace.last_cpu = c2;
 }
 
+static double g_sw_ms;   /* rr/perf2: scanout_wait's, below */
+
 static void prof_report(double now)
 {
 	if (!g_prof.on) {
@@ -2838,6 +2840,11 @@ static void prof_report(double now)
 			span, g_prof.frames, g_prof.gap_max * 1000.0, g_prof.late,
 			g_prof.frames ? g_prof.frame_ms / g_prof.frames : 0.0, g_prof.frame_max,
 			g_prof.frames ? g_prof.commit_ms / g_prof.frames : 0.0, g_prof.commit_max);
+		if (g_sw_ms > 0.0 && n > 0 && (size_t)n < sizeof line) {
+			n += snprintf(line + n, sizeof line - (size_t)n, " scanout-wait %.1f ms",
+				g_sw_ms);   /* rr/perf2 */
+		}
+		g_sw_ms = 0.0;
 		for (int i = 0; i < PROF_N && n > 0 && (size_t)n < sizeof line; i++) {
 			if (g_prof.calls[i] == 0 && g_prof.bufs[i] == 0) {
 				continue;
@@ -10110,6 +10117,96 @@ static void night_set(struct desk_server *server, bool on)
 }
 
 /* The frame, with the screen's gamma table as the night has it: on, the warm ramp; off, none. */
+/* ---- rr/perf2: the frame finished on the GPU before it is put on the screen ----
+ * wlroots 0.18 ends a render pass with a glFlush and hands the buffer to
+ * KMS with no fence; NVIDIA's driver does not make the page flip wait for
+ * the GPU (no implicit sync), so a frame could be scanned out while it was
+ * still being drawn: bands across the screen, flicker "like a CRT"
+ * (2026-11-29, Android Studio and the book, nothing wrong in a recording).
+ * A fence after the pass is waited on before the commit. On by default with
+ * NVIDIA's EGL, off elsewhere; DESK_SCANOUT_WAIT=1 or 0 says otherwise.
+ * With it, programs' own buffers are not scanned out directly either (their
+ * acquire fences are not handed to KMS here): composited, they are drawn
+ * from in the pass the fence follows. */
+static bool g_scanout_wait;
+static EGLDisplay g_sw_dpy = EGL_NO_DISPLAY;
+static EGLContext g_sw_ctx = EGL_NO_CONTEXT;
+static PFNEGLCREATESYNCKHRPROC g_sw_create;
+static PFNEGLCLIENTWAITSYNCKHRPROC g_sw_wait;
+static PFNEGLDESTROYSYNCKHRPROC g_sw_destroy;
+static double g_sw_ms;   /* waited, since the profile's last line */
+
+static void scanout_wait_setup(struct wlr_renderer *renderer)
+{
+#ifdef DESK_HAVE_GPU
+	if (!wlr_renderer_is_gles2(renderer)) {
+		return;
+	}
+	struct wlr_egl *egl = wlr_gles2_renderer_get_egl(renderer);
+	g_sw_dpy = wlr_egl_get_display(egl);
+	g_sw_ctx = wlr_egl_get_context(egl);
+	const char *vendor = eglQueryString(g_sw_dpy, EGL_VENDOR);
+	bool nvidia = vendor && strstr(vendor, "NVIDIA");
+	const char *e = getenv("DESK_SCANOUT_WAIT");
+	g_scanout_wait = e && *e ? strcmp(e, "0") != 0 : nvidia;
+	g_sw_create = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
+	g_sw_wait = (PFNEGLCLIENTWAITSYNCKHRPROC)eglGetProcAddress("eglClientWaitSyncKHR");
+	g_sw_destroy = (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
+	if (g_scanout_wait) {
+		/* (read as the scene is made: wlr_scene_create) */
+		setenv("WLR_SCENE_DISABLE_DIRECT_SCANOUT", "1", 0);
+	}
+	wlr_log(WLR_INFO, "scanout: %s (EGL vendor %s)", g_scanout_wait
+		? "each frame finished on the GPU before the flip, nothing scanned out directly"
+		: "frames flipped as flushed", vendor ? vendor : "?");
+#else
+	(void)renderer;
+#endif
+}
+
+static void scanout_wait(const struct wlr_output_state *st)
+{
+#ifdef DESK_HAVE_GPU
+	if (!g_scanout_wait || !(st->committed & WLR_OUTPUT_STATE_BUFFER) || !st->buffer) {
+		return;
+	}
+	double t0 = real_sec();
+	if (eglGetCurrentContext() != g_sw_ctx) {
+		eglMakeCurrent(g_sw_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g_sw_ctx);
+	}
+	EGLSyncKHR sync = g_sw_create ? g_sw_create(g_sw_dpy, EGL_SYNC_FENCE_KHR, NULL)
+		: EGL_NO_SYNC_KHR;
+	if (sync != EGL_NO_SYNC_KHR) {
+		/* (a tenth of a second at most: a GPU that hangs is not waited on) */
+		g_sw_wait(g_sw_dpy, sync, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, 100000000ull);
+		g_sw_destroy(g_sw_dpy, sync);
+	} else {
+		glFinish();
+	}
+	g_sw_ms += (real_sec() - t0) * 1000.0;
+#else
+	(void)st;
+#endif
+}
+
+/* wlr_scene_output_commit, with the wait (scanout_wait) between the two */
+static bool scene_commit(struct wlr_scene_output *so)
+{
+	if (!so->output->needs_frame && !pixman_region32_not_empty(&so->pending_commit_damage)) {
+		return true;
+	}
+	struct wlr_output_state st;
+	wlr_output_state_init(&st);
+	bool ok = wlr_scene_output_build_state(so, &st, NULL);
+	if (ok) {
+		scanout_wait(&st);
+		ok = wlr_output_commit_state(so->output, &st);
+	}
+	wlr_output_state_finish(&st);
+	return ok;
+}
+/* ---- end rr/perf2 ---- */
+
 static void night_commit(struct desk_output *output, struct wlr_scene_output *so)
 {
 	struct wlr_output *wo = output->wlr_output;
@@ -10135,6 +10232,7 @@ static void night_commit(struct desk_output *output, struct wlr_scene_output *so
 		} else if (n) {
 			wlr_output_state_set_gamma_lut(&st, 0, NULL, NULL, NULL);
 		}
+		scanout_wait(&st);   /* rr/perf2 */
 		if (!wlr_output_commit_state(wo, &st)) {
 			wlr_log(WLR_INFO, "%s: the night's colours would not go on", wo->name);
 		}
@@ -37876,6 +37974,7 @@ static void rec_output_commit(struct desk_server *server, struct wlr_scene_outpu
 		if (st.buffer && read) {
 			rec_read(server, st.buffer, now);
 		}
+		scanout_wait(&st);   /* rr/perf2 */
 		wlr_output_commit_state(wo, &st);
 	}
 	wlr_output_state_finish(&st);
@@ -45609,7 +45708,7 @@ static void output_frame(struct wl_listener *listener, void *data)
 	} else if (output->gamma_dirty) {
 		night_commit(output, scene_output);
 	} else {
-		wlr_scene_output_commit(scene_output, NULL);
+		scene_commit(scene_output);   /* rr/perf2: finished before the flip */
 	}
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
@@ -48030,6 +48129,7 @@ int main(int argc, char **argv)
 	}
 #endif
 	/* ---- end rr/shelf-perf ---- */
+	scanout_wait_setup(server.renderer);   /* rr/perf2 (before the scene is made) */
 	server.soft_render = wlr_renderer_is_pixman(server.renderer);
 	if (server.soft_render) {
 		wlr_log(WLR_INFO, "the screen is put together on the processor (pixman)");
